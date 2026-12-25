@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"image/color"
+	"fmt"
 	"time"
 
 	"github.com/BeiZi6/maxmini/apps/maxmini-desktop/internal/qr"
@@ -46,19 +47,19 @@ func (a *App) ensureQRBitmap(uri string) *ui.Bitmap {
 
 func (a *App) viewPairingCenter(c *ui.Context, p Palette) {
 	svc := c.Services()
-	ui.Scroll(c).Fill().Children(func() {
-		ui.Row(c).FillWidth().Justify(ui.Center).Padding(24, 28, 32, 28).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(740).Gap(18).Children(func() {
-				ui.Column(c).Gap(4).Children(func() {
-					ui.Text(c, "Pairing Center").FontSize(20).Bold().TextColor(p.Foreground)
-					ui.Text(c, "Scan with Maxmini iOS (iOS 26+) or enter the 6-digit magnet short code.").FontSize(13).TextColor(p.MutedFg)
+	ui.Scroll(c.Key("pair-scroll")).Fill().Children(func() {
+		ui.Row(c).FillWidth().Justify(ui.Center).Padding(24).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(740).Gap(16).Children(func() {
+				ui.Column(c).Gap(3).Children(func() {
+					ui.Text(c, "Pairing Center").FontSize(18).FontWeight(600).TextColor(p.Foreground)
+					ui.Text(c, "Pair your iPhone via QR, 6-digit magnet short code, or manage authorized devices.").FontSize(12.5).TextColor(p.MutedFg)
 				})
 
-				// Hero QR + 6-Digit Magnet Short Code Card (Alma Card geometry)
-				ui.Row(c).FillWidth().Padding(20).Radius(16).Background(p.Card).Border(1, p.CardEdge).Shadow(0, 4, 16, -4, p.CardShadow).Gap(24).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(176, 176).Radius(14).Background(ui.Hex("#FFFFFF")).Border(1, p.Border).Center().Children(func() {
+				// Hero QR + 6-digit code card
+				ui.Row(c).FillWidth().Padding(20).Radius(16).Background(p.Card).Border(1, p.CardEdge).Gap(22).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Size(156, 156).Radius(12).Background(ui.Hex("#ffffff")).Center().Padding(8).Children(func() {
 						if bm := a.ensureQRBitmap(a.pairingBundle.PairingURI); bm != nil {
-							ui.Image(c, bm).Size(160, 160)
+							ui.Image(c, bm).Size(140, 140)
 						} else {
 							ui.Text(c, "Click Refresh").FontSize(12).TextColor(ui.Hex("#45474e"))
 						}
@@ -91,6 +92,59 @@ func (a *App) viewPairingCenter(c *ui.Context, p Palette) {
 					})
 				})
 
+				// Paired Devices Whitelist & One-Click Revocation Card
+				ui.Column(c).FillWidth().Radius(16).Background(p.Card).Border(1, p.CardEdge).Children(func() {
+					ui.Row(c).FillWidth().Padding(14, 18, 10, 18).AlignItems(ui.Center).Gap(8).Children(func() {
+						ui.Box(c).Size(20, 20).Radius(5).Background(p.AccentIceSoft).Center().Draw(func(pt *ui.Painter, r ui.Rect) {
+							drawIconShield(pt, ui.Rect{X: r.X + 3, Y: r.Y + 3, W: 14, H: 14}, p.AccentIce)
+						})
+						ui.Text(c, "Paired Devices (Whitelist)").FontSize(13.5).FontWeight(600).TextColor(p.Foreground)
+						ui.Spacer(c)
+						if pillActionButton(c, "dev-refresh", "Refresh", false, p, nil).Clicked() {
+							go a.refreshPairedDevices()
+						}
+					})
+					if len(a.pairedDevices) == 0 {
+						ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
+						ui.Row(c).FillWidth().Padding(14, 18).Children(func() {
+							ui.Text(c, "No paired iOS devices yet. Scan the QR code above to authorize a device.").FontSize(12).TextColor(p.MutedFg)
+						})
+					} else {
+						for _, dev := range a.pairedDevices {
+							ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
+							isRevoked := dev.Status == "revoked" || dev.RevokedAtMs != nil
+							dot := p.Green
+							badgeLabel := "Authorized"
+							badgeBg := p.GreenSoft
+							if isRevoked {
+								dot = p.Destructive
+								badgeLabel = "Revoked"
+								badgeBg = p.Secondary
+							}
+							name := dev.ClientName
+							if name == "" {
+								name = "Sunny iOS"
+							}
+							sub := fmt.Sprintf("%s · Last seen %s", dev.ClientDeviceID, formatDeviceTime(dev.LastSeenAtMs))
+							ui.Row(c.Key("dev-"+dev.ClientDeviceID)).FillWidth().Padding(12, 18).AlignItems(ui.Center).Gap(10).Children(func() {
+								ui.Box(c).Size(7, 7).Radius(3.5).Background(dot)
+								ui.Column(c).Grow(1).Gap(2).Children(func() {
+									ui.Text(c, name).FontSize(13).FontWeight(500).TextColor(p.Foreground)
+									ui.Text(c, sub).FontSize(11.5).TextColor(p.MutedFg)
+								})
+								statusTag(c, badgeLabel, dot, badgeBg)
+								if !isRevoked {
+									busy := a.revokingDeviceID == dev.ClientDeviceID
+									revBtn := pillActionButton(c, "dev-revoke-"+dev.ClientDeviceID, "Revoke", false, p, nil).Disabled(busy)
+									if revBtn.Clicked() && !busy {
+										a.revokePairedDevice(dev.ClientDeviceID)
+									}
+								}
+							})
+						}
+					}
+				})
+
 				// 4-Channel Connectivity Matrix (grouped iOS Settings list card)
 				ui.Column(c).FillWidth().Radius(16).Background(p.Card).Border(1, p.CardEdge).Children(func() {
 					ui.Row(c).FillWidth().Padding(14, 18, 10, 18).AlignItems(ui.Center).Children(func() {
@@ -107,8 +161,8 @@ func (a *App) viewPairingCenter(c *ui.Context, p Palette) {
 						detail string
 						ok     bool
 					}{
-						{"LAN Direct (Bonjour _maxmini._tcp)", "Zero-latency loopback & local Wi-Fi path", a.hostHealth.OK},
-						{"Primary Relay (VPS Docker E2E)", fallbackStr(a.pairingBundle.PrimaryRelayOrigin, "Standby — configure via Agent Setup"), a.pairingBundle.PrimaryRelayOrigin != ""},
+						{"LAN Direct (Bonjour)", "Zero-latency loopback & local Wi-Fi path", a.hostHealth.OK},
+						{"Primary Relay (VPS Plain-Direct · 2-Layer Auth)", fallbackStr(a.pairingBundle.PrimaryRelayOrigin, "Standby — configure via maxmini pair --relay"), a.pairingBundle.PrimaryRelayOrigin != ""},
 						{"Backup Relay (Cloudflare Workers)", fallbackStr(a.pairingBundle.BackupRelayOrigin, "Standby — configure via Agent Setup"), a.pairingBundle.BackupRelayOrigin != ""},
 						{"WeChat Parallel Fallback", "Independent backup path when relays are offline", hasWeChat},
 					}
@@ -151,6 +205,13 @@ func (a *App) viewPairingCenter(c *ui.Context, p Palette) {
 			})
 		})
 	})
+}
+
+func formatDeviceTime(ms int64) string {
+	if ms <= 0 {
+		return "just now"
+	}
+	return time.UnixMilli(ms).Format("2006-01-02 15:04")
 }
 
 func fallbackStr(s, def string) string {

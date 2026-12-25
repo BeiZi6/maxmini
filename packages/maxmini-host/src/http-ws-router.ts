@@ -42,6 +42,7 @@ import { detectLanIpv4Addresses } from "./lan-discovery.js";
 import { normalizeShortCode } from "./qr-ascii.js";
 import type { MaxminiRealtimeOutlet, OutboundChannelAdapter, OutboundMessageEnvelope } from "./realtime-outlet.js";
 import { LocalBunnyRuntimeBridge, SpaceContextConflictError } from "./runtime-bridge.js";
+import type { MaxminiRelayAgent } from "./relay-agent.js";
 import type { ScreenSupervisor } from "./screen-supervisor.js";
 import { SearchPluginRegistry } from "./search/search-registry.js";
 import { SearchConfigValidationError } from "./search/types.js";
@@ -73,6 +74,8 @@ export const HOST_CAPABILITIES: readonly string[] = [
   "dynamic.modules.v1",
   "protocol.forward_compat",
   "relay.dual_e2e",
+  "relay.plain_direct",
+  "devices.whitelist_revoke",
   "im.wechat_fallback",
   "screen.remote_desktop",
   "screen.single_window",
@@ -101,6 +104,7 @@ export interface MaxminiHostServerOptions {
   allowLoopbackFetchForTests?: boolean;
   dynamicModules?: DynamicModuleRegistry;
   screenSupervisor?: ScreenSupervisor;
+  relayAgent?: MaxminiRelayAgent;
   ownScreenSupervisor?: boolean;
   workspaceRoot?: string;
   protocolVersion?: number;
@@ -136,6 +140,7 @@ export class MaxminiHostServer {
   private readonly eventsWss: WebSocketServer;
   private readonly screenWss: WebSocketServer;
   private readonly screenSupervisor?: ScreenSupervisor;
+  private relayAgent?: MaxminiRelayAgent;
   private readonly ownScreenSupervisor: boolean;
   private readonly upstreamScreenSockets = new Set<WebSocket>();
   private readonly internalShutdownToken?: string;
@@ -169,6 +174,7 @@ export class MaxminiHostServer {
     this.hostVersion = options.hostVersion ?? MAXMINI_HOST_VERSION;
     this.utilityModel = options.utilityModel ?? new UtilityModelService({ hostStore: options.hostStore, env: options.env });
     this.screenSupervisor = options.screenSupervisor;
+    this.relayAgent = options.relayAgent;
     this.ownScreenSupervisor = Boolean(options.ownScreenSupervisor);
     this.internalShutdownToken = options.internalShutdownToken?.trim() || undefined;
     this.onShutdownRequested = options.onShutdownRequested;
@@ -755,6 +761,51 @@ export class MaxminiHostServer {
         return;
       }
 
+      if (method === "GET" && pathname === "/api/v1/devices") {
+        const rows = this.hostStore.listClientPairedDevices();
+        const devices = rows.map((row) => ({
+          clientDeviceId: row.clientDeviceId,
+          clientName: row.clientName,
+          createdAtMs: row.createdAtMs,
+          lastSeenAtMs: row.lastSeenAtMs,
+          revokedAtMs: row.revokedAtMs,
+          status: row.revokedAtMs === null ? "active" : "revoked",
+        }));
+        const activeCount = devices.filter((d) => d.status === "active").length;
+        const revokedCount = devices.length - activeCount;
+        this.sendJson(res, 200, { devices, activeCount, revokedCount });
+        return;
+      }
+
+      const revokeMatch = /^\/api\/v1\/devices\/([^/]+)\/revoke$/.exec(pathname);
+      if (method === "POST" && revokeMatch) {
+        const targetId = decodeURIComponent(revokeMatch[1]!);
+        const revoked = this.relayAgent
+          ? this.relayAgent.revokeClientDevice(targetId)
+          : this.hostStore.revokeClientPairedDevice(targetId);
+        if (!revoked) {
+          this.sendJson(res, 404, { ok: false, error: "device_not_found", clientDeviceId: targetId });
+          return;
+        }
+        this.publishEvent("bunny.device.revoked", {
+          clientDeviceId: revoked.clientDeviceId,
+          clientName: revoked.clientName,
+          revokedAtMs: revoked.revokedAtMs,
+        });
+        this.sendJson(res, 200, {
+          ok: true,
+          device: {
+            clientDeviceId: revoked.clientDeviceId,
+            clientName: revoked.clientName,
+            createdAtMs: revoked.createdAtMs,
+            lastSeenAtMs: revoked.lastSeenAtMs,
+            revokedAtMs: revoked.revokedAtMs,
+            status: "revoked",
+          },
+        });
+        return;
+      }
+
       if (method === "GET" && pathname === "/api/v1/dynamic/modules") {
         this.sendJson(res, 200, {
           ...this.getProtocolMeta(),
@@ -838,6 +889,7 @@ export class MaxminiHostServer {
             screenStatus: "/api/v1/screen/status",
             screenTargets: "/api/v1/screen/targets",
             screenCurtain: "/api/v1/screen/curtain",
+            devices: "/api/v1/devices",
           },
           utilityModel: this.utilityModel.getConfigView(),
         });
@@ -1545,6 +1597,10 @@ export class MaxminiHostServer {
         ? (detectLanIpv4Addresses()[0] ?? "127.0.0.1")
         : this.hostBind;
     return `${ip}:${port}`;
+  }
+
+  setRelayAgent(agent: MaxminiRelayAgent | null): void {
+    this.relayAgent = agent ?? undefined;
   }
 
   private getProtocolMeta(): {

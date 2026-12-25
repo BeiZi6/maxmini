@@ -129,7 +129,7 @@ func (a *App) viewUtilityAndModules(c *ui.Context, p Palette) {
 				ui.Column(c).FillWidth().Padding(18).Radius(16).Background(p.Card).Border(1, p.CardEdge).Gap(12).Children(func() {
 					ui.Column(c).Gap(2).Children(func() {
 						ui.Text(c, "Dynamic Host Modules (Schema-Driven)").FontSize(14).FontWeight(600).TextColor(p.Foreground)
-						ui.Text(c, "Capabilities advertised by maxmini-host render automatically with forward-compatible unknown fields.").FontSize(12).TextColor(p.MutedFg)
+						ui.Text(c, "Capabilities advertised by the Sunny host render automatically with forward-compatible unknown fields.").FontSize(12).TextColor(p.MutedFg)
 					})
 
 					if len(a.dynamicModules) == 0 {

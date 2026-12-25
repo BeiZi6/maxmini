@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,7 +36,7 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 		InProgress: []hostclient.SpaceCard{
 			{
 				SpaceID:            "sp-1",
-				Name:               "Maxmini Desktop",
+				Name:               "Sunny Desktop",
 				TotalTasks:         3,
 				RunningCount:       1,
 				LatestProgress:     "Building mygo GPU shell",
@@ -80,8 +81,8 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 	tester := ui.NewTester(a.View, 1200, 800)
 	tester.Frame()
 
-	if _, ok := tester.Find("Maxmini Desktop · 3"); !ok {
-		t.Fatalf("expected Workbench card 'Maxmini Desktop · 3' to render")
+	if _, ok := tester.Find("Sunny Desktop · 3"); !ok {
+		t.Fatalf("expected Workbench card 'Sunny Desktop · 3' to render")
 	}
 	if _, ok := tester.Find("Ended · 1"); !ok {
 		t.Fatalf("expected Ended collapsible 'Ended · 1' to render")
@@ -146,7 +147,155 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 	a.RestoreCursor()
 	tester2 := ui.NewTester(a.View, 1200, 800)
 	tester2.Frame()
-	if _, ok := tester2.Find("Maxmini Desktop · 3"); !ok {
+	if _, ok := tester2.Find("Sunny Desktop · 3"); !ok {
 		t.Fatalf("expected rebuilt window to render Workbench card cleanly")
+	}
+}
+
+func TestFullMarkdownIconOnlyOptimizeAndDeviceRevocationUI(t *testing.T) {
+	a := New(Config{
+		HostOrigin:     "http://127.0.0.1:1",
+		DesktopVersion: "0.2.5",
+		AllowAutoStart: false,
+	})
+	richMd := "# Heading One\n\n- [x] Task done\n- [ ] Pending item\n\n| Col A | Col B |\n| --- | --- |\n| Relay | Active |\n\n> Quoted insight\n\n```go\nfmt.Println(\"sunny\")\n```\n\n$$\nE = mc^2\n$$\n\n[Sunny](https://example.com)"
+	a.SeedWorkbenchForTest(
+		hostclient.WorkbenchSnapshot{},
+		[]hostclient.ChatMessage{
+			{ID: "u-md", SessionID: "bunny-main", Role: "user", Text: "Check **this** list:\n- item 1"},
+			{ID: "a-md", SessionID: "bunny-main", Role: "assistant", StewardName: "Sunny", Markdown: richMd},
+		},
+		nil,
+		nil,
+	)
+	a.SeedPairedDevicesForTest([]hostclient.PairedClientDevice{
+		{
+			ClientDeviceID: "ios-sunny-17",
+			ClientName:     "Sunny's iPhone 17 Pro",
+			CreatedAtMs:    time.Now().UnixMilli(),
+			LastSeenAtMs:   time.Now().UnixMilli(),
+			Status:         "active",
+		},
+	})
+
+	tester := ui.NewTester(a.View, 1200, 820)
+	tester.Frame()
+
+	// Composer must NOT contain 'Optimize Prompt' text label (wand icon only)
+	if _, ok := tester.Find("Optimize Prompt"); ok {
+		t.Fatalf("expected 'Optimize Prompt' text to be removed from composer")
+	}
+	if _, ok := tester.Find("Heading One"); !ok {
+		t.Fatalf("expected full Markdown heading to render in Sunny message")
+	}
+	if _, ok := tester.Find("TeX"); !ok {
+		t.Fatalf("expected display math TeX block to render in Sunny message")
+	}
+
+	// Switch to Pairing Center and verify device whitelist & Revoke button
+	if err := tester.Click("Pairing"); err != nil {
+		t.Fatalf("Click Pairing: %v", err)
+	}
+	tester.Frame()
+	if _, ok := tester.Find("Paired Devices (Whitelist)"); !ok {
+		t.Fatalf("expected Paired Devices (Whitelist) card to render")
+	}
+	if _, ok := tester.Find("Sunny's iPhone 17 Pro"); !ok {
+		t.Fatalf("expected paired device name to render")
+	}
+	if err := tester.Click("Revoke"); err != nil {
+		t.Fatalf("Click Revoke: %v", err)
+	}
+	tester.Frame()
+	if _, ok := tester.Find("Revoked"); !ok {
+		t.Fatalf("expected device status badge to update to Revoked immediately")
+	}
+}
+
+func TestSunnyBrandingInDesktopUI(t *testing.T) {
+	a := New(Config{
+		HostOrigin:     "http://127.0.0.1:1",
+		DesktopVersion: "0.2.5",
+		AllowAutoStart: false,
+	})
+	if got := a.mainWindowOptions().Title; got != "Sunny" {
+		t.Fatalf("expected main window title 'Sunny', got %q", got)
+	}
+	a.SeedWorkbenchForTest(hostclient.WorkbenchSnapshot{}, nil, nil, nil)
+	tester := ui.NewTester(a.View, 1200, 800)
+	tester.Frame()
+
+	if _, ok := tester.Find("Sunny v0.2.5"); !ok {
+		t.Fatalf("expected sidebar footer to display 'Sunny v0.2.5'")
+	}
+	if _, ok := tester.Find("Maxmini v0.2.5"); ok {
+		t.Fatalf("unexpected legacy 'Maxmini' label in sidebar footer")
+	}
+}
+
+func TestChatComposerCtrlVDispatchesNativeMarkdownPaste(t *testing.T) {
+	a := New(Config{
+		HostOrigin:     "http://127.0.0.1:1",
+		DesktopVersion: "0.2.5",
+		AllowAutoStart: false,
+	})
+
+	cfhtml := "Version:0.9\r\nStartFragment:00000000\r\n<!--StartFragment-->" +
+		"<h2>Sprint Notes</h2>" +
+		"<p>Paste <strong>native</strong> <code>Markdown</code> and <a href=\"https://example.com\">link</a>.</p>" +
+		"<ul><li><input type=\"checkbox\" checked> OnTextKey wired</li></ul>" +
+		"<!--EndFragment-->"
+
+	var readerCalls int
+	var activeHTML string
+	a.clipboardMarkdownReader = func(fallbackPlain func() string) (string, bool) {
+		readerCalls++
+		return ResolveClipboardMarkdown(activeHTML, fallbackPlain())
+	}
+
+	tester := ui.NewTester(a.View, 1200, 820)
+	tester.Frame()
+
+	// Focus the real chat composer widget via click
+	if err := tester.Click("Message Sunny"); err != nil {
+		t.Fatalf("Click chat composer: %v", err)
+	}
+	tester.Type("Prefix: ")
+
+	// 1. Dispatch real Cmd/Ctrl+V with rich HTML clipboard -> must convert to Markdown instead of plain fallback
+	activeHTML = cfhtml
+	tester.SetClipboard("PLAIN_FALLBACK_SHOULD_NOT_BE_PASTED")
+	tester.Key(ui.Cmd, ui.KeyV)
+	tester.Frame()
+
+	if readerCalls != 1 {
+		t.Fatalf("expected handleNativeMarkdownPaste reader to be invoked once on Ctrl+V, got %d", readerCalls)
+	}
+	if strings.Contains(a.draftText, "PLAIN_FALLBACK_SHOULD_NOT_BE_PASTED") {
+		t.Fatalf("expected Ctrl+V to bypass default plain-text paste, got draftText=%q", a.draftText)
+	}
+	for _, want := range []string{"Prefix: ", "## Sprint Notes", "**native**", "`Markdown`", "[link](https://example.com)", "- [x] OnTextKey wired"} {
+		if !strings.Contains(a.draftText, want) {
+			t.Fatalf("expected draftText after Ctrl+V to contain %q, got %q", want, a.draftText)
+		}
+	}
+
+	// 2. Dispatch real Cmd/Ctrl+V with plain Markdown (no semantic HTML) -> must fall back safely & preserve raw Markdown
+	a.draftText = ""
+	tester.Frame()
+	if err := tester.Click("Message Sunny"); err != nil {
+		t.Fatalf("Click chat composer (second pass): %v", err)
+	}
+	activeHTML = "<!--StartFragment--><div style=\"color:#ccc\"><span># Raw MD</span></div><!--EndFragment-->"
+	rawMd := "# Raw MD\n\n- [ ] keep **verbatim**"
+	tester.SetClipboard(rawMd)
+	tester.Key(ui.Cmd, ui.KeyV)
+	tester.Frame()
+
+	if readerCalls != 2 {
+		t.Fatalf("expected handleNativeMarkdownPaste reader to be invoked on second Ctrl+V, got %d", readerCalls)
+	}
+	if a.draftText != rawMd {
+		t.Fatalf("expected lossless plain Markdown fallback %q, got %q", rawMd, a.draftText)
 	}
 }

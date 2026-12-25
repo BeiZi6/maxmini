@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
 const (
@@ -83,14 +84,20 @@ type App struct {
 
 	chatList         ui.ListState
 	mdOpts           markdown.Options
+	userMdOpts       markdown.Options
+	copiedMsgID      string
+	copiedMsgAt      time.Time
 	draftText        string
 	draftAttachments []string
 	lastUpClickAt    time.Time
 	optimizing       bool
-	chatInputHandle  ui.Handle
+	chatInputHandle         ui.Handle
+	clipboardMarkdownReader func(fallbackPlain func() string) (string, bool)
 
-	pairingBundle hostclient.PairingBundle
-	setupPrompt   hostclient.SetupPromptResponse
+	pairingBundle    hostclient.PairingBundle
+	setupPrompt      hostclient.SetupPromptResponse
+	pairedDevices    []hostclient.PairedClientDevice
+	revokingDeviceID string
 	qrURI         string
 	qrBM          *ui.Bitmap
 	avatarBM      *ui.Bitmap
@@ -153,10 +160,29 @@ func New(cfg Config) *App {
 		chatList:        ui.ListState{FollowEnd: true},
 		mdOpts: markdown.Options{
 			Theme: dMd,
+			Extensions: parser.GFM |
+				parser.ExtFootnotes |
+				parser.ExtMath |
+				parser.ExtDollarMath |
+				parser.ExtAlerts |
+				parser.ExtDashRules |
+				parser.ExtDoubleTildeStrike,
+			Math: renderDisplayMathBlock,
 			Reveal: &markdown.Reveal{
 				CatchUp: 250 * time.Millisecond,
 				Fade:    300 * time.Millisecond,
 			},
+		},
+		userMdOpts: markdown.Options{
+			Theme: dMd,
+			Extensions: parser.GFM |
+				parser.ExtFootnotes |
+				parser.ExtMath |
+				parser.ExtDollarMath |
+				parser.ExtAlerts |
+				parser.ExtDashRules |
+				parser.ExtDoubleTildeStrike,
+			Math: renderDisplayMathBlock,
 		},
 	}
 }
@@ -165,8 +191,10 @@ func (a *App) SetLightMode(light bool) {
 	a.lightMode = light
 	if light {
 		a.mdOpts.Theme = a.lightMdTheme
+		a.userMdOpts.Theme = a.lightMdTheme
 	} else {
 		a.mdOpts.Theme = a.darkMdTheme
+		a.userMdOpts.Theme = a.darkMdTheme
 	}
 }
 
@@ -201,6 +229,7 @@ func (a *App) RefreshAll(ctx context.Context) {
 	utl, uerr := a.client.GetUtilityConfig(ctx)
 	dyn, derr := a.client.GetDynamicModules(ctx)
 	prompt, perr := a.client.GetSetupPrompt(ctx)
+	devs, devErr := a.client.GetPairedDevices(ctx)
 
 	a.runOnUI(func() {
 		if herr == nil {
@@ -220,6 +249,9 @@ func (a *App) RefreshAll(ctx context.Context) {
 		}
 		if perr == nil {
 			a.setupPrompt = prompt
+		}
+		if devErr == nil {
+			a.pairedDevices = devs.Devices
 		}
 		a.updateTrayTooltip()
 	})
@@ -282,9 +314,11 @@ func (a *App) View(c *ui.Context) {
 	if a.lightMode {
 		c.SetTheme(a.lightTheme)
 		a.mdOpts.Theme = a.lightMdTheme
+		a.userMdOpts.Theme = a.lightMdTheme
 	} else {
 		c.SetTheme(a.darkTheme)
 		a.mdOpts.Theme = a.darkMdTheme
+		a.userMdOpts.Theme = a.darkMdTheme
 	}
 
 	ui.Row(c).Fill().Background(p.Background).Children(func() {
@@ -348,7 +382,7 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 				tab   Tab
 				icon  func(*ui.Painter, ui.Rect, ui.Color)
 			}{
-				{"nav-chat", "Chat", TabChat, drawIconChat},
+				{"nav-chat", "Chat", TabChat, drawIconSunny},
 				{"nav-pair", "Pairing", TabPairing, drawIconPairing},
 				{"nav-tools", "Settings", TabUtility, drawIconSliders},
 				{"nav-upd", "Updates", TabUpdate, drawIconUpdate},
@@ -357,8 +391,11 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 				btn := pillActionButton(c, item.key, item.label, a.activeTab == item.tab, p, item.icon)
 				if btn.Clicked() {
 					a.activeTab = item.tab
-					if item.tab == TabPairing && a.pairingBundle.Code == "" {
-						go a.refreshPairingBundle()
+					if item.tab == TabPairing {
+						if a.pairingBundle.Code == "" {
+							go a.refreshPairingBundle()
+						}
+						go a.refreshPairedDevices()
 					}
 				}
 			}
@@ -537,6 +574,8 @@ func (a *App) applyEventFrame(frame hostclient.EventFrame) {
 			a.questionnaires = append(a.questionnaires, q)
 			a.notifyUser("Sunny Question", q.Title)
 		}
+	case "bunny.device.revoked":
+		go a.refreshPairedDevices()
 	case "bunny.dynamic.modules_updated":
 		var p struct {
 			Modules []hostclient.DynamicModuleSchema `json:"modules"`
@@ -576,7 +615,7 @@ func (a *App) SeedWorkbenchForTest(wb hostclient.WorkbenchSnapshot, msgs []hostc
 func (a *App) SeedShowcaseData() {
 	a.wsConnected = true
 	a.hostHealth = hostclient.HealthResponse{
-		OK: true, Service: "maxmini-host", StewardName: "Sunny", HostName: "MAXMINI-WIN11",
+		OK: true, Service: "maxmini-host", StewardName: "Sunny", HostName: "SUNNY-WIN11",
 		LanAddress: "192.168.1.24:18788", HostVersion: "0.2.5", ProtocolVersion: 2,
 		Channels: []string{"ios_stream", "wechat"},
 	}
@@ -584,7 +623,7 @@ func (a *App) SeedShowcaseData() {
 		InProgress: []hostclient.SpaceCard{
 			{
 				SpaceID:            "sp-maxmini",
-				Name:               "Maxmini 桌面端与远控",
+				Name:               "Sunny 桌面端与远控",
 				TotalTasks:         4,
 				RunningCount:       2,
 				LatestProgress:     "已同步 Alma 原生色阶与悬浮卡片布局，正在核验低内存实测。",
@@ -624,23 +663,23 @@ func (a *App) SeedShowcaseData() {
 	a.messages = []hostclient.ChatMessage{
 		{
 			ID: "m-1", SessionID: "bunny-main", Role: "user",
-			Text: "把 Maxmini Windows 桌面端直接对齐极简原生视觉体系，保持零浏览器内核低内存，并支持软件内免重装热更新。",
+			Text: "把 Sunny Windows 桌面端直接对齐极简原生视觉体系，保持零浏览器内核低内存，并支持软件内免重装热更新。",
 		},
 		{
 			ID: "m-2", SessionID: "bunny-main", Role: "assistant", StewardName: "Sunny",
-			Markdown: "已完成 **Maxmini Desktop (`mygo/ui` 原生 GPU)** 视觉对齐与低内存闭环，关键实测如下：\n\n- **纯原生 GPU 渲染**：全生命周期零浏览器子进程，关窗即销毁 D3D11 SwapChain，托盘休眠全进程树私有工作集实测仅 **42.87 MB**。\n- **合进程远控引擎**：M3 `maxmini-screen` 直接进程内编译进 `Maxmini.exe`，断开 3 秒自动进入 `BackgroundPark`（0 FPS）。\n- **两层软件内热更新**：`maxmini-host` 业务核心窗口零重启秒切（5s 自动回滚），`Maxmini.exe` 支持原位原子替换与 8s 看门狗回滚 `.old`。\n\n```powershell\n# Windows 11 实测 (Win32_PerfRawData_PerfProc_Process)\nActiveWindow : Maxmini.exe 26.41 MB + node.exe 28.14 MB = 54.55 MB\nTrayIdle     : Maxmini.exe 20.66 MB + node.exe 22.21 MB = 42.87 MB\nHotRebuild   : 18.50 ms (20-cycle avg 21.54 ms)\n```\n\n如需批准下一步自动化构建，请在下方确认权限卡片。",
+			Markdown: "已完成 **Sunny Desktop (`mygo/ui` 原生 GPU)** 视觉对齐与低内存闭环，关键实测如下：\n\n- **纯原生 GPU 渲染**：全生命周期零浏览器子进程，关窗即销毁 D3D11 SwapChain，托盘休眠全进程树私有工作集实测仅 **42.87 MB**。\n- **合进程远控引擎**：M3 远控引擎直接进程内编译进 Sunny 桌面端，断开 3 秒自动进入 `BackgroundPark`（0 FPS）。\n- **两层软件内热更新**：Sunny 宿主机核心窗口零重启秒切（5s 自动回滚），桌面端支持原位原子替换与 8s 看门狗回滚 `.old`。\n\n```powershell\n# Windows 11 实测 (Win32_PerfRawData_PerfProc_Process)\nActiveWindow : Sunny Desktop 26.41 MB + node.exe 28.14 MB = 54.55 MB\nTrayIdle     : Sunny Desktop 20.66 MB + node.exe 22.21 MB = 42.87 MB\nHotRebuild   : 18.50 ms (20-cycle avg 21.54 ms)\n```\n\n如需批准下一步自动化构建，请在下方确认权限卡片。",
 		},
 	}
 	a.approvals = []hostclient.PermissionRequest{
 		{
 			RequestID: "req-demo-1", SessionID: "bunny-main", ToolName: "release-host.yml",
-			Summary:     "触发 GitHub Actions windows-latest 打包 Maxmini-Desktop-win-x64 并生成 host-manifest.json",
+			Summary:     "触发 GitHub Actions windows-latest 打包 Sunny Desktop 并生成 host-manifest.json",
 			CommandLine: "go tool mygo build -o ../../dist-release/desktop",
 		},
 	}
 	a.pairingBundle = hostclient.PairingBundle{
-		Code: "842915", FormattedCode: "842 915", DeviceID: "dev-win11-01", HostName: "MAXMINI-WIN11",
-		PairingURI:         "maxmini://pair?code=842915&host=MAXMINI-WIN11&lan=192.168.1.24:18788",
+		Code: "842915", FormattedCode: "842 915", DeviceID: "dev-win11-01", HostName: "SUNNY-WIN11",
+		PairingURI:         "maxmini://pair?code=842915&host=SUNNY-WIN11&lan=192.168.1.24:18788",
 		PrimaryRelayOrigin: "wss://relay.example.com/e2e",
 		BackupRelayOrigin:  "wss://workers-backup.example.com/e2e",
 		LanAddress:         "192.168.1.24:18788",
@@ -656,9 +695,9 @@ func (a *App) SeedShowcaseData() {
 	a.setDynamicModules([]hostclient.DynamicModuleSchema{
 		{
 			ID: "relay-policy", Title: "Dual-Relay HedgedDial Strategy", Version: "1.2",
-			Description: "Dynamically pushed from maxmini-host without reinstalling Maxmini.exe.",
+			Description: "Dynamically pushed from Sunny host without reinstalling Sunny Desktop.",
 			Fields: []hostclient.DynamicFieldSchema{
-				{Key: "preferLan", Label: "Prefer LAN Direct (Bonjour _maxmini._tcp)", Type: "boolean", DefaultValue: true},
+				{Key: "preferLan", Label: "Prefer LAN Direct (Bonjour)", Type: "boolean", DefaultValue: true},
 				{Key: "failoverMode", Label: "Relay Failover Policy", Type: "select", Options: []hostclient.DynamicFieldOption{{Value: "hedged-fast", Label: "Hedged Fast"}, {Value: "primary-first", Label: "Primary First"}}, DefaultValue: "hedged-fast"},
 				{Key: "wechatGraceMs", Label: "WeChat Fallback Grace Window (ms)", Type: "number", DefaultValue: "3500"},
 			},
@@ -680,4 +719,71 @@ func containsFold(haystack, needle string) bool {
 		return true
 	}
 	return strings.Contains(strings.ToLower(haystack), strings.ToLower(needle))
+}
+
+func renderDisplayMathBlock(c *ui.Context, tex string) {
+	th := c.Theme()
+	svc := c.Services()
+	clean := strings.TrimSpace(tex)
+	ui.Column(c).FillWidth().Padding(10, 14).Radius(10).Background(th.Surface).Border(1, th.Border).Gap(6).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "TeX").FontSize(10.5).FontWeight(600).TextColor(th.TextMuted).Unselectable()
+			ui.Spacer(c)
+			copyBtn := ui.Box(c).Padding(2, 6).Radius(5).Cursor(ui.CursorPointer).Tooltip("Copy TeX")
+			if copyBtn.Hovered() {
+				copyBtn.Background(th.SurfaceHover)
+			}
+			if copyBtn.Clicked() {
+				svc.WriteClipboard("$$\n" + clean + "\n$$")
+			}
+			copyBtn.Children(func() {
+				ui.Text(c, "Copy").FontSize(10.5).TextColor(th.TextMuted)
+			})
+		})
+		ui.Text(c, clean).FontSize(13.5).LineHeight(1.45).TextColor(th.Text)
+	})
+}
+
+func (a *App) SeedPairedDevicesForTest(devices []hostclient.PairedClientDevice) {
+	a.pairedDevices = append([]hostclient.PairedClientDevice(nil), devices...)
+}
+
+func (a *App) refreshPairedDevices() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := a.client.GetPairedDevices(ctx)
+	if err != nil {
+		return
+	}
+	a.runOnUI(func() {
+		a.pairedDevices = res.Devices
+	})
+}
+
+func (a *App) revokePairedDevice(clientDeviceID string) {
+	if clientDeviceID == "" || a.revokingDeviceID == clientDeviceID {
+		return
+	}
+	a.revokingDeviceID = clientDeviceID
+	nowMs := time.Now().UnixMilli()
+	for i := range a.pairedDevices {
+		if a.pairedDevices[i].ClientDeviceID == clientDeviceID {
+			a.pairedDevices[i].Status = "revoked"
+			a.pairedDevices[i].RevokedAtMs = &nowMs
+		}
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		err := a.client.RevokePairedDevice(ctx, clientDeviceID)
+		a.runOnUI(func() {
+			a.revokingDeviceID = ""
+			if err != nil {
+				a.setToast("Revoke failed: " + err.Error())
+			} else {
+				a.setToast("Device revoked: " + clientDeviceID)
+			}
+		})
+		a.refreshPairedDevices()
+	}()
 }

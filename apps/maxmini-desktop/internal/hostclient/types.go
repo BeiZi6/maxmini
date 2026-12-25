@@ -254,3 +254,18 @@ type EventFrame struct {
 	IdempotencyKey string          `json:"idempotencyKey,omitempty"`
 	Payload        json.RawMessage `json:"payload"`
 }
+
+type PairedClientDevice struct {
+	ClientDeviceID string `json:"clientDeviceId"`
+	ClientName     string `json:"clientName"`
+	CreatedAtMs    int64  `json:"createdAtMs"`
+	LastSeenAtMs   int64  `json:"lastSeenAtMs"`
+	RevokedAtMs    *int64 `json:"revokedAtMs"`
+	Status         string `json:"status"`
+}
+
+type PairedDevicesResponse struct {
+	Devices      []PairedClientDevice `json:"devices"`
+	ActiveCount  int                  `json:"activeCount"`
+	RevokedCount int                  `json:"revokedCount"`
+}

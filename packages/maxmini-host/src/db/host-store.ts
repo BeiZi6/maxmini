@@ -3,6 +3,7 @@
  * Completely isolated from upstream `bunny.sqlite` so minimax-code schema migrations never collide.
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -20,6 +21,26 @@ export interface DeliveryLedgerRow {
   payloadJson: string;
   lastError: string | null;
   updatedAtMs: number;
+}
+
+export interface ClientPairedDeviceRow {
+  clientDeviceId: string;
+  clientName: string;
+  clientTokenHash: string;
+  createdAtMs: number;
+  lastSeenAtMs: number;
+  revokedAtMs: number | null;
+}
+
+export function hashClientToken(rawToken: string): string {
+  return crypto.createHash("sha256").update(String(rawToken), "utf8").digest("hex");
+}
+
+export function timingSafeTokenEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(a, "utf8");
+  const bb = Buffer.from(b, "utf8");
+  if (ab.byteLength !== bb.byteLength) return false;
+  return crypto.timingSafeEqual(ab, bb);
 }
 
 export interface PairedDeviceRow {
@@ -110,6 +131,15 @@ export class MaxminiHostStore {
         expires_at_ms INTEGER NOT NULL,
         redeemed_at_ms INTEGER,
         created_at_ms INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS paired_devices (
+        client_device_id TEXT PRIMARY KEY,
+        client_name TEXT NOT NULL,
+        client_token_hash TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        last_seen_at_ms INTEGER NOT NULL,
+        revoked_at_ms INTEGER
       );
 
       CREATE TABLE IF NOT EXISTS maxmini_dynamic_module_state (
@@ -433,6 +463,93 @@ export class MaxminiHostStore {
     this.db
       .prepare(`INSERT OR REPLACE INTO maxmini_dynamic_module_state (module_id, config_json, updated_at_ms) VALUES (?, ?, ?)`)
       .run(moduleId, JSON.stringify(state), nowMs);
+  }
+
+  upsertClientPairedDevice(entry: ClientPairedDeviceRow): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO paired_devices
+         (client_device_id, client_name, client_token_hash, created_at_ms, last_seen_at_ms, revoked_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        entry.clientDeviceId,
+        entry.clientName,
+        entry.clientTokenHash,
+        entry.createdAtMs,
+        entry.lastSeenAtMs,
+        entry.revokedAtMs
+      );
+  }
+
+  getClientPairedDevice(clientDeviceId: string): ClientPairedDeviceRow | null {
+    const row = this.db
+      .prepare(
+        `SELECT client_device_id, client_name, client_token_hash, created_at_ms, last_seen_at_ms, revoked_at_ms
+         FROM paired_devices WHERE client_device_id = ?`
+      )
+      .get(clientDeviceId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      clientDeviceId: String(row.client_device_id),
+      clientName: String(row.client_name),
+      clientTokenHash: String(row.client_token_hash),
+      createdAtMs: Number(row.created_at_ms),
+      lastSeenAtMs: Number(row.last_seen_at_ms),
+      revokedAtMs: row.revoked_at_ms == null ? null : Number(row.revoked_at_ms),
+    };
+  }
+
+  listClientPairedDevices(): ClientPairedDeviceRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT client_device_id, client_name, client_token_hash, created_at_ms, last_seen_at_ms, revoked_at_ms
+         FROM paired_devices ORDER BY last_seen_at_ms DESC, created_at_ms DESC`
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      clientDeviceId: String(row.client_device_id),
+      clientName: String(row.client_name),
+      clientTokenHash: String(row.client_token_hash),
+      createdAtMs: Number(row.created_at_ms),
+      lastSeenAtMs: Number(row.last_seen_at_ms),
+      revokedAtMs: row.revoked_at_ms == null ? null : Number(row.revoked_at_ms),
+    }));
+  }
+
+  listActiveClientTokenHashes(): string[] {
+    const rows = this.db
+      .prepare(`SELECT client_token_hash FROM paired_devices WHERE revoked_at_ms IS NULL`)
+      .all() as Array<{ client_token_hash: string }>;
+    return rows.map((r) => String(r.client_token_hash));
+  }
+
+  touchClientPairedDevice(clientDeviceId: string, clientName?: string, nowMs = Date.now()): void {
+    if (clientName && clientName.trim().length > 0) {
+      this.db
+        .prepare(`UPDATE paired_devices SET last_seen_at_ms = ?, client_name = ? WHERE client_device_id = ?`)
+        .run(nowMs, clientName.trim(), clientDeviceId);
+    } else {
+      this.db
+        .prepare(`UPDATE paired_devices SET last_seen_at_ms = ? WHERE client_device_id = ?`)
+        .run(nowMs, clientDeviceId);
+    }
+  }
+
+  revokeClientPairedDevice(clientDeviceId: string, nowMs = Date.now()): ClientPairedDeviceRow | null {
+    const existing = this.getClientPairedDevice(clientDeviceId);
+    if (!existing) return null;
+    const revokedAt = existing.revokedAtMs ?? nowMs;
+    this.db
+      .prepare(`UPDATE paired_devices SET revoked_at_ms = ? WHERE client_device_id = ?`)
+      .run(revokedAt, clientDeviceId);
+    return { ...existing, revokedAtMs: revokedAt };
+  }
+
+  verifyClientPairedToken(clientDeviceId: string, rawToken: string): boolean {
+    const row = this.getClientPairedDevice(clientDeviceId);
+    if (!row || row.revokedAtMs !== null) return false;
+    return timingSafeTokenEqual(row.clientTokenHash, hashClientToken(rawToken));
   }
 
   close(): void {

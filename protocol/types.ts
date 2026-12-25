@@ -909,3 +909,99 @@ export interface ExtensionsSnapshot {
   stats: ExtensionsHealthSummary;
   loadedAtMs: number;
 }
+
+// ============================================================================
+// Plain-Direct Bare-IP Relay & Two-Layer Device Authentication Contracts
+// ============================================================================
+
+export interface PairedClientDeviceRecord {
+  clientDeviceId: string;
+  clientName: string;
+  createdAtMs: number;
+  lastSeenAtMs: number;
+  revokedAtMs: number | null;
+  status: "active" | "revoked";
+}
+
+export interface PairedDevicesListResponse {
+  devices: PairedClientDeviceRecord[];
+  activeCount: number;
+  revokedCount: number;
+}
+
+export interface DeviceAuthRequestFrame {
+  type: "device_auth";
+  hostDeviceId: string;
+  clientDeviceId: string;
+  clientName?: string;
+  authToken?: string;
+  pairingSecret?: string;
+}
+
+export interface DeviceAuthOkFrame {
+  type: "device_auth_ok";
+  issuedClientToken: string;
+  hostDeviceId?: string;
+  clientDeviceId?: string;
+}
+
+export interface DeviceAuthErrorFrame {
+  type: "device_auth_error";
+  reason: string;
+  message: string;
+}
+
+export interface PlainRelayHttpRequestFrame {
+  kind: "http";
+  rpcId: string;
+  method: string;
+  path: string;
+  headers?: Record<string, string>;
+  body?: unknown;
+}
+
+export interface PlainRelayHttpResponseFrame {
+  kind: "http_response";
+  rpcId: string;
+  status: number;
+  body: unknown;
+}
+
+export interface PlainRelayWsSubscribeFrame {
+  kind: "ws_subscribe";
+  stream: "bunny" | "screen" | string;
+  afterSeq?: number;
+}
+
+export interface PlainRelayWsEventFrame {
+  kind: "ws_event";
+  stream: "bunny" | "screen" | string;
+  event: unknown;
+}
+
+export interface PlainRelayScreenOpenFrame {
+  kind: "screen_open";
+  hostDeviceId?: string;
+  clientDeviceId?: string;
+}
+
+export interface PlainRelayScreenInputFrame {
+  kind: "screen_input";
+  payload: unknown;
+}
+
+export interface PlainRelayScreenFrame {
+  kind: "screen_frame";
+  mxsfBase64?: string;
+  jpegBase64?: string;
+}
+
+export interface PlainRelayScreenControlFrame {
+  kind: "screen_event" | "screen_status" | "screen_ack";
+  payload: unknown;
+}
+
+export interface PlainRelayScreenCloseFrame {
+  kind: "screen_close";
+  reason?: string;
+}

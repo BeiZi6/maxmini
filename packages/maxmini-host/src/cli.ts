@@ -16,6 +16,8 @@ import {
   getAgentSetupPrompt,
   runConfigGet,
   runConfigSet,
+  runDeviceRevoke,
+  runDevicesList,
   runDoctor,
   runPair,
   runPluginsList,
@@ -57,7 +59,7 @@ export async function runCli(argv: string[]): Promise<number> {
       const report = await runDoctor({
         dataDir,
         port: portRaw ? Number(portRaw) : undefined,
-        primaryRelayOrigin: parseFlag(argv, "--relay-primary"),
+        primaryRelayOrigin: parseFlag(argv, "--relay") ?? parseFlag(argv, "--relay-primary"),
         skipRelayProbe: hasFlag(argv, "--skip-relay-probe"),
       });
       const lines = [
@@ -75,7 +77,7 @@ export async function runCli(argv: string[]): Promise<number> {
         host: parseFlag(argv, "--host"),
         port: portRaw ? Number(portRaw) : undefined,
         hostName: parseFlag(argv, "--host-name"),
-        primaryRelayOrigin: parseFlag(argv, "--relay-primary"),
+        primaryRelayOrigin: parseFlag(argv, "--relay") ?? parseFlag(argv, "--relay-primary"),
         backupRelayOrigin: parseFlag(argv, "--relay-backup"),
         rotateSecret: hasFlag(argv, "--rotate-secret"),
         skipRelayProbe: true,
@@ -115,7 +117,7 @@ export async function runCli(argv: string[]): Promise<number> {
         dataDir,
         qr: wantQr,
         ttlSeconds: ttlRaw ? Number(ttlRaw) : undefined,
-        primaryRelayOrigin: parseFlag(argv, "--relay-primary"),
+        primaryRelayOrigin: parseFlag(argv, "--relay") ?? parseFlag(argv, "--relay-primary"),
         backupRelayOrigin: parseFlag(argv, "--relay-backup"),
         lanAddress: parseFlag(argv, "--lan"),
       });
@@ -128,6 +130,37 @@ export async function runCli(argv: string[]): Promise<number> {
       ].join("\n");
       emit(res, human);
       return 0;
+    }
+
+    if (cmd === "devices") {
+      const action = argv[1] ?? "list";
+      if (action === "list") {
+        const res = runDevicesList({ dataDir });
+        const lines = [
+          `Paired Devices (${res.activeCount} active, ${res.revokedCount} revoked):`,
+          ...res.devices.map(
+            (d) =>
+              `  [${d.status.toUpperCase()}] ${d.clientDeviceId} (${d.clientName}) lastSeen=${new Date(d.lastSeenAtMs).toISOString()}`
+          ),
+        ];
+        emit(res, lines.join("\n"));
+        return 0;
+      }
+      if (action === "revoke") {
+        const targetId = argv[2];
+        if (!targetId || targetId.startsWith("--")) {
+          throw new Error("Usage: maxmini devices revoke <clientDeviceId> [--json] [--data-dir <dir>]");
+        }
+        const res = runDeviceRevoke({ dataDir, clientDeviceId: targetId });
+        emit(
+          res,
+          res.ok
+            ? `Revoked paired device '${targetId}'.`
+            : `Device '${targetId}' not found.`
+        );
+        return res.ok ? 0 : 1;
+      }
+      throw new Error("Usage: maxmini devices <list|revoke> ...");
     }
 
     if (cmd === "plugins") {
@@ -195,7 +228,7 @@ export async function runCli(argv: string[]): Promise<number> {
         dataDir,
         host: parseFlag(argv, "--host"),
         port: portRaw ? Number(portRaw) : undefined,
-        primaryRelay: parseFlag(argv, "--relay-primary"),
+        primaryRelay: parseFlag(argv, "--relay") ?? parseFlag(argv, "--relay-primary"),
         backupRelay: parseFlag(argv, "--relay-backup"),
         deviceId: parseFlag(argv, "--device-id"),
         shutdownOnStdinEof: hasFlag(argv, "--shutdown-on-stdin-eof"),
@@ -213,7 +246,8 @@ export async function runCli(argv: string[]): Promise<number> {
           "maxmini config set <key> <value> [--json] [--data-dir <dir>]",
           "maxmini plugins <list|enable|disable|reload> [--json] [--data-dir <dir>] [--workspace <dir>]",
           "maxmini skills <list|enable|disable> [--json] [--data-dir <dir>] [--workspace <dir>]",
-          "maxmini pair [--qr] [--json] [--data-dir <dir>] [--ttl-seconds <n>]",
+          "maxmini pair [--qr] [--json] [--data-dir <dir>] [--relay <ws://ip:18787>] [--ttl-seconds <n>]",
+          "maxmini devices <list|revoke> [clientDeviceId] [--json] [--data-dir <dir>]",
           "maxmini prompt [--json]",
           "maxmini start [--data-dir <dir>] [--host <ip>] [--port <n>]",
         ],

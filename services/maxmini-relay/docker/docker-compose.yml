@@ -7,8 +7,11 @@ services:
     restart: unless-stopped
     environment:
       MAXMINI_RELAY_HOST: "0.0.0.0"
-      MAXMINI_RELAY_PORT: "8787"
+      MAXMINI_RELAY_PORT: "18787"
       MAXMINI_RELAY_ROLE: "primary"
+      MAXMINI_RELAY_REQUIRE_TOKEN: "1"
+      MAXMINI_RELAY_RATE_LIMIT_PER_MIN: "90"
+      MAXMINI_RELAY_AUTH_FAIL_LIMIT_PER_MIN: "20"
     ports:
-      # Strictly bind loopback port 18787; never touch :80 or :443 on shared production hosts.
-      - "127.0.0.1:18787:8787"
+      # Dedicated isolated high port 18787; never touch :80 or :443 on shared production hosts.
+      - "0.0.0.0:18787:18787"
