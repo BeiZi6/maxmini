@@ -57,7 +57,7 @@ struct SpaceWorkbenchCardDTO: Codable, Sendable, Identifiable, Equatable {
             .split(whereSeparator: { $0 == "\n" || $0 == "；" || $0 == ";" })
             .map {
                 $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .replacingOccurrences(of: "^[-*•\d.)\s]+", with: "", options: .regularExpression)
+                    .replacingOccurrences(of: #"^[-*•\d.)\s]+"#, with: "", options: .regularExpression)
             }
             .filter { !$0.isEmpty }
     }
