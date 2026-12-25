@@ -113,15 +113,16 @@ final class VoiceSpectrumRecorder {
         isRecording = true
         startElapsedTimer()
 
-        let recognizer = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
-        recognitionTask = recognizer?.recognitionTask(with: request) { [weak self] result, error in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let result {
-                    self.updateTranscript(result.bestTranscription.formattedString)
-                }
-                if error != nil || result?.isFinal == true {
-                    self.stopRecording(keepTranscript: true)
+        if let recognizer = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) {
+            recognitionTask = Self.startRecognitionTask(recognizer: recognizer, request: request) { [weak self] text, isFinal, errText in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let text {
+                        self.updateTranscript(text)
+                    }
+                    if errText != nil || isFinal {
+                        self.stopRecording(keepTranscript: true)
+                    }
                 }
             }
         }
@@ -229,6 +230,20 @@ final class VoiceSpectrumRecorder {
             request.append(buffer)
             let (bands, rms) = extractSpectrumBands(from: buffer)
             onSpectrum(bands, rms)
+        }
+    }
+
+    /// Starts Speech recognition outside `@MainActor` isolation and forwards only `Sendable` values.
+    private nonisolated static func startRecognitionTask(
+        recognizer: SFSpeechRecognizer,
+        request: SFSpeechAudioBufferRecognitionRequest,
+        onUpdate: @escaping @Sendable (_ transcript: String?, _ isFinal: Bool, _ errorMessage: String?) -> Void
+    ) -> SFSpeechRecognitionTask {
+        recognizer.recognitionTask(with: request) { result, error in
+            let text = result?.bestTranscription.formattedString
+            let isFinal = result?.isFinal ?? false
+            let errText = error?.localizedDescription
+            onUpdate(text, isFinal, errText)
         }
     }
 
@@ -432,17 +447,16 @@ struct VoiceDotWaveCapsuleView: View {
                         .lineSpacing(3)
                 } else {
                     // Combine settled crisp text with misty emerging suffix
-                    (
-                        Text(recorder.settledPrefix)
-                            .font(.system(size: 16, weight: .regular))
-                            .foregroundColor(Color.white.opacity(0.94))
-                        + Text(recorder.emergingTail)
-                            .font(.system(size: 16, weight: .regular))
-                            .foregroundColor(Color.white.opacity(tailOpacity))
-                    )
-                    .lineLimit(2)
-                    .lineSpacing(3)
-                    .shadow(color: Color.white.opacity(min(0.32, blurRadius * 0.12)), radius: blurRadius * 1.4)
+                    let settled: Text = Text(recorder.settledPrefix)
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundStyle(Color.white.opacity(0.94))
+                    let emerging: Text = Text(recorder.emergingTail)
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundStyle(Color.white.opacity(tailOpacity))
+                    Text("\(settled)\(emerging)")
+                        .lineLimit(2)
+                        .lineSpacing(3)
+                        .shadow(color: Color.white.opacity(min(0.32, blurRadius * 0.12)), radius: blurRadius * 1.4)
                 }
             }
         }
@@ -695,7 +709,7 @@ struct VoiceDotWaveCapsuleView: View {
             return
         }
         if let res = try? await store.client.polishDictation(transcript: raw) {
-            recorder.transcript = res.polished
+            recorder.transcript = res.polishedText
         }
     }
 

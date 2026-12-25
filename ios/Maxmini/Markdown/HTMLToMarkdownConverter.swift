@@ -382,6 +382,10 @@ enum HTMLToMarkdownConverter {
                     }
                     idx = html.index(after: close)
                     continue
+                } else {
+                    let remaining = String(html[idx...])
+                    if !remaining.isEmpty { tokens.append(.text(remaining)) }
+                    break
                 }
             }
             let nextTag = html[idx...].firstIndex(of: "<") ?? html.endIndex

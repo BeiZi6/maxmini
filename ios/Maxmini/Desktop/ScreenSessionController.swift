@@ -79,8 +79,8 @@ final class ScreenSessionController {
                 self.isConnected = true
                 self.lastFrameDecodedAt = Date()
                 self.startWatchdogLoops()
-                self.requestTargetsList()
                 let stream = await store.client.openRelayScreenStream()
+                self.requestTargetsList()
                 for await msg in stream {
                     guard !Task.isCancelled else { break }
                     switch msg {
