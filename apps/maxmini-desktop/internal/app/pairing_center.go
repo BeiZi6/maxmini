@@ -123,7 +123,7 @@ func (a *App) viewPairingCenter(c *ui.Context, p Palette) {
 							}
 							name := dev.ClientName
 							if name == "" {
-								name = "Maxmini iOS"
+								name = "Sunny iOS"
 							}
 							sub := fmt.Sprintf("%s · Last seen %s", dev.ClientDeviceID, formatDeviceTime(dev.LastSeenAtMs))
 							ui.Row(c.Key("dev-"+dev.ClientDeviceID)).FillWidth().Padding(12, 18).AlignItems(ui.Center).Gap(10).Children(func() {
@@ -161,7 +161,7 @@ func (a *App) viewPairingCenter(c *ui.Context, p Palette) {
 						detail string
 						ok     bool
 					}{
-						{"LAN Direct (Bonjour _maxmini._tcp)", "Zero-latency loopback & local Wi-Fi path", a.hostHealth.OK},
+						{"LAN Direct (Bonjour)", "Zero-latency loopback & local Wi-Fi path", a.hostHealth.OK},
 						{"Primary Relay (VPS Plain-Direct · 2-Layer Auth)", fallbackStr(a.pairingBundle.PrimaryRelayOrigin, "Standby — configure via maxmini pair --relay"), a.pairingBundle.PrimaryRelayOrigin != ""},
 						{"Backup Relay (Cloudflare Workers)", fallbackStr(a.pairingBundle.BackupRelayOrigin, "Standby — configure via Agent Setup"), a.pairingBundle.BackupRelayOrigin != ""},
 						{"WeChat Parallel Fallback", "Independent backup path when relays are offline", hasWeChat},

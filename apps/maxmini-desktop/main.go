@@ -24,8 +24,8 @@ func main() {
 	pendingPath := flag.String("pending", "", "Path to update-pending.json for upgrade watchdog")
 	timeoutMs := flag.Int("timeout-ms", 8000, "Upgrade watchdog timeout in ms")
 	minimized := flag.Bool("minimized", false, "Start collapsed to system tray without opening a window")
-	dataDirFlag := flag.String("data-dir", "", "Isolated Maxmini data directory (must never be inside .minimax)")
-	baseDirFlag := flag.String("base-dir", "", "Isolated Maxmini base directory")
+	dataDirFlag := flag.String("data-dir", "", "Isolated Sunny data directory (must never be inside .minimax)")
+	baseDirFlag := flag.String("base-dir", "", "Isolated Sunny base directory")
 	hostPort := flag.Int("port", 18788, "Loopback port for maxmini-host")
 	screenPort := flag.Int("screen-port", 18789, "Loopback port for embedded M3 maxmini-screen")
 	manifestURL := flag.String("manifest-url", "", "Override host-manifest.json URL")
@@ -56,7 +56,7 @@ func main() {
 	}
 
 	// Single-instance lock (skip only if running isolated smoke test with custom port)
-	mygo.App.SetName("Maxmini")
+	mygo.App.SetName("Sunny")
 	mygo.App.SetVersion(app.DesktopVersion)
 	isolatedSmoke := *smokeCycleFile != "" || *smokeControlDir != ""
 	if !isolatedSmoke {

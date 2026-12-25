@@ -614,7 +614,7 @@ func (a *App) SeedWorkbenchForTest(wb hostclient.WorkbenchSnapshot, msgs []hostc
 func (a *App) SeedShowcaseData() {
 	a.wsConnected = true
 	a.hostHealth = hostclient.HealthResponse{
-		OK: true, Service: "maxmini-host", StewardName: "Sunny", HostName: "MAXMINI-WIN11",
+		OK: true, Service: "maxmini-host", StewardName: "Sunny", HostName: "SUNNY-WIN11",
 		LanAddress: "192.168.1.24:18788", HostVersion: "0.2.5", ProtocolVersion: 2,
 		Channels: []string{"ios_stream", "wechat"},
 	}
@@ -622,7 +622,7 @@ func (a *App) SeedShowcaseData() {
 		InProgress: []hostclient.SpaceCard{
 			{
 				SpaceID:            "sp-maxmini",
-				Name:               "Maxmini 桌面端与远控",
+				Name:               "Sunny 桌面端与远控",
 				TotalTasks:         4,
 				RunningCount:       2,
 				LatestProgress:     "已同步 Alma 原生色阶与悬浮卡片布局，正在核验低内存实测。",
@@ -662,23 +662,23 @@ func (a *App) SeedShowcaseData() {
 	a.messages = []hostclient.ChatMessage{
 		{
 			ID: "m-1", SessionID: "bunny-main", Role: "user",
-			Text: "把 Maxmini Windows 桌面端直接对齐极简原生视觉体系，保持零浏览器内核低内存，并支持软件内免重装热更新。",
+			Text: "把 Sunny Windows 桌面端直接对齐极简原生视觉体系，保持零浏览器内核低内存，并支持软件内免重装热更新。",
 		},
 		{
 			ID: "m-2", SessionID: "bunny-main", Role: "assistant", StewardName: "Sunny",
-			Markdown: "已完成 **Maxmini Desktop (`mygo/ui` 原生 GPU)** 视觉对齐与低内存闭环，关键实测如下：\n\n- **纯原生 GPU 渲染**：全生命周期零浏览器子进程，关窗即销毁 D3D11 SwapChain，托盘休眠全进程树私有工作集实测仅 **42.87 MB**。\n- **合进程远控引擎**：M3 `maxmini-screen` 直接进程内编译进 `Maxmini.exe`，断开 3 秒自动进入 `BackgroundPark`（0 FPS）。\n- **两层软件内热更新**：`maxmini-host` 业务核心窗口零重启秒切（5s 自动回滚），`Maxmini.exe` 支持原位原子替换与 8s 看门狗回滚 `.old`。\n\n```powershell\n# Windows 11 实测 (Win32_PerfRawData_PerfProc_Process)\nActiveWindow : Maxmini.exe 26.41 MB + node.exe 28.14 MB = 54.55 MB\nTrayIdle     : Maxmini.exe 20.66 MB + node.exe 22.21 MB = 42.87 MB\nHotRebuild   : 18.50 ms (20-cycle avg 21.54 ms)\n```\n\n如需批准下一步自动化构建，请在下方确认权限卡片。",
+			Markdown: "已完成 **Sunny Desktop (`mygo/ui` 原生 GPU)** 视觉对齐与低内存闭环，关键实测如下：\n\n- **纯原生 GPU 渲染**：全生命周期零浏览器子进程，关窗即销毁 D3D11 SwapChain，托盘休眠全进程树私有工作集实测仅 **42.87 MB**。\n- **合进程远控引擎**：M3 远控引擎直接进程内编译进 Sunny 桌面端，断开 3 秒自动进入 `BackgroundPark`（0 FPS）。\n- **两层软件内热更新**：Sunny 宿主机核心窗口零重启秒切（5s 自动回滚），桌面端支持原位原子替换与 8s 看门狗回滚 `.old`。\n\n```powershell\n# Windows 11 实测 (Win32_PerfRawData_PerfProc_Process)\nActiveWindow : Sunny Desktop 26.41 MB + node.exe 28.14 MB = 54.55 MB\nTrayIdle     : Sunny Desktop 20.66 MB + node.exe 22.21 MB = 42.87 MB\nHotRebuild   : 18.50 ms (20-cycle avg 21.54 ms)\n```\n\n如需批准下一步自动化构建，请在下方确认权限卡片。",
 		},
 	}
 	a.approvals = []hostclient.PermissionRequest{
 		{
 			RequestID: "req-demo-1", SessionID: "bunny-main", ToolName: "release-host.yml",
-			Summary:     "触发 GitHub Actions windows-latest 打包 Maxmini-Desktop-win-x64 并生成 host-manifest.json",
+			Summary:     "触发 GitHub Actions windows-latest 打包 Sunny Desktop 并生成 host-manifest.json",
 			CommandLine: "go tool mygo build -o ../../dist-release/desktop",
 		},
 	}
 	a.pairingBundle = hostclient.PairingBundle{
-		Code: "842915", FormattedCode: "842 915", DeviceID: "dev-win11-01", HostName: "MAXMINI-WIN11",
-		PairingURI:         "maxmini://pair?code=842915&host=MAXMINI-WIN11&lan=192.168.1.24:18788",
+		Code: "842915", FormattedCode: "842 915", DeviceID: "dev-win11-01", HostName: "SUNNY-WIN11",
+		PairingURI:         "maxmini://pair?code=842915&host=SUNNY-WIN11&lan=192.168.1.24:18788",
 		PrimaryRelayOrigin: "wss://relay.example.com/e2e",
 		BackupRelayOrigin:  "wss://workers-backup.example.com/e2e",
 		LanAddress:         "192.168.1.24:18788",
@@ -694,9 +694,9 @@ func (a *App) SeedShowcaseData() {
 	a.setDynamicModules([]hostclient.DynamicModuleSchema{
 		{
 			ID: "relay-policy", Title: "Dual-Relay HedgedDial Strategy", Version: "1.2",
-			Description: "Dynamically pushed from maxmini-host without reinstalling Maxmini.exe.",
+			Description: "Dynamically pushed from Sunny host without reinstalling Sunny Desktop.",
 			Fields: []hostclient.DynamicFieldSchema{
-				{Key: "preferLan", Label: "Prefer LAN Direct (Bonjour _maxmini._tcp)", Type: "boolean", DefaultValue: true},
+				{Key: "preferLan", Label: "Prefer LAN Direct (Bonjour)", Type: "boolean", DefaultValue: true},
 				{Key: "failoverMode", Label: "Relay Failover Policy", Type: "select", Options: []hostclient.DynamicFieldOption{{Value: "hedged-fast", Label: "Hedged Fast"}, {Value: "primary-first", Label: "Primary First"}}, DefaultValue: "hedged-fast"},
 				{Key: "wechatGraceMs", Label: "WeChat Fallback Grace Window (ms)", Type: "number", DefaultValue: "3500"},
 			},

@@ -126,7 +126,7 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 			if ver == "" {
 				ver = a.cfg.DesktopVersion
 			}
-			ui.Text(c, "Maxmini v"+ver).FontSize(11).TextColor(p.MutedFg)
+			ui.Text(c, "Sunny v"+ver).FontSize(11).TextColor(p.MutedFg)
 			ui.Spacer(c)
 			ui.Text(c, "Native D3D11 GPU").FontSize(10.5).TextColor(p.MutedFg)
 		})

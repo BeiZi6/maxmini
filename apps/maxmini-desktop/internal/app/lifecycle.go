@@ -61,7 +61,7 @@ func (a *App) RestoreCursor() {
 
 func (a *App) mainWindowOptions() mygo.WindowOptions {
 	return mygo.WindowOptions{
-		Title:             "Maxmini",
+		Title:             "Sunny",
 		Width:             1200,
 		Height:            800,
 		MinWidth:          520,

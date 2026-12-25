@@ -13,7 +13,7 @@ func (a *App) SetupTray() error {
 	}
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		Icon:    a.cfg.TrayPNG,
-		ToolTip: "Maxmini · Sunny (Standby)",
+		ToolTip: "Sunny (Standby)",
 	})
 	if err != nil {
 		return err
@@ -42,7 +42,7 @@ func (a *App) rebuildTrayMenu() {
 
 	m := mygo.NewMenu([]*mygo.MenuItem{
 		{
-			Label: "Open Maxmini Workbench",
+			Label: "Open Sunny Workbench",
 			Click: func(*mygo.MenuItem, *mygo.Window) { _, _ = a.EnsureWindow() },
 		},
 		{
@@ -89,7 +89,7 @@ func (a *App) rebuildTrayMenu() {
 		},
 		{Type: mygo.MenuItemSeparator},
 		{
-			Label: "Quit Maxmini",
+			Label: "Quit Sunny",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				a.quitting.Store(true)
 				if a.cfg.OnQuitRequested != nil {
@@ -111,7 +111,7 @@ func (a *App) updateTrayTooltip() {
 	for _, sp := range a.workbench.InProgress {
 		running += sp.RunningCount
 	}
-	tip := fmt.Sprintf("Maxmini · Sunny (%d running, %d pending approvals)", running, len(a.approvals))
+	tip := fmt.Sprintf("Sunny (%d running, %d pending approvals)", running, len(a.approvals))
 	a.tray.SetToolTip(tip)
 }
 

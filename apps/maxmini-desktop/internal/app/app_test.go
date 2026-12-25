@@ -35,7 +35,7 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 		InProgress: []hostclient.SpaceCard{
 			{
 				SpaceID:            "sp-1",
-				Name:               "Maxmini Desktop",
+				Name:               "Sunny Desktop",
 				TotalTasks:         3,
 				RunningCount:       1,
 				LatestProgress:     "Building mygo GPU shell",
@@ -80,8 +80,8 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 	tester := ui.NewTester(a.View, 1200, 800)
 	tester.Frame()
 
-	if _, ok := tester.Find("Maxmini Desktop · 3"); !ok {
-		t.Fatalf("expected Workbench card 'Maxmini Desktop · 3' to render")
+	if _, ok := tester.Find("Sunny Desktop · 3"); !ok {
+		t.Fatalf("expected Workbench card 'Sunny Desktop · 3' to render")
 	}
 	if _, ok := tester.Find("Ended · 1"); !ok {
 		t.Fatalf("expected Ended collapsible 'Ended · 1' to render")
@@ -146,7 +146,7 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 	a.RestoreCursor()
 	tester2 := ui.NewTester(a.View, 1200, 800)
 	tester2.Frame()
-	if _, ok := tester2.Find("Maxmini Desktop · 3"); !ok {
+	if _, ok := tester2.Find("Sunny Desktop · 3"); !ok {
 		t.Fatalf("expected rebuilt window to render Workbench card cleanly")
 	}
 }
@@ -157,7 +157,7 @@ func TestFullMarkdownIconOnlyOptimizeAndDeviceRevocationUI(t *testing.T) {
 		DesktopVersion: "0.2.5",
 		AllowAutoStart: false,
 	})
-	richMd := "# Heading One\n\n- [x] Task done\n- [ ] Pending item\n\n| Col A | Col B |\n| --- | --- |\n| Relay | Active |\n\n> Quoted insight\n\n```go\nfmt.Println(\"sunny\")\n```\n\n$$\nE = mc^2\n$$\n\n[Maxmini](https://example.com)"
+	richMd := "# Heading One\n\n- [x] Task done\n- [ ] Pending item\n\n| Col A | Col B |\n| --- | --- |\n| Relay | Active |\n\n> Quoted insight\n\n```go\nfmt.Println(\"sunny\")\n```\n\n$$\nE = mc^2\n$$\n\n[Sunny](https://example.com)"
 	a.SeedWorkbenchForTest(
 		hostclient.WorkbenchSnapshot{},
 		[]hostclient.ChatMessage{
@@ -208,5 +208,26 @@ func TestFullMarkdownIconOnlyOptimizeAndDeviceRevocationUI(t *testing.T) {
 	tester.Frame()
 	if _, ok := tester.Find("Revoked"); !ok {
 		t.Fatalf("expected device status badge to update to Revoked immediately")
+	}
+}
+
+func TestSunnyBrandingInDesktopUI(t *testing.T) {
+	a := New(Config{
+		HostOrigin:     "http://127.0.0.1:1",
+		DesktopVersion: "0.2.5",
+		AllowAutoStart: false,
+	})
+	if got := a.mainWindowOptions().Title; got != "Sunny" {
+		t.Fatalf("expected main window title 'Sunny', got %q", got)
+	}
+	a.SeedWorkbenchForTest(hostclient.WorkbenchSnapshot{}, nil, nil, nil)
+	tester := ui.NewTester(a.View, 1200, 800)
+	tester.Frame()
+
+	if _, ok := tester.Find("Sunny v0.2.5"); !ok {
+		t.Fatalf("expected sidebar footer to display 'Sunny v0.2.5'")
+	}
+	if _, ok := tester.Find("Maxmini v0.2.5"); ok {
+		t.Fatalf("unexpected legacy 'Maxmini' label in sidebar footer")
 	}
 }
