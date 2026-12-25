@@ -24,9 +24,13 @@ const REQUIRED_FILES = [
   "packages/maxmini-host/package.json",
   "services/maxmini-relay/server.mjs",
   "services/maxmini-screen/go.mod",
+  "apps/maxmini-desktop/go.mod",
+  "apps/maxmini-desktop/mygo.json",
+  "apps/maxmini-desktop/main.go",
+  "apps/maxmini-desktop/third_party/mygo/LICENSE",
 ];
 
-const REQUIRED_DIRS = ["protocol", "packages", "services", "scripts", "sidestore", "ios", ".github"];
+const REQUIRED_DIRS = ["protocol", "packages", "services", "apps", "scripts", "sidestore", "ios", ".github"];
 
 const FORBIDDEN_CODE_PATTERNS = [
   { name: "Alma bundle/identifier", regex: /me\.yetone/i },
@@ -35,6 +39,10 @@ const FORBIDDEN_CODE_PATTERNS = [
   { name: "Sharkode reference", regex: /Sharkode|SharkPeer|SharkodeFrameV01/i },
   { name: "AGPL Strudel dependency", regex: /gwlive_strudel|@strudel\//i },
   { name: "EPL elkjs dependency", regex: /\belkjs\b/i },
+  { name: "EPL m2_bm JS bundle", regex: /m2_bm\.js/i },
+  { name: "Embedded goja VM", regex: /dop251\/goja/i },
+  { name: "CC-BY twemoji bundle", regex: /pol_twemoji|twemoji\.bin/i },
+  { name: "Alma mascot assets", regex: /mascot_assets/i },
 ];
 
 const SECRET_PATTERNS = [
@@ -63,8 +71,8 @@ function isAllowedIpv4(a, b, c, d) {
   return false;
 }
 
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".venv", ".venv-assets"]);
-const BINARY_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".sqlite", ".ipa", ".zip"]);
+const SKIP_DIRS = new Set(["node_modules", ".git", ".worktrees", "dist", "dist-release", "build", ".venv", ".venv-assets"]);
+const BINARY_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".sqlite", ".ipa", ".zip", ".exe", ".dll", ".tgz", ".gz", ".woff", ".woff2", ".ttf", ".otf"]);
 
 // Files that legitimately contain attribution / compliance patterns themselves
 const CODE_BRAND_EXEMPT = new Set([
@@ -147,12 +155,22 @@ function walk(dir) {
       }
     }
 
-    let match;
-    IPV4_REGEX.lastIndex = 0;
-    while ((match = IPV4_REGEX.exec(content)) !== null) {
-      const [ip, a, b, c, d] = match;
-      if (!isAllowedIpv4(Number(a), Number(b), Number(c), Number(d))) {
-        violations.push(`[Unredacted public IPv4] ${ip} in ${rel}`);
+    // Enforce zero WebView2 usage in Maxmini's own desktop Go source (pure mygo/ui GPU only)
+    if (rel.startsWith("apps/maxmini-desktop/") && !rel.startsWith("apps/maxmini-desktop/third_party/") && rel.endsWith(".go")) {
+      if (/\bWindowOptions\s*\{[^}]*\bURL\s*:/s.test(content) || /ui\.WebView\b|webview2/i.test(content)) {
+        violations.push(`[Zero-WebView2 Policy] Forbidden WebView/URL reference in ${rel}`);
+      }
+    }
+
+    // Skip vendored upstream third_party/mygo for Win32 SxS assembly version & SVG path coordinate false positives
+    if (!rel.startsWith("apps/maxmini-desktop/third_party/mygo/")) {
+      let match;
+      IPV4_REGEX.lastIndex = 0;
+      while ((match = IPV4_REGEX.exec(content)) !== null) {
+        const [ip, a, b, c, d] = match;
+        if (!isAllowedIpv4(Number(a), Number(b), Number(c), Number(d))) {
+          violations.push(`[Unredacted public IPv4] ${ip} in ${rel}`);
+        }
       }
     }
   }

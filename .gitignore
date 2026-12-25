@@ -4,10 +4,15 @@ node_modules/
 
 # Build artifacts
 dist/
+dist-release/
 build/
 *.tsbuildinfo
 *.ipa
 *.xcarchive
+apps/maxmini-desktop/resources/windows/
+apps/maxmini-desktop/*.exe
+apps/maxmini-desktop/*.zip
+.desktop-ui-shots/
 
 # Local runtime & SQLite databases
 *.sqlite

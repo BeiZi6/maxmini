@@ -6,8 +6,10 @@ on:
     branches: [main]
     paths:
       - 'packages/maxmini-host/**'
+      - 'apps/maxmini-desktop/**'
       - 'services/maxmini-screen/**'
       - 'protocol/**'
+      - 'scripts/import-persona-assets.py'
       - 'docs/AGENT_SETUP_PROMPT.md'
       - '.github/workflows/release-host.yml'
   workflow_dispatch:
@@ -96,3 +98,123 @@ jobs:
           go vet ./...
           go build ./...
           go test -v -count=1 ./...
+
+  windows-desktop-pack:
+    needs: [host-verify-and-pack]
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.3"
+          cache-dependency-path: apps/maxmini-desktop/go.sum
+
+      - name: Build Host & Export Persona Desktop Icons
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { pnpm install }
+          pnpm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --quiet pillow
+          python scripts/import-persona-assets.py --include-desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/compliance-check.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage Embedded Node 24 Runtime & Host Bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cd apps/maxmini-desktop
+          go run ./cmd/stage-host --node-path (Get-Command node).Source --repo-root ../.. --out resources/windows/runtime
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compile Minimal SecDesk Helper & Run MyGo Vet / UI Tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cd apps/maxmini-desktop
+          go tool mygo vet .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -v -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path resources/windows | Out-Null
+          go build -trimpath -ldflags="-s -w" -o resources/windows/maxmini-secdesk.exe ./cmd/maxmini-secdesk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Maxmini Desktop NSIS Setup, Portable ZIP, Hot-Update Bundle & Manifest
+        shell: pwsh
+        env:
+          MAXMINI_UPDATE_ED25519_PRIVKEY: ${{ secrets.MAXMINI_UPDATE_ED25519_PRIVKEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cd apps/maxmini-desktop
+          $pkgJson = Get-Content ../../packages/maxmini-host/package.json | ConvertFrom-Json
+          $ver = $pkgJson.version
+
+          go tool mygo build -o ../../dist-release/desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $winOut = Resolve-Path "../../dist-release/desktop/windows-amd64"
+          if (-not (Test-Path "$winOut/Maxmini.exe")) {
+            throw "Maxmini.exe missing in $winOut"
+          }
+
+          $setup = Get-ChildItem -Path $winOut -Filter "*-setup-*-amd64.exe" | Select-Object -First 1
+          if (-not $setup) { throw "NSIS installer not found in $winOut" }
+          $setupDest = "../../dist-release/Maxmini-Desktop-win-x64-setup-v$ver.exe"
+          Copy-Item $setup.FullName $setupDest -Force
+
+          $runtimeEntries = Get-ChildItem -Path $winOut |
+            Where-Object { $_.Name -notlike '*-setup-*.exe' -and $_.Name -notlike '*.tar.gz' -and $_.Name -notlike '*.delta' -and $_.Name -ne 'windows-amd64.json' -and $_.Name -ne 'install.ps1' }
+          $portableDest = "../../dist-release/Maxmini-Desktop-win-x64-portable-v$ver.zip"
+          Compress-Archive -Path $runtimeEntries.FullName -DestinationPath $portableDest -Force
+
+          $hostBundleDest = "../../dist-release/maxmini-host-bundle-v$ver.tgz"
+          tar -czf $hostBundleDest -C "$winOut/runtime" maxmini-host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          go run ./cmd/gen-update-manifest `
+            --version $ver `
+            --min-desktop-version $ver `
+            --host-bundle $hostBundleDest `
+            --desktop-portable $portableDest `
+            --nsis-setup $setupDest `
+            --out "../../dist-release/host-manifest.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows Desktop & Hot-Update Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Maxmini-Desktop-Windows-x64
+          path: |
+            dist-release/Maxmini-Desktop-win-x64-setup-*.exe
+            dist-release/Maxmini-Desktop-win-x64-portable-*.zip
+            dist-release/maxmini-host-bundle-*.tgz
+            dist-release/host-manifest.json
+          retention-days: 14
+
+      - name: Publish Windows Desktop & Hot-Update Assets to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/host-v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/host-v') && github.ref_name || inputs.tag }}
+        run: |
+          $assets = Get-Item dist-release/Maxmini-Desktop-win-x64-setup-*.exe, `
+                             dist-release/Maxmini-Desktop-win-x64-portable-*.zip, `
+                             dist-release/maxmini-host-bundle-*.tgz, `
+                             dist-release/host-manifest.json | ForEach-Object { $_.FullName }
+          gh release upload "$env:RELEASE_TAG" @assets --clobber
+          if ($LASTEXITCODE -ne 0) {
+            gh release create "$env:RELEASE_TAG" @assets --generate-notes
+          }

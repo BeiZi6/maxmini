@@ -33,7 +33,12 @@ def ensure_rgb_opaque(img: Image.Image) -> Image.Image:
     return img.convert("RGB")
 
 
-def export_assets(source_path: Path, repo_root: Path, custom_appicon: Path | None = None) -> dict:
+def export_assets(
+    source_path: Path,
+    repo_root: Path,
+    custom_appicon: Path | None = None,
+    include_desktop: bool = False,
+) -> dict:
     if not source_path.is_file():
         raise FileNotFoundError(f"Source image not found: {source_path}")
 
@@ -141,6 +146,63 @@ def export_assets(source_path: Path, repo_root: Path, custom_appicon: Path | Non
         json.dumps(assets_root_contents, indent=2) + "\n", encoding="utf-8"
     )
 
+    if include_desktop:
+        desktop_res_dir = repo_root / "apps" / "maxmini-desktop" / "resources"
+        desktop_res_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1024x1024 desktop main icon (RGBA PNG for mygo winres .ico compilation)
+        desktop_icon_path = desktop_res_dir / "icon.png"
+        appicon_1024.convert("RGBA").save(desktop_icon_path, format="PNG", optimize=True)
+        outputs["DesktopIcon"] = {
+            "path": str(desktop_icon_path.relative_to(repo_root)).replace("\\", "/"),
+            "width": 1024,
+            "height": 1024,
+            "bytes": desktop_icon_path.stat().st_size,
+        }
+
+        # 128x128 in-app avatar
+        avatar_128_path = desktop_res_dir / "avatar-128.png"
+        square.resize((128, 128), Image.Resampling.LANCZOS).convert("RGBA").save(
+            avatar_128_path, format="PNG", optimize=True
+        )
+        outputs["DesktopAvatar128"] = {
+            "path": str(avatar_128_path.relative_to(repo_root)).replace("\\", "/"),
+            "width": 128,
+            "height": 128,
+            "bytes": avatar_128_path.stat().st_size,
+        }
+
+        # 32x32 color tray icon
+        tray_color_path = desktop_res_dir / "tray@2x.png"
+        square.resize((32, 32), Image.Resampling.LANCZOS).convert("RGBA").save(
+            tray_color_path, format="PNG", optimize=True
+        )
+        outputs["DesktopTrayColor"] = {
+            "path": str(tray_color_path.relative_to(repo_root)).replace("\\", "/"),
+            "width": 32,
+            "height": 32,
+            "bytes": tray_color_path.stat().st_size,
+        }
+
+        # 32x32 high-contrast monochrome template tray icon
+        tray_tpl_path = desktop_res_dir / "trayTemplate@2x.png"
+        gray = square.resize((32, 32), Image.Resampling.LANCZOS).convert("L")
+        tpl = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+        px_in = gray.load()
+        px_out = tpl.load()
+        for y in range(32):
+            for x in range(32):
+                v = px_in[x, y]
+                alpha = max(40, min(255, int(255 - abs(v - 180) * 0.6)))
+                px_out[x, y] = (235, 244, 255, alpha)
+        tpl.save(tray_tpl_path, format="PNG", optimize=True)
+        outputs["DesktopTrayTemplate"] = {
+            "path": str(tray_tpl_path.relative_to(repo_root)).replace("\\", "/"),
+            "width": 32,
+            "height": 32,
+            "bytes": tray_tpl_path.stat().st_size,
+        }
+
     return {
         "source": {
             "path": str(source_path),
@@ -174,8 +236,13 @@ def main() -> int:
         default=repo_root,
         help="Repository root directory",
     )
+    parser.add_argument(
+        "--include-desktop",
+        action="store_true",
+        help="Also export Windows/macOS desktop icons and tray PNGs under apps/maxmini-desktop/resources/",
+    )
     args = parser.parse_args()
-    report = export_assets(args.source, args.repo_root, args.custom_appicon)
+    report = export_assets(args.source, args.repo_root, args.custom_appicon, include_desktop=args.include_desktop)
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return 0
 

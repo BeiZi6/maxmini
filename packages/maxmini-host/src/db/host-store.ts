@@ -45,6 +45,8 @@ export class MaxminiHostStore {
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA busy_timeout = 5000;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA cache_size = -4000;
 
       CREATE TABLE IF NOT EXISTS maxmini_outlet_deliveries (
         delivery_key TEXT PRIMARY KEY,
@@ -434,6 +436,11 @@ export class MaxminiHostStore {
   }
 
   close(): void {
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch {
+      // ignore if already closed or readonly
+    }
     this.db.close();
   }
 }

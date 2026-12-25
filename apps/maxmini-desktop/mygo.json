@@ -1,0 +1,10 @@
+{
+  "name": "Maxmini",
+  "slug": "maxmini",
+  "identifier": "app.maxmini.desktop",
+  "version": "0.2.5",
+  "copyright": "Copyright © 2026 Maxmini Contributors",
+  "publisher": "Maxmini",
+  "icon": "resources/icon.png",
+  "urlSchemes": ["maxmini"]
+}

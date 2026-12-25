@@ -1,0 +1,204 @@
+package hostclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+type Client struct {
+	origin     string
+	httpClient *http.Client
+}
+
+func New(origin string) *Client {
+	origin = strings.TrimRight(strings.TrimSpace(origin), "/")
+	if origin == "" {
+		origin = "http://127.0.0.1:18788"
+	}
+	return &Client{
+		origin: origin,
+		httpClient: &http.Client{
+			Timeout: 10 * time.Second,
+		},
+	}
+}
+
+func (c *Client) Origin() string { return c.origin }
+
+func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, out any) error {
+	var body io.Reader
+	if reqBody != nil {
+		b, err := json.Marshal(reqBody)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.origin+path, body)
+	if err != nil {
+		return err
+	}
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("%s %s: status %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if out != nil && len(raw) > 0 {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return fmt.Errorf("decode %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+func (c *Client) GetHealth(ctx context.Context) (HealthResponse, error) {
+	var out HealthResponse
+	err := c.doJSON(ctx, http.MethodGet, "/healthz", nil, &out)
+	return out, err
+}
+
+func (c *Client) GetWorkbench(ctx context.Context) (WorkbenchSnapshot, error) {
+	var out WorkbenchSnapshot
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/bunny/workbench", nil, &out)
+	return out, err
+}
+
+func (c *Client) CreateSpace(ctx context.Context, name, goal string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/spaces", map[string]any{
+		"name": name,
+		"goal": goal,
+	}, &out)
+	return out, err
+}
+
+func (c *Client) GetMessages(ctx context.Context, sessionID string) ([]ChatMessage, error) {
+	var resp struct {
+		SessionID string        `json:"sessionId"`
+		Messages  []ChatMessage `json:"messages"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/bunny/sessions/"+url.PathEscape(sessionID)+"/messages", nil, &resp)
+	return resp.Messages, err
+}
+
+func (c *Client) SendMessage(ctx context.Context, sessionID, spaceID, clientMsgID, text string, attachments []string) error {
+	att := make([]map[string]string, 0, len(attachments))
+	for _, a := range attachments {
+		att = append(att, map[string]string{"name": a})
+	}
+	payload := map[string]any{
+		"clientMsgId": clientMsgID,
+		"text":        text,
+	}
+	if spaceID != "" {
+		payload["spaceId"] = spaceID
+	}
+	if len(att) > 0 {
+		payload["attachments"] = att
+	}
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/sessions/"+url.PathEscape(sessionID)+"/messages", payload, nil)
+}
+
+func (c *Client) ReplyPermissions(ctx context.Context, requestIDs []string, decision string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/permissions/reply", map[string]any{
+		"requestIds": requestIDs,
+		"decision":   decision,
+	}, nil)
+}
+
+func (c *Client) ReplyQuestionnaire(ctx context.Context, questionnaireID string, answers []map[string]any) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/questionnaires/"+url.PathEscape(questionnaireID)+"/reply", map[string]any{
+		"answers":     answers,
+		"submittedAt": time.Now().UnixMilli(),
+	}, nil)
+}
+
+func (c *Client) DismissQuestionnaire(ctx context.Context, questionnaireID string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/questionnaires/"+url.PathEscape(questionnaireID)+"/dismiss", map[string]any{}, nil)
+}
+
+func (c *Client) MintPairingCode(ctx context.Context) (PairingBundle, error) {
+	var out PairingBundle
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/pairing/short-code", map[string]any{"ttlSeconds": 600}, &out)
+	return out, err
+}
+
+func (c *Client) GetSetupPrompt(ctx context.Context) (SetupPromptResponse, error) {
+	var out SetupPromptResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/host/setup-prompt", nil, &out)
+	return out, err
+}
+
+func (c *Client) GetUtilityConfig(ctx context.Context) (UtilityModelConfig, error) {
+	var out UtilityModelConfig
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/utility/config", nil, &out)
+	return out, err
+}
+
+func (c *Client) SaveUtilityConfig(ctx context.Context, cfg UtilityModelConfig) (UtilityModelConfig, error) {
+	var out UtilityModelConfig
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/utility/config", cfg, &out)
+	return out, err
+}
+
+func (c *Client) OptimizePrompt(ctx context.Context, draft string) (string, error) {
+	var resp struct {
+		Optimized string `json:"optimized"`
+		Prompt    string `json:"prompt"`
+		Result    string `json:"result"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/utility/prompt/optimize", map[string]any{
+		"draft": draft,
+		"text":  draft,
+	}, &resp)
+	if err != nil {
+		return "", err
+	}
+	if resp.Optimized != "" {
+		return resp.Optimized, nil
+	}
+	if resp.Prompt != "" {
+		return resp.Prompt, nil
+	}
+	if resp.Result != "" {
+		return resp.Result, nil
+	}
+	return draft, nil
+}
+
+func (c *Client) GetDynamicModules(ctx context.Context) (DynamicModulesResponse, error) {
+	var out DynamicModulesResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/dynamic/modules", nil, &out)
+	return out, err
+}
+
+func (c *Client) SaveDynamicModuleConfig(ctx context.Context, moduleID string, values map[string]any) (DynamicModuleSchema, error) {
+	var out DynamicModuleSchema
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/dynamic/config/"+url.PathEscape(moduleID), map[string]any{
+		"values": values,
+	}, &out)
+	return out, err
+}
+
+func (c *Client) ExecuteDynamicAction(ctx context.Context, actionID string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/dynamic/actions/"+url.PathEscape(actionID), map[string]any{}, &out)
+	return out, err
+}

@@ -140,6 +140,7 @@ export async function runCli(argv: string[]): Promise<number> {
         primaryRelay: parseFlag(argv, "--relay-primary"),
         backupRelay: parseFlag(argv, "--relay-backup"),
         deviceId: parseFlag(argv, "--device-id"),
+        shutdownOnStdinEof: hasFlag(argv, "--shutdown-on-stdin-eof"),
       });
       return 0;
     }

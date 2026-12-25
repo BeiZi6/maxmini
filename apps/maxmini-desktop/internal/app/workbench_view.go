@@ -1,0 +1,284 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/BeiZi6/maxmini/apps/maxmini-desktop/internal/hostclient"
+	"github.com/egoist/mygo/ui"
+)
+
+func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
+	// Alma floating rounded sidebar card (Radius 12 + 1px CardEdge + soft shadow)
+	ui.Column(c.Key("sbCard")).Fill().Radius(12).Background(p.Card).Border(1, p.CardEdge).Shadow(0, 4, 16, -2, p.CardShadow).Clip().Children(func() {
+		// Top drag header inside floating sidebar card: Sunny workbench capsule
+		ui.Row(c).FillWidth().Height(42).PaddingX(12).AlignItems(ui.Center).Gap(8).DragWindow().Children(func() {
+			ui.Row(c).PaddingX(8).PaddingY(4).Radius(8).Background(p.RecessedWell).Border(1, p.Hairline).Gap(7).AlignItems(ui.Center).Children(func() {
+				if bm := a.ensureAvatarBitmap(); bm != nil {
+					ui.Image(c, bm).Size(18, 18).Radius(9)
+				} else {
+					ui.Box(c).Size(18, 18).Radius(9).Background(p.Secondary)
+				}
+				ui.Text(c, "Sunny workbench").FontSize(12).FontWeight(600).TextColor(p.Foreground)
+				dot := p.Amber
+				if a.wsConnected || a.hostHealth.OK {
+					dot = p.Green
+				}
+				ui.Box(c).Size(6, 6).Radius(3).Background(dot)
+			})
+			ui.Spacer(c)
+			searchBtn := ui.Box(c.Key("wb-search-toggle")).Size(26, 26).Radius(7).Center().Cursor(ui.CursorPointer).Tooltip("Filter items")
+			if a.showSearchBox || a.searchQuery != "" {
+				searchBtn.Background(p.Secondary)
+			} else if searchBtn.Hovered() {
+				searchBtn.Background(p.HoverFill)
+			}
+			if searchBtn.Clicked() {
+				a.showSearchBox = !a.showSearchBox
+				if !a.showSearchBox {
+					a.searchQuery = ""
+				}
+			}
+			searchBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
+				drawIconSearch(pt, ui.Rect{X: r.X + 5, Y: r.Y + 5, W: 16, H: 16}, p.SecondaryFg)
+			})
+
+			addBtn := ui.Box(c.Key("wb-new-toggle")).Size(26, 26).Radius(7).Center().Cursor(ui.CursorPointer).Tooltip("New item")
+			if a.showNewSpaceBox {
+				addBtn.Background(p.Secondary)
+			} else if addBtn.Hovered() {
+				addBtn.Background(p.HoverFill)
+			}
+			if addBtn.Clicked() {
+				a.showNewSpaceBox = !a.showNewSpaceBox
+			}
+			addBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
+				drawIconPlus(pt, ui.Rect{X: r.X + 5, Y: r.Y + 5, W: 16, H: 16}, p.SecondaryFg)
+			})
+		})
+
+		// Section heading: My items
+		ui.Column(c).FillWidth().Grow(1).PaddingX(12).PaddingY(6).Gap(10).Children(func() {
+			ui.Text(c, "My items").FontSize(16).Bold().TextColor(p.Foreground).PaddingStart(2)
+
+			if a.showSearchBox || a.searchQuery != "" {
+				ui.Row(c).FillWidth().PaddingX(10).PaddingY(6).Radius(8).Background(p.RecessedWell).Border(1, p.Border).AlignItems(ui.Center).Gap(7).Children(func() {
+					ui.Box(c).Size(13, 13).Draw(func(pt *ui.Painter, r ui.Rect) { drawIconSearch(pt, r, p.MutedFg) })
+					ui.TextInputBase(c.Key("wb-search"), &a.searchQuery).Grow(1).Placeholder("Filter items...").TextColor(p.Foreground).PlaceholderColor(p.MutedFg)
+				})
+			}
+
+			if a.showNewSpaceBox {
+				ui.Row(c).FillWidth().Padding(7).Radius(9).Background(p.RecessedWell).Border(1, p.Border).Gap(7).AlignItems(ui.Center).Children(func() {
+					ui.TextInputBase(c.Key("wb-new-name"), &a.newSpaceDraft).Grow(1).Placeholder("New item title...").TextColor(p.Foreground).PlaceholderColor(p.MutedFg)
+					if solidPillButton(c, "wb-new-submit", "Add", true, strings.TrimSpace(a.newSpaceDraft) == "", p).Clicked() {
+						name := strings.TrimSpace(a.newSpaceDraft)
+						if name != "" {
+							a.newSpaceDraft = ""
+							a.showNewSpaceBox = false
+							go func() {
+								ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+								defer cancel()
+								_, _ = a.client.CreateSpace(ctx, name, "")
+								a.RefreshAll(ctx)
+							}()
+						}
+					}
+				})
+			}
+
+			ui.Scroll(c).FillWidth().Grow(1).Children(func() {
+				ui.Column(c).FillWidth().Gap(10).PaddingY(2).Children(func() {
+					ui.Text(c, "In progress").FontSize(11.5).FontWeight(500).TextColor(p.MutedFg).PaddingStart(2)
+					if len(a.workbench.InProgress) == 0 {
+						ui.Column(c).FillWidth().Padding(14).Radius(12).Background(p.RecessedWell).Border(1, p.Hairline).Gap(4).Children(func() {
+							ui.Text(c, "No active items yet").FontSize(12.5).FontWeight(600).TextColor(p.Foreground)
+							ui.Text(c, "Message Sunny to start tracking work.").FontSize(11.5).TextColor(p.MutedFg)
+						})
+					}
+					for _, sp := range a.workbench.InProgress {
+						if !containsFold(sp.Name+" "+sp.LatestProgress, a.searchQuery) {
+							continue
+						}
+						a.viewSpaceCardInProgress(c, p, sp)
+					}
+
+					if len(a.workbench.NoRecentActivity) > 0 {
+						ui.Box(c).Height(4)
+						ui.Text(c, "No recent activity").FontSize(11.5).FontWeight(500).TextColor(p.MutedFg).PaddingStart(2)
+						for _, sp := range a.workbench.NoRecentActivity {
+							if !containsFold(sp.Name, a.searchQuery) {
+								continue
+							}
+							a.viewSpaceCardCompact(c, p, sp)
+						}
+					}
+				})
+			})
+		})
+
+		// Alma sbFooter: subtle bottom status strip inside the floating sidebar card
+		ui.Row(c).FillWidth().PaddingX(12).PaddingY(8).BorderWidth(1, 0, 0, 0).BorderColor(p.Hairline).AlignItems(ui.Center).Gap(6).Children(func() {
+			ver := a.hostHealth.HostVersion
+			if ver == "" {
+				ver = a.cfg.DesktopVersion
+			}
+			ui.Text(c, "Maxmini v"+ver).FontSize(11).TextColor(p.MutedFg)
+			ui.Spacer(c)
+			ui.Text(c, "Native D3D11 GPU").FontSize(10.5).TextColor(p.MutedFg)
+		})
+	})
+}
+
+func (a *App) viewSpaceCardInProgress(c *ui.Context, p Palette, sp hostclient.SpaceCard) {
+	selected := a.activeSpaceID == sp.SpaceID
+	cardBg := p.RecessedWell
+	borderCol := p.Hairline
+	if selected {
+		cardBg = p.CardHover
+		borderCol = p.Border
+	}
+	ui.Column(c.Key("space-"+sp.SpaceID)).FillWidth().Padding(12).Radius(14).Background(cardBg).Border(1, borderCol).Gap(8).Children(func() {
+		hdr := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
+		if hdr.Clicked() {
+			a.switchActiveSession(sp.SpaceID, "bunny-main")
+		}
+		hdr.Children(func() {
+			ui.Text(c, fmt.Sprintf("%s · %d", sp.Name, sp.TotalTasks)).FontSize(13).FontWeight(600).TextColor(p.Foreground).Grow(1)
+			if sp.RunningCount > 0 {
+				ui.Box(c).Size(9, 9).Draw(func(pt *ui.Painter, r ui.Rect) {
+					pt.Stroke(ui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: 8, H: 8}, p.MutedFg, 4, 1.1)
+				})
+				ui.Text(c, fmt.Sprintf("%d running", sp.RunningCount)).FontSize(11).TextColor(p.SecondaryFg)
+			}
+			if sp.RelativeTimeText != "" {
+				ui.Text(c, sp.RelativeTimeText).FontSize(10.5).TextColor(p.MutedFg)
+			}
+		})
+
+		if sp.LatestProgress != "" {
+			ui.Text(c, sp.LatestProgress).FontSize(12).LineHeight(1.42).TextColor(p.SecondaryFg)
+		}
+
+		if len(sp.ActiveTasks) > 0 {
+			ui.Column(c).FillWidth().PaddingX(9).PaddingY(6).Radius(10).Background(p.Background).Border(1, p.Hairline).Gap(0).Children(func() {
+				for idx, task := range sp.ActiveTasks {
+					a.viewTaskTreeRow(c, p, sp.SpaceID, task, idx == len(sp.ActiveTasks)-1)
+				}
+			})
+		}
+
+		if len(sp.EndedTasks) > 0 {
+			open := a.endedOpen[sp.SpaceID]
+			ui.Column(c.Key("ended-"+sp.SpaceID)).FillWidth().Radius(9).Background(p.FooterPill).Border(1, p.Hairline).Children(func() {
+				tog := ui.Row(c).FillWidth().PaddingX(10).PaddingY(7).AlignItems(ui.Center).Gap(5).Cursor(ui.CursorPointer)
+				if tog.Hovered() {
+					tog.Background(p.HoverFill).Radius(9)
+				}
+				if tog.Clicked() {
+					a.endedOpen[sp.SpaceID] = !open
+				}
+				tog.Children(func() {
+					ui.Text(c, fmt.Sprintf("Ended · %d", len(sp.EndedTasks))).FontSize(11.5).FontWeight(500).TextColor(p.SecondaryFg)
+					ui.Box(c).Size(12, 12).Draw(func(pt *ui.Painter, r ui.Rect) {
+						if open {
+							drawIconChevronDown(pt, r, p.MutedFg)
+						} else {
+							drawIconChevronRight(pt, r, p.MutedFg)
+						}
+					})
+					ui.Spacer(c)
+				})
+				if open {
+					ui.Column(c).FillWidth().PaddingX(9).PaddingY(4).Gap(2).Children(func() {
+						for _, t := range sp.EndedTasks {
+							erow := ui.Row(c.Key("et-"+t.SessionID)).FillWidth().PaddingX(6).PaddingY(4).Radius(6).AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
+							if erow.Hovered() {
+								erow.Background(p.HoverFill)
+							}
+							if erow.Clicked() {
+								a.switchActiveSession(sp.SpaceID, t.SessionID)
+							}
+							erow.Children(func() {
+								ui.Box(c).Size(4, 4).Radius(2).Background(p.MutedFg)
+								ui.Text(c, t.Title).FontSize(11.5).TextColor(p.SecondaryFg).Grow(1)
+							})
+						}
+					})
+				}
+			})
+		}
+	})
+}
+
+func (a *App) viewTaskTreeRow(c *ui.Context, p Palette, spaceID string, task hostclient.TaskNode, isLast bool) {
+	isRunning := task.State == "running"
+	row := ui.Row(c.Key("task-"+task.SessionID)).FillWidth().AlignItems(ui.Center).Gap(7).PaddingY(4).PaddingX(4).Radius(7).Cursor(ui.CursorPointer)
+	if row.Hovered() {
+		row.Background(p.HoverFill)
+	}
+	if row.Clicked() {
+		a.switchActiveSession(spaceID, task.SessionID)
+	}
+	row.Children(func() {
+		ui.Box(c).Size(22, 34).Draw(func(pt *ui.Painter, r ui.Rect) {
+			trunkTop := r.Y - 4
+			trunkBot := r.Y + r.H + 4
+			if isLast {
+				trunkBot = r.Y + r.H*0.5
+			}
+			pt.Line(r.X+3.5, trunkTop, r.X+3.5, trunkBot, 1.0, p.TreeLine)
+			pt.Line(r.X+3.5, r.Y+r.H*0.5, r.X+10, r.Y+r.H*0.5, 1.0, p.TreeLine)
+			cx, cy := r.X+15.5, r.Y+r.H*0.5
+			if isRunning {
+				phase := float64(pt.Now().UnixMilli()%1400) / 1400.0 * 2 * math.Pi
+				alpha := float32(0.45 + 0.40*math.Sin(phase))
+				pt.Stroke(ui.Rect{X: cx - 4, Y: cy - 4, W: 8, H: 8}, ui.RGBA(p.SecondaryFg.R, p.SecondaryFg.G, p.SecondaryFg.B, alpha), 4, 1.15)
+				pt.FillCircle(cx, cy, 1.5, p.Foreground)
+				pt.AnimationFrameRate(24)
+				pt.AnimationFrame()
+			} else {
+				pt.Stroke(ui.Rect{X: cx - 4, Y: cy - 4, W: 8, H: 8}, p.Amber, 4, 1.15)
+			}
+		})
+		ui.Column(c).Grow(1).Gap(1.5).Children(func() {
+			ui.Text(c, task.Title).FontSize(12).FontWeight(500).TextColor(p.Foreground)
+			if task.LatestArtifact != "" {
+				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+					ui.Box(c).Size(11, 11).Draw(func(pt *ui.Painter, r ui.Rect) { drawIconDoc(pt, r, p.MutedFg) })
+					ui.Text(c, task.LatestArtifact).FontSize(10.5).TextColor(p.MutedFg)
+				})
+			} else if isRunning {
+				ui.Text(c, "Running").FontSize(10.5).TextColor(p.MutedFg)
+			}
+		})
+		if task.RelativeTimeText != "" {
+			ui.Text(c, task.RelativeTimeText).FontSize(10.5).TextColor(p.MutedFg)
+		}
+	})
+}
+
+func (a *App) viewSpaceCardCompact(c *ui.Context, p Palette, sp hostclient.SpaceCard) {
+	row := ui.Row(c.Key("compact-"+sp.SpaceID)).FillWidth().Height(42).PaddingX(12).Radius(10).Background(p.RecessedWell).Border(1, p.Hairline).AlignItems(ui.Center).Gap(5).Cursor(ui.CursorPointer)
+	if row.Hovered() {
+		row.Background(p.CardHover)
+	}
+	if row.Clicked() {
+		a.switchActiveSession(sp.SpaceID, "bunny-main")
+	}
+	row.Children(func() {
+		label := sp.Name
+		if sp.TotalTasks > 0 {
+			label = fmt.Sprintf("%s · %d", sp.Name, sp.TotalTasks)
+		}
+		ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(p.Foreground)
+		ui.Box(c).Size(11, 11).Draw(func(pt *ui.Painter, r ui.Rect) { drawIconChevronRight(pt, r, p.MutedFg) })
+		ui.Spacer(c)
+		if sp.RelativeTimeText != "" {
+			ui.Text(c, sp.RelativeTimeText).FontSize(10.5).TextColor(p.MutedFg)
+		}
+	})
+}

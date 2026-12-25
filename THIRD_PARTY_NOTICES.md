@@ -36,6 +36,15 @@ Maxmini incorporates, integrates with, or derives compatible open-source compone
 
 ---
 
+## 6. github.com/egoist/mygo (v0.7.4, MIT) & Windows Desktop Runtime
+- **Repository**: https://github.com/egoist/mygo (synced via `yetone/alma@2cdc8866e5/desktop-native/third_party/mygo`)
+- **License**: MIT License (`Copyright (c) 2026 MyGo contributors`)
+- **Permissive Transitive Dependencies**: `github.com/ebitengine/purego` (Apache-2.0), `github.com/go-text/typesetting` (BSD-3-Clause / Unlicense), `golang.org/x/*` (BSD-3-Clause), `github.com/hajimehoshi/go-mp3` (Apache-2.0), `github.com/jfreymuth/oggvorbis` (MIT), `github.com/tc-hib/winres` (MIT).
+- **Usage in Maxmini**: Pure-Go `CGO_ENABLED=0` Direct3D 11 + DirectComposition native desktop shell (`apps/maxmini-desktop`, zero WebView2 processes), `ui/markdown` streaming fade engine, tray lifecycle, and atomic in-place update primitives.
+- **Physically Stripped Components**: `gwlive_strudel` (AGPL-3.0), `m2_bm.js.gz` / `elkjs` (EPL-2.0), `github.com/dop251/goja`, `pol_twemoji` (CC-BY 4.0), `mascot*`, and all Alma branding/telemetry assets are physically excluded and enforced by `scripts/compliance-check.mjs`.
+
+---
+
 ## Clean-Room & Exclusion Policy
 - **Zero Proprietary Code**: Maxmini contains **zero source code, binaries, schemas, or assets** from proprietary or non-commercial repositories (including `challmy/Sharkode`, licensed under Personal Non-Commercial License v1.0). All frame-epoch geometry guards (`epochId`), ordered non-replayable input acknowledgments (`InputAckLane`), and IME pre-edit protocols in Maxmini are independently designed and implemented from scratch.
 - **Zero Copyleft Contamination**: No AGPL-3.0 (`Strudel`) or EPL-2.0 (`elkjs`) packages or source files are included.

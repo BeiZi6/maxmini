@@ -7,6 +7,7 @@
  *   - Screen control contract proxy (`WS /ws/screen` with `epochId` geometry guard & `InputAckLane`)
  */
 
+import crypto from "node:crypto";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -78,6 +79,10 @@ export interface MaxminiHostServerOptions {
   protocolVersion?: number;
   minClientProtocolVersion?: number;
   hostVersion?: string;
+  /** Optional 32-byte loopback-only token authorizing POST /internal/shutdown from the desktop shell. */
+  internalShutdownToken?: string;
+  /** Callback invoked after POST /internal/shutdown authenticates and responds 200. */
+  onShutdownRequested?: () => void | Promise<void>;
 }
 
 export class MaxminiHostServer {
@@ -103,6 +108,9 @@ export class MaxminiHostServer {
   private readonly screenSupervisor?: ScreenSupervisor;
   private readonly ownScreenSupervisor: boolean;
   private readonly upstreamScreenSockets = new Set<WebSocket>();
+  private readonly internalShutdownToken?: string;
+  private readonly onShutdownRequested?: () => void | Promise<void>;
+  private shutdownScheduled = false;
 
   private seq = 0;
   private readonly ringBuffer: BunnyEventFrame[] = [];
@@ -132,6 +140,8 @@ export class MaxminiHostServer {
     this.utilityModel = options.utilityModel ?? new UtilityModelService({ hostStore: options.hostStore });
     this.screenSupervisor = options.screenSupervisor;
     this.ownScreenSupervisor = Boolean(options.ownScreenSupervisor);
+    this.internalShutdownToken = options.internalShutdownToken?.trim() || undefined;
+    this.onShutdownRequested = options.onShutdownRequested;
     this.workspaceRoot = options.workspaceRoot ?? process.cwd();
     this.dynamicModules =
       options.dynamicModules ??
@@ -514,6 +524,42 @@ export class MaxminiHostServer {
     const pathname = url.pathname;
 
     try {
+      if (method === "POST" && pathname === "/internal/shutdown") {
+        const remote = req.socket.remoteAddress ?? "";
+        const isLoopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+        const hasProxyHeader = Boolean(req.headers["x-forwarded-for"] || req.headers["x-real-ip"]);
+        const expected = this.internalShutdownToken;
+        const headerVal = req.headers["x-maxmini-internal-token"];
+        const supplied = Array.isArray(headerVal) ? headerVal[0] : (headerVal ?? "");
+
+        let tokenMatches = false;
+        if (expected && supplied) {
+          const expectedBuf = Buffer.from(expected, "utf8");
+          const suppliedBuf = Buffer.from(supplied, "utf8");
+          if (expectedBuf.byteLength === suppliedBuf.byteLength) {
+            tokenMatches = crypto.timingSafeEqual(expectedBuf, suppliedBuf);
+          }
+        }
+
+        if (!isLoopback || hasProxyHeader || !expected || !tokenMatches) {
+          this.sendJson(res, 403, { error: "forbidden" });
+          return;
+        }
+
+        this.sendJson(res, 200, { ok: true, shuttingDown: true });
+        if (!this.shutdownScheduled) {
+          this.shutdownScheduled = true;
+          setImmediate(() => {
+            if (this.onShutdownRequested) {
+              void this.onShutdownRequested();
+            } else {
+              void this.close();
+            }
+          });
+        }
+        return;
+      }
+
       if (method === "GET" && pathname === "/healthz") {
         this.sendJson(res, 200, {
           ok: true,

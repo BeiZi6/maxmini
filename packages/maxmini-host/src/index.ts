@@ -41,6 +41,10 @@ export interface StartHostDaemonOptions {
   enableLanDiscovery?: boolean;
   screenBin?: string;
   screenListenAddr?: string;
+  screenAuthToken?: string;
+  screenExternal?: boolean;
+  internalShutdownToken?: string;
+  shutdownOnStdinEof?: boolean;
 }
 
 export async function startHostDaemon(options: StartHostDaemonOptions = {}): Promise<void> {
@@ -61,13 +65,23 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
   const hostStore = new MaxminiHostStore(path.join(dataDir, "host-data"));
   const projector = new WorkbenchProjector(bridge, hostStore);
   const outlet = new MaxminiRealtimeOutlet(hostStore);
-  const discoveredScreenBin = discoverScreenBinary(options.screenBin);
-  const screenSupervisor = discoveredScreenBin
+  const envScreenListen = process.env.MAXMINI_SCREEN_LISTEN?.trim();
+  const envScreenToken = process.env.MAXMINI_SCREEN_TOKEN?.trim();
+  const useExternalScreen = Boolean(options.screenExternal || (envScreenListen && envScreenToken));
+  const discoveredScreenBin = useExternalScreen ? null : discoverScreenBinary(options.screenBin);
+  const screenSupervisor = useExternalScreen
     ? new ScreenSupervisor({
-        binaryPath: discoveredScreenBin,
-        listenAddr: options.screenListenAddr ?? "127.0.0.1:18789",
+        external: true,
+        listenAddr: options.screenListenAddr ?? envScreenListen ?? "127.0.0.1:18789",
+        localAuthToken: options.screenAuthToken ?? envScreenToken,
       })
-    : undefined;
+    : discoveredScreenBin
+      ? new ScreenSupervisor({
+          binaryPath: discoveredScreenBin,
+          listenAddr: options.screenListenAddr ?? "127.0.0.1:18789",
+          localAuthToken: options.screenAuthToken,
+        })
+      : undefined;
   if (screenSupervisor) {
     const h = await screenSupervisor.startAndWaitReady();
     if (!h.ok) {
@@ -75,6 +89,10 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
     }
   }
 
+  const internalShutdownToken =
+    options.internalShutdownToken ?? process.env.MAXMINI_INTERNAL_SHUTDOWN_TOKEN?.trim() ?? undefined;
+
+  let shutdownHandler: (() => Promise<void>) | null = null;
   const server = new MaxminiHostServer({
     host,
     port,
@@ -85,7 +103,13 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
     projector,
     outlet,
     screenSupervisor,
-    ownScreenSupervisor: Boolean(screenSupervisor),
+    ownScreenSupervisor: Boolean(screenSupervisor) && !useExternalScreen,
+    internalShutdownToken,
+    onShutdownRequested: () => {
+      if (shutdownHandler) {
+        void shutdownHandler();
+      }
+    },
   });
 
   const listening = await server.listen();
@@ -139,17 +163,29 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
   console.log(`[maxmini-host] 6-digit magnet code: ${bundle.formattedCode}`);
   console.log(`[maxmini-host] pairing URI: ${bundle.pairingUri}`);
 
+  let shuttingDown = false;
   const shutdown = async () => {
-    await lanDiscovery?.stop();
-    await relayAgent?.stop();
-    await server.close();
-    outlet.dispose();
-    hostStore.close();
-    bridge.close();
-    process.exit(0);
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      await lanDiscovery?.stop();
+      await relayAgent?.stop();
+      await server.close();
+      outlet.dispose();
+      hostStore.close();
+      bridge.close();
+    } finally {
+      process.exit(0);
+    }
   };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  shutdownHandler = shutdown;
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
+  if (options.shutdownOnStdinEof) {
+    process.stdin.resume();
+    process.stdin.once("end", () => void shutdown());
+    process.stdin.once("close", () => void shutdown());
+  }
 }
 
 function parseArg(flag: string): string | undefined {
@@ -167,5 +203,6 @@ if (isMain) {
     primaryRelay: parseArg("--relay-primary"),
     backupRelay: parseArg("--relay-backup"),
     deviceId: parseArg("--device-id"),
+    shutdownOnStdinEof: process.argv.includes("--shutdown-on-stdin-eof"),
   });
 }

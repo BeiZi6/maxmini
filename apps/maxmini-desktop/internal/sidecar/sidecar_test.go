@@ -1,0 +1,88 @@
+package sidecar
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"testing"
+	"time"
+)
+
+func TestValidateIsolatedDataDirRejectsDotMinimax(t *testing.T) {
+	badPaths := []string{
+		`C:\Users\hitxy\.minimax`,
+		`C:\Users\hitxy\.minimax\v2`,
+		`/home/user/.minimax/data`,
+		`/tmp/.MiniMax/test`,
+	}
+	for _, p := range badPaths {
+		if _, err := ValidateIsolatedDataDir(p); !errors.Is(err, ErrProtectedDataDirForbidden) {
+			t.Fatalf("expected ErrProtectedDataDirForbidden for %q, got %v", p, err)
+		}
+	}
+
+	good := filepath.Join(t.TempDir(), "maxmini-isolated-data")
+	out, err := ValidateIsolatedDataDir(good)
+	if err != nil || out == "" {
+		t.Fatalf("expected valid isolated dir, got out=%q err=%v", out, err)
+	}
+}
+
+func TestSupervisorStartGracefulStopAndJobContainment(t *testing.T) {
+	cliJS, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "packages", "maxmini-host", "dist", "packages", "maxmini-host", "src", "cli.js"))
+	if err != nil {
+		t.Fatalf("abs: %v", err)
+	}
+	if _, err := os.Stat(cliJS); err != nil {
+		t.Skipf("built maxmini-host cli.js not present (%v); run pnpm build first", err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	base := t.TempDir()
+	sup, err := New(Config{
+		BaseDir:        base,
+		DataDir:        filepath.Join(base, "data"),
+		Host:           "127.0.0.1",
+		Port:           port,
+		BundledEntryJS: cliJS,
+	})
+	if err != nil {
+		t.Fatalf("New supervisor: %v", err)
+	}
+	defer func() { _ = sup.Shutdown() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if err := sup.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if !sup.Owned() || sup.PID() == 0 {
+		t.Fatalf("expected owned child PID, got owned=%v pid=%d", sup.Owned(), sup.PID())
+	}
+	if runtime.GOOS == "windows" && !IsProcessInJob(sup.PID()) {
+		t.Fatalf("expected Windows child PID %d to be assigned to Job Object", sup.PID())
+	}
+
+	startStop := time.Now()
+	if err := sup.Shutdown(); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if elapsed := time.Since(startStop); elapsed > 2500*time.Millisecond {
+		t.Fatalf("expected graceful shutdown < 2.5s, took %v", elapsed)
+	}
+	ln2, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		t.Fatalf("port %d still occupied after shutdown: %v", port, err)
+	}
+	_ = ln2.Close()
+}
