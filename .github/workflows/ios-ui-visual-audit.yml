@@ -84,10 +84,14 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"udid={chosen[1]}\n")
               f.write(f"name={chosen[2]}\n")
+          with open("/tmp/maxmini-sim-udid", "w") as f:
+              f.write(chosen[1])
           PY
-          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
-          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
-          xcrun simctl status_bar "${{ steps.sim.outputs.udid }}" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4
+          SIM_UDID=$(cat /tmp/maxmini-sim-udid)
+          echo "Booting simulator UDID: $SIM_UDID"
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          xcrun simctl status_bar "$SIM_UDID" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4
 
       - name: Run MaxminiUITests & Capture Full-Screen PNGs
         run: |
