@@ -112,6 +112,7 @@ const ALLOWED_CONFIG_KEYS = new Set([
   "search.localMcp.url",
   "search.localMcp.toolName",
   "search.localMcp.queryArgName",
+  "search.localMcp.timeoutMs",
   "search.localMcp.headersEnvVar",
   "search.searxngBaseUrl",
   "search.localCliCommand",
@@ -636,18 +637,45 @@ export function runConfigGet(options: { dataDir?: string; key?: string } = {}): 
   }
 }
 
+const INTEGER_CONFIG_KEYS = new Set([
+  "port",
+  "utility.timeoutMs",
+  "runtime.maxTurns",
+  "runtime.timeoutMs",
+  "search.timeoutMs",
+  "search.maxResults",
+  "search.localMcp.timeoutMs",
+]);
+
+const BOOLEAN_CONFIG_KEYS = new Set([
+  "lanDiscovery",
+  "wechatFallbackEnabled",
+  "utility.translationOverride.enabled",
+  "runtime.allowKeylessLocalBaseUrl",
+  "search.enabled",
+  "search.fallbackEnabled",
+  "search.localMcp.enabled",
+]);
+
 function parseTypedConfigValue(key: string, raw: string): unknown {
-  if (key === "port" || key === "utility.timeoutMs") {
-    const num = Number(raw);
-    if (!Number.isFinite(num) || num <= 0) throw new Error(`Key '${key}' requires a positive integer.`);
-    return Math.trunc(num);
+  const trimmed = raw.trim();
+  if (INTEGER_CONFIG_KEYS.has(key)) {
+    if (!/^\d+$/.test(trimmed)) {
+      throw new Error(`Key '${key}' requires a positive integer.`);
+    }
+    const num = Number(trimmed);
+    if (!Number.isSafeInteger(num) || num <= 0) {
+      throw new Error(`Key '${key}' requires a positive integer.`);
+    }
+    return num;
   }
-  if (key === "lanDiscovery" || key === "wechatFallbackEnabled" || key === "utility.translationOverride.enabled") {
-    if (raw === "true" || raw === "1") return true;
-    if (raw === "false" || raw === "0") return false;
+  if (BOOLEAN_CONFIG_KEYS.has(key)) {
+    const lower = trimmed.toLowerCase();
+    if (lower === "true" || lower === "1") return true;
+    if (lower === "false" || lower === "0") return false;
     throw new Error(`Key '${key}' requires true or false.`);
   }
-  if (raw === "null") return null;
+  if (trimmed === "null") return null;
   return raw;
 }
 

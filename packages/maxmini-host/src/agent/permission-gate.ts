@@ -76,6 +76,13 @@ export class AgentPermissionGate {
       return undefined;
     }
 
+    if (signal?.aborted) {
+      return {
+        block: true,
+        reason: `Tool '${tool.name}' cancelled because the turn was aborted.`,
+      };
+    }
+
     const fingerprint = this.computeFingerprint(tool.name, hookCtx.args);
     if (this.allowAlwaysFingerprints.has(fingerprint)) {
       return undefined;

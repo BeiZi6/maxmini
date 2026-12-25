@@ -180,11 +180,24 @@ function buildOpenAiResponsesInput(context: LlmContext): Array<Record<string, un
   return out;
 }
 
-function buildAnthropicMessages(context: LlmContext): Array<Record<string, unknown>> {
+export function buildAnthropicMessages(context: LlmContext): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
   for (const msg of context.messages) {
     if (msg.role === "user") {
-      out.push({ role: "user", content: extractTextFromUserMessage(msg.content) });
+      const text = extractTextFromUserMessage(msg.content);
+      const prev = out[out.length - 1];
+      if (prev && prev.role === "user") {
+        if (Array.isArray(prev.content)) {
+          (prev.content as Array<Record<string, unknown>>).push({ type: "text", text });
+        } else {
+          prev.content = [
+            { type: "text", text: String(prev.content ?? "") },
+            { type: "text", text },
+          ];
+        }
+      } else {
+        out.push({ role: "user", content: text });
+      }
     } else if (msg.role === "assistant") {
       const blocks: Array<Record<string, unknown>> = [];
       for (const b of msg.content) {
@@ -198,27 +211,38 @@ function buildAnthropicMessages(context: LlmContext): Array<Record<string, unkno
         out.push({ role: "assistant", content: blocks });
       }
     } else if (msg.role === "toolResult") {
-      out.push({
-        role: "user",
-        content: [
-          {
-            type: "tool_result",
-            tool_use_id: msg.toolCallId,
-            content: msg.content.map((c) => c.text).join("\n"),
-            is_error: msg.isError,
-          },
-        ],
-      });
+      const toolBlock: Record<string, unknown> = {
+        type: "tool_result",
+        tool_use_id: msg.toolCallId,
+        content: msg.content.map((c) => c.text).join("\n"),
+        is_error: msg.isError,
+      };
+      const prev = out[out.length - 1];
+      if (prev && prev.role === "user") {
+        if (Array.isArray(prev.content)) {
+          (prev.content as Array<Record<string, unknown>>).push(toolBlock);
+        } else {
+          prev.content = [{ type: "text", text: String(prev.content ?? "") }, toolBlock];
+        }
+      } else {
+        out.push({ role: "user", content: [toolBlock] });
+      }
     }
   }
   return out;
 }
 
-function buildGeminiContents(context: LlmContext): Array<Record<string, unknown>> {
+export function buildGeminiContents(context: LlmContext): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
   for (const msg of context.messages) {
     if (msg.role === "user") {
-      out.push({ role: "user", parts: [{ text: extractTextFromUserMessage(msg.content) }] });
+      const part = { text: extractTextFromUserMessage(msg.content) };
+      const prev = out[out.length - 1];
+      if (prev && prev.role === "user" && Array.isArray(prev.parts)) {
+        (prev.parts as Array<Record<string, unknown>>).push(part);
+      } else {
+        out.push({ role: "user", parts: [part] });
+      }
     } else if (msg.role === "assistant") {
       const parts: Array<Record<string, unknown>> = [];
       for (const b of msg.content) {
@@ -227,20 +251,21 @@ function buildGeminiContents(context: LlmContext): Array<Record<string, unknown>
       }
       if (parts.length > 0) out.push({ role: "model", parts });
     } else if (msg.role === "toolResult") {
-      out.push({
-        role: "user",
-        parts: [
-          {
-            functionResponse: {
-              name: msg.toolName,
-              response: {
-                result: msg.content.map((c) => c.text).join("\n"),
-                isError: msg.isError,
-              },
-            },
+      const part = {
+        functionResponse: {
+          name: msg.toolName,
+          response: {
+            result: msg.content.map((c) => c.text).join("\n"),
+            isError: msg.isError,
           },
-        ],
-      });
+        },
+      };
+      const prev = out[out.length - 1];
+      if (prev && prev.role === "user" && Array.isArray(prev.parts)) {
+        (prev.parts as Array<Record<string, unknown>>).push(part);
+      } else {
+        out.push({ role: "user", parts: [part] });
+      }
     }
   }
   return out;
@@ -445,6 +470,36 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
 
           let textBuf = "";
           const toolCallsById = new Map<string, { id: string; name: string; argsRaw: string }>();
+          const itemIdToCallId = new Map<string, string>();
+          const outputIndexToCallId = new Map<number, string>();
+          const resolveResponsesCallId = (rawCallId?: unknown, rawItemId?: unknown, outputIndex?: unknown): string => {
+            const callStr = typeof rawCallId === "string" && rawCallId ? rawCallId : undefined;
+            const itemStr = typeof rawItemId === "string" && rawItemId ? rawItemId : undefined;
+            const idxNum = typeof outputIndex === "number" ? outputIndex : undefined;
+            if (callStr) {
+              if (itemStr) itemIdToCallId.set(itemStr, callStr);
+              if (idxNum !== undefined) outputIndexToCallId.set(idxNum, callStr);
+              if (itemStr && itemStr !== callStr && toolCallsById.has(itemStr)) {
+                const orphan = toolCallsById.get(itemStr)!;
+                toolCallsById.delete(itemStr);
+                const merged = toolCallsById.get(callStr) ?? { id: callStr, name: "", argsRaw: "" };
+                if (!merged.name && orphan.name) merged.name = orphan.name;
+                if (!merged.argsRaw && orphan.argsRaw) merged.argsRaw = orphan.argsRaw;
+                toolCallsById.set(callStr, merged);
+              }
+              return callStr;
+            }
+            if (itemStr && itemIdToCallId.has(itemStr)) {
+              return itemIdToCallId.get(itemStr)!;
+            }
+            if (idxNum !== undefined && outputIndexToCallId.has(idxNum)) {
+              return outputIndexToCallId.get(idxNum)!;
+            }
+            const fallback = itemStr ?? `call_${toolCallsById.size}`;
+            if (itemStr) itemIdToCallId.set(itemStr, fallback);
+            if (idxNum !== undefined) outputIndexToCallId.set(idxNum, fallback);
+            return fallback;
+          };
           const contentType = (resp.headers.get("content-type") ?? "").toLowerCase();
 
           if (contentType.includes("text/event-stream") && resp.body) {
@@ -463,32 +518,49 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
               } else if (type === "response.output_item.added" || type === "response.output_item.done") {
                 const item = parsed.item as Record<string, unknown> | undefined;
                 if (item?.type === "function_call") {
-                  const callId = String(item.call_id ?? item.id ?? `call_${toolCallsById.size}`);
+                  const callId = resolveResponsesCallId(item.call_id, item.id, parsed.output_index);
                   const existing = toolCallsById.get(callId) ?? {
                     id: callId,
                     name: String(item.name ?? ""),
                     argsRaw: "",
                   };
                   if (typeof item.name === "string" && item.name) existing.name = item.name;
-                  if (typeof item.arguments === "string" && item.arguments) existing.argsRaw = item.arguments;
+                  if (typeof item.arguments === "string" && item.arguments.length > 0) {
+                    existing.argsRaw = item.arguments;
+                  } else if (item.arguments && typeof item.arguments === "object") {
+                    existing.argsRaw = JSON.stringify(item.arguments);
+                  }
                   toolCallsById.set(callId, existing);
                 }
               } else if (type === "response.function_call_arguments.delta") {
-                const callId = String(parsed.call_id ?? parsed.item_id ?? "call_0");
+                const callId = resolveResponsesCallId(parsed.call_id, parsed.item_id, parsed.output_index);
                 const existing = toolCallsById.get(callId) ?? { id: callId, name: "", argsRaw: "" };
                 if (typeof parsed.delta === "string") existing.argsRaw += parsed.delta;
+                toolCallsById.set(callId, existing);
+              } else if (type === "response.function_call_arguments.done") {
+                const callId = resolveResponsesCallId(parsed.call_id, parsed.item_id, parsed.output_index);
+                const existing = toolCallsById.get(callId) ?? { id: callId, name: "", argsRaw: "" };
+                if (typeof parsed.name === "string" && parsed.name) existing.name = parsed.name;
+                if (typeof parsed.arguments === "string" && parsed.arguments.length > 0) {
+                  existing.argsRaw = parsed.arguments;
+                } else if (parsed.arguments && typeof parsed.arguments === "object") {
+                  existing.argsRaw = JSON.stringify(parsed.arguments);
+                }
                 toolCallsById.set(callId, existing);
               } else if (type === "response.completed") {
                 const responseObj = parsed.response as Record<string, unknown> | undefined;
                 if (Array.isArray(responseObj?.output)) {
                   for (const item of responseObj.output as Array<Record<string, unknown>>) {
                     if (item.type === "function_call") {
-                      const callId = String(item.call_id ?? item.id ?? `call_${toolCallsById.size}`);
-                      toolCallsById.set(callId, {
-                        id: callId,
-                        name: String(item.name ?? ""),
-                        argsRaw: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {}),
-                      });
+                      const callId = resolveResponsesCallId(item.call_id, item.id);
+                      const existing = toolCallsById.get(callId) ?? { id: callId, name: "", argsRaw: "" };
+                      if (typeof item.name === "string" && item.name) existing.name = item.name;
+                      if (typeof item.arguments === "string" && item.arguments.length > 0) {
+                        existing.argsRaw = item.arguments;
+                      } else if (item.arguments && typeof item.arguments === "object") {
+                        existing.argsRaw = JSON.stringify(item.arguments);
+                      }
+                      toolCallsById.set(callId, existing);
                     }
                   }
                 }

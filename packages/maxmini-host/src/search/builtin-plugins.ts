@@ -194,6 +194,30 @@ export class LocalCliSearchPlugin implements SearchProviderPlugin {
   }
 }
 
+function createTimeoutFetchSignal(
+  timeoutMs: number,
+  parentSignal?: AbortSignal
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const effectiveTimeout = Math.max(50, timeoutMs);
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`Search request timed out after ${effectiveTimeout}ms.`));
+  }, effectiveTimeout);
+  const onParentAbort = () => controller.abort(parentSignal?.reason);
+  if (parentSignal?.aborted) {
+    controller.abort(parentSignal.reason);
+  } else {
+    parentSignal?.addEventListener("abort", onParentAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      parentSignal?.removeEventListener("abort", onParentAbort);
+    },
+  };
+}
+
 export class TavilyByokSearchPlugin implements SearchProviderPlugin {
   readonly id = "tavily-byok";
   readonly name = "Tavily Search (BYOK Env Var)";
@@ -215,31 +239,39 @@ export class TavilyByokSearchPlugin implements SearchProviderPlugin {
     if (!apiKey) {
       throw new SearchProviderError(this.id, "Tavily API key env var is not set.", { statusCode: 401, retryable: true });
     }
-    const resp = await ctx.fetchImpl("https://api.tavily.com/search", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        api_key: apiKey,
-        query: req.query,
-        max_results: req.maxResults ?? ctx.config.maxResults,
-        include_answer: true,
-      }),
-      signal: req.signal,
-    });
-    if (!resp.ok) {
-      throw new SearchProviderError(this.id, `Tavily returned HTTP ${resp.status}`, {
-        statusCode: resp.status,
-        retryable: true,
+    const { signal, cleanup } = createTimeoutFetchSignal(ctx.timeoutMs, req.signal);
+    try {
+      const resp = await ctx.fetchImpl("https://api.tavily.com/search", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          api_key: apiKey,
+          query: req.query,
+          max_results: req.maxResults ?? ctx.config.maxResults,
+          include_answer: true,
+        }),
+        signal,
       });
+      if (!resp.ok) {
+        throw new SearchProviderError(this.id, `Tavily returned HTTP ${resp.status}`, {
+          statusCode: resp.status,
+          retryable: true,
+        });
+      }
+      const data = (await resp.json()) as { answer?: string; results?: Array<Record<string, unknown>> };
+      const results: SearchResultItem[] = (data.results ?? []).map((r) => ({
+        title: String(r.title ?? r.url),
+        url: String(r.url ?? ""),
+        snippet: String(r.content ?? r.snippet ?? "").slice(0, 600),
+        source: "tavily",
+      }));
+      return { answer: data.answer ?? "", results };
+    } catch (err) {
+      if (err instanceof SearchProviderError) throw err;
+      throw new SearchProviderError(this.id, err instanceof Error ? err.message : String(err), { retryable: true });
+    } finally {
+      cleanup();
     }
-    const data = (await resp.json()) as { answer?: string; results?: Array<Record<string, unknown>> };
-    const results: SearchResultItem[] = (data.results ?? []).map((r) => ({
-      title: String(r.title ?? r.url),
-      url: String(r.url ?? ""),
-      snippet: String(r.content ?? r.snippet ?? "").slice(0, 600),
-      source: "tavily",
-    }));
-    return { answer: data.answer ?? "", results };
   }
 }
 
@@ -265,30 +297,38 @@ export class BraveByokSearchPlugin implements SearchProviderPlugin {
       throw new SearchProviderError(this.id, "Brave API key env var is not set.", { statusCode: 401, retryable: true });
     }
     const count = Math.min(20, Math.max(1, req.maxResults ?? ctx.config.maxResults));
-    const resp = await ctx.fetchImpl(
-      `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(req.query)}&count=${count}`,
-      {
-        headers: {
-          accept: "application/json",
-          "X-Subscription-Token": apiKey,
-        },
-        signal: req.signal,
+    const { signal, cleanup } = createTimeoutFetchSignal(ctx.timeoutMs, req.signal);
+    try {
+      const resp = await ctx.fetchImpl(
+        `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(req.query)}&count=${count}`,
+        {
+          headers: {
+            accept: "application/json",
+            "X-Subscription-Token": apiKey,
+          },
+          signal,
+        }
+      );
+      if (!resp.ok) {
+        throw new SearchProviderError(this.id, `Brave returned HTTP ${resp.status}`, {
+          statusCode: resp.status,
+          retryable: true,
+        });
       }
-    );
-    if (!resp.ok) {
-      throw new SearchProviderError(this.id, `Brave returned HTTP ${resp.status}`, {
-        statusCode: resp.status,
-        retryable: true,
-      });
+      const data = (await resp.json()) as { web?: { results?: Array<Record<string, unknown>> } };
+      const results: SearchResultItem[] = (data.web?.results ?? []).map((r) => ({
+        title: String(r.title ?? r.url),
+        url: String(r.url ?? ""),
+        snippet: String(r.description ?? "").slice(0, 600),
+        source: "brave",
+      }));
+      return { results };
+    } catch (err) {
+      if (err instanceof SearchProviderError) throw err;
+      throw new SearchProviderError(this.id, err instanceof Error ? err.message : String(err), { retryable: true });
+    } finally {
+      cleanup();
     }
-    const data = (await resp.json()) as { web?: { results?: Array<Record<string, unknown>> } };
-    const results: SearchResultItem[] = (data.web?.results ?? []).map((r) => ({
-      title: String(r.title ?? r.url),
-      url: String(r.url ?? ""),
-      snippet: String(r.description ?? "").slice(0, 600),
-      source: "brave",
-    }));
-    return { results };
   }
 }
 
@@ -313,33 +353,41 @@ export class ExaByokSearchPlugin implements SearchProviderPlugin {
     if (!apiKey) {
       throw new SearchProviderError(this.id, "Exa API key env var is not set.", { statusCode: 401, retryable: true });
     }
-    const resp = await ctx.fetchImpl("https://api.exa.ai/search", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-api-key": apiKey,
-      },
-      body: JSON.stringify({
-        query: req.query,
-        numResults: req.maxResults ?? ctx.config.maxResults,
-        contents: { text: { maxCharacters: 600 } },
-      }),
-      signal: req.signal,
-    });
-    if (!resp.ok) {
-      throw new SearchProviderError(this.id, `Exa returned HTTP ${resp.status}`, {
-        statusCode: resp.status,
-        retryable: true,
+    const { signal, cleanup } = createTimeoutFetchSignal(ctx.timeoutMs, req.signal);
+    try {
+      const resp = await ctx.fetchImpl("https://api.exa.ai/search", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": apiKey,
+        },
+        body: JSON.stringify({
+          query: req.query,
+          numResults: req.maxResults ?? ctx.config.maxResults,
+          contents: { text: { maxCharacters: 600 } },
+        }),
+        signal,
       });
+      if (!resp.ok) {
+        throw new SearchProviderError(this.id, `Exa returned HTTP ${resp.status}`, {
+          statusCode: resp.status,
+          retryable: true,
+        });
+      }
+      const data = (await resp.json()) as { results?: Array<Record<string, unknown>> };
+      const results: SearchResultItem[] = (data.results ?? []).map((r) => ({
+        title: String(r.title ?? r.url),
+        url: String(r.url ?? ""),
+        snippet: String(r.text ?? r.snippet ?? "").slice(0, 600),
+        source: "exa",
+        publishedAt: typeof r.publishedDate === "string" ? r.publishedDate : undefined,
+      }));
+      return { results };
+    } catch (err) {
+      if (err instanceof SearchProviderError) throw err;
+      throw new SearchProviderError(this.id, err instanceof Error ? err.message : String(err), { retryable: true });
+    } finally {
+      cleanup();
     }
-    const data = (await resp.json()) as { results?: Array<Record<string, unknown>> };
-    const results: SearchResultItem[] = (data.results ?? []).map((r) => ({
-      title: String(r.title ?? r.url),
-      url: String(r.url ?? ""),
-      snippet: String(r.text ?? r.snippet ?? "").slice(0, 600),
-      source: "exa",
-      publishedAt: typeof r.publishedDate === "string" ? r.publishedDate : undefined,
-    }));
-    return { results };
   }
 }

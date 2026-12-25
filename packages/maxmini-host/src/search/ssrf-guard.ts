@@ -1,7 +1,8 @@
 /**
  * Defense-in-depth SSRF guard for web_fetch (inspired by nicobailon/pi-web-access ssrf-protection.ts, MIT).
  * Blocks non-HTTP(S) schemes, loopback, RFC1918 private networks, CGNAT, link-local & cloud metadata IPs,
- * IPv4-mapped IPv6 addresses, and DNS rebinding before opening any socket.
+ * IPv4-mapped / IPv4-translated (::ffff:0:0/96) / NAT64 (64:ff9b::/96, 64:ff9b:1::/48) /
+ * IPv4-compatible (::/96) / 6to4 (2002::/16) / Teredo IPv6 transition prefixes, and DNS rebinding.
  */
 
 import dns from "node:dns/promises";
@@ -32,40 +33,144 @@ const BLOCKED_HOSTNAMES = new Set([
   "instance-data",
 ]);
 
-function normalizeIpv6MappedIpv4(ip: string): string | null {
-  const lower = ip.toLowerCase();
-  if (!lower.startsWith("::ffff:")) return null;
-  const tail = lower.slice(7);
-  if (net.isIPv4(tail)) return tail;
-  const hexParts = tail.split(":");
-  if (hexParts.length === 2) {
-    const hi = parseInt(hexParts[0]!, 16);
-    const lo = parseInt(hexParts[1]!, 16);
-    if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
-      return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+function stripIpBracketsAndZone(ip: string): string {
+  const withoutBrackets = ip.trim().toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+  const zoneIdx = withoutBrackets.indexOf("%");
+  return zoneIdx >= 0 ? withoutBrackets.slice(0, zoneIdx) : withoutBrackets;
+}
+
+function wordsToIpv4(hi: number, lo: number): string {
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
+/**
+ * Parse any valid IPv6 literal (compressed, full, or trailing dotted-quad IPv4) into 8 x 16-bit words.
+ */
+export function parseIpv6Words(rawIp: string): number[] | null {
+  const cleaned = stripIpBracketsAndZone(rawIp);
+  if (!net.isIPv6(cleaned)) return null;
+
+  let working = cleaned;
+  let embeddedWords: number[] = [];
+
+  const lastColon = working.lastIndexOf(":");
+  const tail = lastColon >= 0 ? working.slice(lastColon + 1) : "";
+  if (tail.includes(".")) {
+    if (!net.isIPv4(tail)) return null;
+    const octets = tail.split(".").map(Number);
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return null;
     }
+    embeddedWords = [((octets[0]! << 8) | octets[1]!) & 0xffff, ((octets[2]! << 8) | octets[3]!) & 0xffff];
+    working = working.slice(0, lastColon);
+    working = working.length === 0 ? "0:0" : `${working}:0:0`;
   }
-  return null;
+
+  const doubleColonParts = working.split("::");
+  if (doubleColonParts.length > 2) return null;
+
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const parts = side.split(":");
+    const nums: number[] = [];
+    for (const p of parts) {
+      if (!/^[0-9a-f]{1,4}$/.test(p)) return null;
+      nums.push(parseInt(p, 16));
+    }
+    return nums;
+  };
+
+  let words: number[];
+  if (doubleColonParts.length === 2) {
+    const left = parseSide(doubleColonParts[0]!);
+    const right = parseSide(doubleColonParts[1]!);
+    if (!left || !right) return null;
+    const missing = 8 - (left.length + right.length);
+    if (missing < 0) return null;
+    words = [...left, ...new Array<number>(missing).fill(0), ...right];
+  } else {
+    const all = parseSide(doubleColonParts[0]!);
+    if (!all || all.length !== 8) return null;
+    words = all;
+  }
+
+  if (embeddedWords.length === 2) {
+    words[6] = embeddedWords[0]!;
+    words[7] = embeddedWords[1]!;
+  }
+
+  return words.length === 8 ? words : null;
+}
+
+/**
+ * Extract embedded IPv4 addresses from IPv6 transition mechanisms:
+ *   - IPv4-mapped (::ffff:0:0/96)
+ *   - IPv4-translated (::ffff:0:0:0/96)
+ *   - NAT64 well-known (64:ff9b::/96)
+ *   - IPv4-compatible deprecated (::/96, excluding :: and ::1)
+ *   - 6to4 (2002::/16)
+ *   - Teredo (2001:0000::/32)
+ */
+function extractTransitionIpv4s(words: number[]): Array<{ ipv4: string; kind: string }> {
+  const [w0, w1, w2, w3, w4, w5, w6, w7] = words as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const out: Array<{ ipv4: string; kind: string }> = [];
+
+  // ::ffff:0:0/96 (IPv4-mapped)
+  if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0xffff) {
+    out.push({ ipv4: wordsToIpv4(w6, w7), kind: "ipv4-mapped" });
+  }
+  // ::ffff:0:0:0/96 (IPv4-translated, RFC 2765)
+  if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0xffff && w5 === 0) {
+    out.push({ ipv4: wordsToIpv4(w6, w7), kind: "ipv4-translated" });
+  }
+  // 64:ff9b::/96 (NAT64 well-known prefix, RFC 6052)
+  if (w0 === 0x0064 && w1 === 0xff9b && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0) {
+    out.push({ ipv4: wordsToIpv4(w6, w7), kind: "nat64" });
+  }
+  // ::/96 (deprecated IPv4-compatible, excluding :: and ::1)
+  if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0 && !(w6 === 0 && (w7 === 0 || w7 === 1))) {
+    out.push({ ipv4: wordsToIpv4(w6, w7), kind: "ipv4-compatible" });
+  }
+  // 2002::/16 (6to4 embeds IPv4 in w1..w2)
+  if (w0 === 0x2002) {
+    out.push({ ipv4: wordsToIpv4(w1, w2), kind: "6to4" });
+  }
+  // 2001:0000::/32 (Teredo embeds server IPv4 in w2..w3 and XOR-inverted client IPv4 in w6..w7)
+  if (w0 === 0x2001 && w1 === 0x0000) {
+    out.push({ ipv4: wordsToIpv4(w2, w3), kind: "teredo-server" });
+    out.push({ ipv4: wordsToIpv4((~w6) & 0xffff, (~w7) & 0xffff), kind: "teredo-client" });
+  }
+
+  return out;
 }
 
 export function isLoopbackIp(ip: string): boolean {
-  const cleaned = ip.trim().toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
-  if (cleaned === "::1" || cleaned === "0:0:0:0:0:0:0:1") return true;
-  const mapped = normalizeIpv6MappedIpv4(cleaned);
-  if (mapped) return isLoopbackIp(mapped);
+  const cleaned = stripIpBracketsAndZone(ip);
   if (net.isIPv4(cleaned)) {
     const first = Number(cleaned.split(".")[0]);
     return first === 127;
+  }
+  const words = parseIpv6Words(cleaned);
+  if (words) {
+    if (words.slice(0, 7).every((w) => w === 0) && words[7] === 1) return true;
+    for (const embedded of extractTransitionIpv4s(words)) {
+      if (isLoopbackIp(embedded.ipv4)) return true;
+    }
   }
   return false;
 }
 
 export function isPrivateOrReservedIp(ip: string, options?: { allowLoopback?: boolean }): boolean {
-  const cleaned = ip.trim().toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
-  const mapped = normalizeIpv6MappedIpv4(cleaned);
-  if (mapped) {
-    return isPrivateOrReservedIp(mapped, options);
-  }
+  const cleaned = stripIpBracketsAndZone(ip);
 
   if (net.isIPv4(cleaned)) {
     const parts = cleaned.split(".").map(Number);
@@ -85,18 +190,36 @@ export function isPrivateOrReservedIp(ip: string, options?: { allowLoopback?: bo
     return false;
   }
 
-  if (net.isIPv6(cleaned)) {
-    if (cleaned === "::" || cleaned === "0:0:0:0:0:0:0:0") return true;
-    if (cleaned === "::1" || cleaned === "0:0:0:0:0:0:0:1") return !options?.allowLoopback;
-    const firstSegment = cleaned.split(":")[0] || "";
-    const firstWord = parseInt(firstSegment, 16);
-    if (!Number.isNaN(firstWord)) {
-      // fc00::/7 Unique local address
-      if ((firstWord & 0xfe00) === 0xfc00) return true;
-      // fe80::/10 Link-local
-      if ((firstWord & 0xffc0) === 0xfe80) return true;
-      // ff00::/8 Multicast
-      if ((firstWord & 0xff00) === 0xff00) return true;
+  const words = parseIpv6Words(cleaned);
+  if (words) {
+    const [w0, w1, w2, w3] = words as [number, number, number, number];
+    // Unspecified ::
+    if (words.every((w) => w === 0)) return true;
+    // Loopback ::1
+    if (words.slice(0, 7).every((w) => w === 0) && words[7] === 1) return !options?.allowLoopback;
+    // NAT64 local-use prefix 64:ff9b:1::/48 (RFC 8215)
+    if (w0 === 0x0064 && w1 === 0xff9b && w2 === 0x0001) return true;
+    // Discard-only prefix 100::/64 (RFC 6666)
+    if (w0 === 0x0100 && w1 === 0 && w2 === 0 && w3 === 0) return true;
+    // Documentation 2001:db8::/32
+    if (w0 === 0x2001 && w1 === 0x0db8) return true;
+    // fc00::/7 Unique local address
+    if ((w0 & 0xfe00) === 0xfc00) return true;
+    // fe80::/10 Link-local
+    if ((w0 & 0xffc0) === 0xfe80) return true;
+    // fec0::/10 Deprecated site-local
+    if ((w0 & 0xffc0) === 0xfec0) return true;
+    // ff00::/8 Multicast
+    if ((w0 & 0xff00) === 0xff00) return true;
+
+    // Inspect embedded IPv4 across transition prefixes (never allow transition-smuggled loopback)
+    const embeddedList = extractTransitionIpv4s(words);
+    if (embeddedList.length > 0) {
+      for (const embedded of embeddedList) {
+        if (isPrivateOrReservedIp(embedded.ipv4, { allowLoopback: false })) {
+          return true;
+        }
+      }
     }
     return false;
   }
@@ -123,7 +246,7 @@ export async function assertSafeFetchUrl(
     throw new SsrfBlockedError("Blocked URL containing embedded credentials.");
   }
 
-  const hostname = parsed.hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+  const hostname = stripIpBracketsAndZone(parsed.hostname);
   if (!hostname) {
     throw new SsrfBlockedError("URL hostname is empty.");
   }

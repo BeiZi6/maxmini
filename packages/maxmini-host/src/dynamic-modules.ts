@@ -44,6 +44,7 @@ interface RegisteredModuleDef {
   minClientProtocolVersion: number;
   fields: DynamicFieldSchema[];
   actions: DynamicActionSchema[];
+  getLiveValues?: () => Record<string, boolean | string | number>;
   actionHandlers: Record<
     string,
     (state: Record<string, boolean | string | number>) => Promise<Omit<DynamicActionExecutionResult, "actionId" | "moduleId" | "executedAtMs">>
@@ -274,6 +275,19 @@ export class DynamicModuleRegistry {
     const rtCfg = this.agentRuntime?.getConfigView();
     this.registerModule({
       moduleId: "agent-runtime-harness",
+      getLiveValues: (): Record<string, boolean | string | number> => {
+        const live = this.agentRuntime?.getConfigView();
+        if (!live) return {};
+        return {
+          mode: live.mode,
+          provider: live.provider,
+          apiFormat: live.apiFormat,
+          model: live.model,
+          baseUrl: live.baseUrl ?? "",
+          apiKeyEnvVar: live.apiKeyEnvVar,
+          permissionMode: live.permissionMode,
+        };
+      },
       title: "Sunny Live Agent Harness (minimax-code)",
       subtitle: "Configure live BYOK main model, API format, and permission mode without upgrading iOS.",
       category: "Agent Runtime",
@@ -384,6 +398,19 @@ export class DynamicModuleRegistry {
     const srCfg = this.searchRegistry?.getConfigView();
     this.registerModule({
       moduleId: "web-search-plugins",
+      getLiveValues: (): Record<string, boolean | string | number> => {
+        const live = this.searchRegistry?.getConfigView();
+        if (!live) return {};
+        return {
+          enabled: live.enabled,
+          defaultPlugin: live.defaultPlugin,
+          fallbackEnabled: live.fallbackEnabled,
+          mcpTransport: live.localMcp.transport,
+          mcpCommand: live.localMcp.command,
+          mcpUrl: live.localMcp.url ?? "",
+          searxngBaseUrl: live.searxngBaseUrl ?? "",
+        };
+      },
       title: "WebSearch Plugins (pi-style / Local MCP First)",
       subtitle: "Zero-fee local MCP/Magpie search priority with automatic 402/failure fallback and SSRF-safe web_fetch.",
       category: "Search & Web",
@@ -496,6 +523,7 @@ export class DynamicModuleRegistry {
     const out: DynamicModuleSchema[] = [];
     for (const def of this.modules.values()) {
       const saved = this.hostStore.getDynamicModuleState(def.moduleId) ?? {};
+      const live = def.getLiveValues ? def.getLiveValues() : null;
       out.push({
         moduleId: def.moduleId,
         title: def.title,
@@ -506,7 +534,7 @@ export class DynamicModuleRegistry {
         minClientProtocolVersion: def.minClientProtocolVersion,
         fields: def.fields.map((f) => ({
           ...f,
-          value: saved[f.key] ?? f.value,
+          value: (live && f.key in live ? live[f.key] : undefined) ?? saved[f.key] ?? f.value,
         })),
         actions: def.actions,
         updatedAtMs: this.updatedAtByModule.get(def.moduleId) ?? Date.now(),
@@ -524,7 +552,10 @@ export class DynamicModuleRegistry {
     if (!def) {
       throw new DynamicModuleError("MODULE_NOT_FOUND", `Unknown dynamic module: ${moduleId}`, 404);
     }
-    const current = this.hostStore.getDynamicModuleState(moduleId) ?? {};
+    const current = {
+      ...(this.hostStore.getDynamicModuleState(moduleId) ?? {}),
+      ...(def.getLiveValues ? def.getLiveValues() : {}),
+    };
     const next: Record<string, boolean | string | number> = { ...current };
     const fieldMap = new Map(def.fields.map((f) => [f.key, f]));
 
@@ -619,9 +650,10 @@ export class DynamicModuleRegistry {
       throw new DynamicModuleError("ACTION_HANDLER_MISSING", `No handler for action: ${actionId}`, 500);
     }
     const saved = this.hostStore.getDynamicModuleState(moduleId) ?? {};
+    const live = def.getLiveValues ? def.getLiveValues() : null;
     const effectiveState: Record<string, boolean | string | number> = {};
     for (const f of def.fields) {
-      effectiveState[f.key] = saved[f.key] ?? f.value;
+      effectiveState[f.key] = (live && f.key in live ? live[f.key] : undefined) ?? saved[f.key] ?? f.value;
     }
     const result = await handler(effectiveState);
     return {

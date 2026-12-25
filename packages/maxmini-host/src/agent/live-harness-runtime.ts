@@ -58,6 +58,90 @@ export interface DispatchTurnReceipt {
   completion: Promise<void>;
 }
 
+/**
+ * Trim session conversation history to at most `maxMessages` while aligning to a clean
+ * user-turn boundary so an assistant `toolCall` is never separated from its subsequent
+ * `toolResult` messages.
+ */
+export function trimSessionHistoryToTurnBoundary(
+  messages: AgentMessage[],
+  maxMessages = 60
+): AgentMessage[] {
+  if (messages.length <= maxMessages) {
+    return [...messages];
+  }
+  const minStart = messages.length - maxMessages;
+  // Prefer the earliest clean user-turn boundary inside the target window
+  for (let i = minStart; i < messages.length; i += 1) {
+    if (messages[i]!.role === "user") {
+      return messages.slice(i);
+    }
+  }
+  // If a single long turn exceeds maxMessages, step back to its starting user turn
+  // instead of slicing mid-turn and breaking toolCall/toolResult pairing.
+  for (let i = minStart - 1; i >= 0; i -= 1) {
+    if (messages[i]!.role === "user") {
+      return messages.slice(i);
+    }
+  }
+  return [...messages];
+}
+
+/**
+ * Update only the `## Latest Progress` (or `## 最新进展`) section in a Space's context.md
+ * while preserving every other existing section (Conventions, Decisions, Progress,
+ * Open Questions, Suggested Next Steps, Next Steps, etc.) intact.
+ */
+export function updateSpaceContextLatestProgress(
+  existingMarkdown: string,
+  spaceTitle: string,
+  summaryLine: string
+): string {
+  const normalized = existingMarkdown.replace(/\r\n/g, "\n");
+  if (!normalized.trim()) {
+    return `# ${spaceTitle}\n\n## Latest Progress\n${summaryLine}\n`;
+  }
+
+  const lines = normalized.split("\n");
+  let targetIdx = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (/^##\s+(?:Latest Progress|最新进展)\s*$/i.test(lines[i]!)) {
+      targetIdx = i;
+      break;
+    }
+  }
+
+  if (targetIdx >= 0) {
+    let nextSectionIdx = lines.length;
+    for (let i = targetIdx + 1; i < lines.length; i += 1) {
+      if (/^##\s+/.test(lines[i]!)) {
+        nextSectionIdx = i;
+        break;
+      }
+    }
+    const before = lines.slice(0, targetIdx + 1);
+    const after = lines.slice(nextSectionIdx);
+    if (after.length > 0) {
+      return [...before, summaryLine, "", ...after].join("\n").replace(/\n+$/, "\n");
+    }
+    return [...before, summaryLine].join("\n") + "\n";
+  }
+
+  // No existing Latest Progress section: insert cleanly before the first `## ` heading (preserving preamble + all sections)
+  const firstHeadingIdx = lines.findIndex((line) => /^##\s+/.test(line));
+  if (firstHeadingIdx >= 0) {
+    const before = lines.slice(0, firstHeadingIdx);
+    while (before.length > 0 && before[before.length - 1]!.trim() === "") {
+      before.pop();
+    }
+    const after = lines.slice(firstHeadingIdx);
+    const prefix = before.length > 0 ? [...before, ""] : [`# ${spaceTitle}`, ""];
+    return [...prefix, "## Latest Progress", summaryLine, "", ...after].join("\n").replace(/\n+$/, "\n");
+  }
+
+  return `${normalized.replace(/\n+$/, "")}\n\n## Latest Progress\n${summaryLine}\n`;
+}
+
 export class LiveBunnyHarnessRuntime extends EventEmitter {
   readonly configService: AgentRuntimeConfigService;
   private readonly bridge: LocalBunnyRuntimeBridge;
@@ -358,7 +442,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         controller.signal
       );
 
-      this.sessionHistory.set(input.sessionId, [...priorHistory, ...newMessages].slice(-60));
+      this.sessionHistory.set(input.sessionId, trimSessionHistoryToTurnBoundary([...priorHistory, ...newMessages], 60));
     } catch (err) {
       terminalError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -504,18 +588,18 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       verdict: verdictText.slice(0, 500) || (finalState === "completed" ? "Completed" : finalState),
     });
 
-    // Sync Space context.md Latest Progress so WorkbenchProjector refreshes live
+    // Sync Space context.md Latest Progress in-place while preserving all other sections
     if (req.spaceId) {
       try {
         const ctx = this.bridge.readSpaceContext(req.spaceId);
         const space = this.bridge.listSpaces().find((s) => s.id === req.spaceId);
-        const nextSection = ctx.sections["Suggested Next Steps"] || ctx.sections["推进建议"] || "";
         const summaryLine = `[${updatedAssignment.state}] ${req.title}: ${(verdictText || "Finished").replace(/\s+/g, " ").slice(0, 180)}`;
-        this.bridge.writeSpaceContext(
-          req.spaceId,
-          `# ${space?.name ?? req.spaceId}\n\n## Latest Progress\n${summaryLine}\n\n## Suggested Next Steps\n${nextSection}\n`,
-          ctx.revision
+        const updatedMarkdown = updateSpaceContextLatestProgress(
+          ctx.content,
+          space?.name ?? req.spaceId,
+          summaryLine
         );
+        this.bridge.writeSpaceContext(req.spaceId, updatedMarkdown, ctx.revision);
       } catch {
         // Ignore optimistic conflict if concurrently edited
       }
