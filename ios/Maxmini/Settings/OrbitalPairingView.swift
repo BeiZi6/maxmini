@@ -187,6 +187,7 @@ struct OrbitalPairingView: View {
         }
         .padding(16)
         .almaCard(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pairing.agentSetupCard")
     }
 
@@ -419,6 +420,7 @@ struct OrbitalPairingView: View {
         }
         .padding(16)
         .almaCard(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pairing.shortCodeCard")
     }
 
@@ -487,6 +489,7 @@ struct OrbitalPairingView: View {
         .tint(Theme.Text.secondary)
         .padding(16)
         .almaCard(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pairing.manualCard")
     }
 

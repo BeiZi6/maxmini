@@ -116,18 +116,19 @@ jobs:
             mkdir -p build/xcresult-attachments
             xcrun xcresulttool export attachments --path build/AuditResult.xcresult --output-path build/xcresult-attachments || true
             python3 - <<'PY'
-          import json, os, shutil
+          import json, os, re, shutil
           att_dir = "build/xcresult-attachments"
           out_dir = "ui-audit-screenshots"
+          valid_name = re.compile(r"^\d{2}[a-z]?-[a-z0-9-]+\.png$")
           manifest = os.path.join(att_dir, "manifest.json")
           if os.path.exists(manifest):
               with open(manifest, "r", encoding="utf-8") as f:
                   data = json.load(f)
               for entry in data:
                   for att in entry.get("attachments", []):
-                      exported = att.get("exportedFileName")
+                      exported = att.get("exportedFileName") or ""
                       suggested = att.get("suggestedHumanReadableName", "")
-                      if not exported:
+                      if not exported.lower().endswith(".png"):
                           continue
                       src = os.path.join(att_dir, exported)
                       if not os.path.exists(src):
@@ -135,6 +136,8 @@ jobs:
                       base = suggested.split("_")[0] if "_0_" in suggested else suggested
                       if not base.endswith(".png"):
                           base = os.path.splitext(base)[0] + ".png"
+                      if not valid_name.match(base):
+                          continue
                       dst = os.path.join(out_dir, base)
                       if not os.path.exists(dst) or os.path.getsize(dst) == 0:
                           shutil.copy2(src, dst)
