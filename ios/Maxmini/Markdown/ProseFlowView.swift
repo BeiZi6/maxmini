@@ -99,7 +99,7 @@ struct ProseFlowView: View {
             markdownAttributedText(settled)
                 .textSelection(.enabled)
         } else {
-            (markdownTextSegment(settled, opacity: 1.0) + markdownTextSegment(tail, opacity: 0.72))
+            Text("\(markdownTextSegment(settled, opacity: 1.0))\(markdownTextSegment(tail, opacity: 0.72))")
                 .animation(.easeOut(duration: 0.16), value: text.count)
                 .textSelection(.enabled)
         }

@@ -67,7 +67,7 @@ extension View {
     ) -> some View {
         modifier(
             FloatingGlassSurfaceModifier(
-                shape: ConcentricRectangle(corners: .concentric(minimum: cornerRadius), isUniform: true),
+                shape: ConcentricRectangle(corners: .concentric(minimum: .fixed(cornerRadius)), isUniform: true),
                 interactive: interactive,
                 tint: tint
             )
