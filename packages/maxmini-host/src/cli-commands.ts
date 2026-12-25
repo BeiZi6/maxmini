@@ -29,7 +29,7 @@ import { MaxminiHostStore } from "./db/host-store.js";
 import { generatePairingSecretB64Url } from "./e2e-crypto.js";
 import { detectLanIpv4Addresses } from "./lan-discovery.js";
 import { formatShortCode, renderAsciiQr } from "./qr-ascii.js";
-import { buildPairingDeepLink } from "./relay-agent.js";
+import { buildPairingDeepLink, normalizeRelayOrigin } from "./relay-agent.js";
 import {
   discoverScreenBinary,
   probeWindowsSecdeskReadiness,
@@ -939,9 +939,10 @@ export function mintPairingBundle(
     hostStore.upsertPairedDevice(device);
   }
 
-  const primaryRelayOrigin =
+  const primaryRelayOrigin = normalizeRelayOrigin(
     opts.primaryRelayOrigin ??
-    String(hostStore.getHostConfigValue<string>("primaryRelayOrigin") ?? DEFAULT_HOST_CONFIG.primaryRelayOrigin);
+      String(hostStore.getHostConfigValue<string>("primaryRelayOrigin") ?? DEFAULT_HOST_CONFIG.primaryRelayOrigin)
+  );
   const backupRelayOrigin =
     opts.backupRelayOrigin !== undefined
       ? opts.backupRelayOrigin
@@ -1041,6 +1042,77 @@ export async function runPair(options: {
       primaryRelayOrigin: bundle.primaryRelayOrigin,
       backupRelayOrigin: bundle.backupRelayOrigin ?? null,
       ...(options.qr ? { asciiQr: bundle.asciiQr } : {}),
+    };
+  } finally {
+    hostStore.close();
+  }
+}
+
+export function runDevicesList(options: { dataDir?: string } = {}): {
+  ok: boolean;
+  dataDir: string;
+  devices: Array<{
+    clientDeviceId: string;
+    clientName: string;
+    createdAtMs: number;
+    lastSeenAtMs: number;
+    revokedAtMs: number | null;
+    status: "active" | "revoked";
+  }>;
+  activeCount: number;
+  revokedCount: number;
+} {
+  const dataDir = resolveIsolatedDataDir(options.dataDir);
+  fs.mkdirSync(path.join(dataDir, "host-data"), { recursive: true });
+  const hostStore = new MaxminiHostStore(path.join(dataDir, "host-data"));
+  try {
+    const devices = hostStore.listClientPairedDevices().map((row) => ({
+      clientDeviceId: row.clientDeviceId,
+      clientName: row.clientName,
+      createdAtMs: row.createdAtMs,
+      lastSeenAtMs: row.lastSeenAtMs,
+      revokedAtMs: row.revokedAtMs,
+      status: (row.revokedAtMs === null ? "active" : "revoked") as "active" | "revoked",
+    }));
+    const activeCount = devices.filter((d) => d.status === "active").length;
+    return {
+      ok: true,
+      dataDir,
+      devices,
+      activeCount,
+      revokedCount: devices.length - activeCount,
+    };
+  } finally {
+    hostStore.close();
+  }
+}
+
+export function runDeviceRevoke(options: { dataDir?: string; clientDeviceId: string }): {
+  ok: boolean;
+  dataDir: string;
+  clientDeviceId: string;
+  revokedAtMs: number | null;
+  error?: string;
+} {
+  const dataDir = resolveIsolatedDataDir(options.dataDir);
+  fs.mkdirSync(path.join(dataDir, "host-data"), { recursive: true });
+  const hostStore = new MaxminiHostStore(path.join(dataDir, "host-data"));
+  try {
+    const revoked = hostStore.revokeClientPairedDevice(options.clientDeviceId);
+    if (!revoked) {
+      return {
+        ok: false,
+        dataDir,
+        clientDeviceId: options.clientDeviceId,
+        revokedAtMs: null,
+        error: "device_not_found",
+      };
+    }
+    return {
+      ok: true,
+      dataDir,
+      clientDeviceId: revoked.clientDeviceId,
+      revokedAtMs: revoked.revokedAtMs,
     };
   } finally {
     hostStore.close();

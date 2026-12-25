@@ -150,3 +150,63 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 		t.Fatalf("expected rebuilt window to render Workbench card cleanly")
 	}
 }
+
+func TestFullMarkdownIconOnlyOptimizeAndDeviceRevocationUI(t *testing.T) {
+	a := New(Config{
+		HostOrigin:     "http://127.0.0.1:1",
+		DesktopVersion: "0.2.5",
+		AllowAutoStart: false,
+	})
+	richMd := "# Heading One\n\n- [x] Task done\n- [ ] Pending item\n\n| Col A | Col B |\n| --- | --- |\n| Relay | Active |\n\n> Quoted insight\n\n```go\nfmt.Println(\"sunny\")\n```\n\n$$\nE = mc^2\n$$\n\n[Maxmini](https://example.com)"
+	a.SeedWorkbenchForTest(
+		hostclient.WorkbenchSnapshot{},
+		[]hostclient.ChatMessage{
+			{ID: "u-md", SessionID: "bunny-main", Role: "user", Text: "Check **this** list:\n- item 1"},
+			{ID: "a-md", SessionID: "bunny-main", Role: "assistant", StewardName: "Sunny", Markdown: richMd},
+		},
+		nil,
+		nil,
+	)
+	a.SeedPairedDevicesForTest([]hostclient.PairedClientDevice{
+		{
+			ClientDeviceID: "ios-sunny-17",
+			ClientName:     "Sunny's iPhone 17 Pro",
+			CreatedAtMs:    time.Now().UnixMilli(),
+			LastSeenAtMs:   time.Now().UnixMilli(),
+			Status:         "active",
+		},
+	})
+
+	tester := ui.NewTester(a.View, 1200, 820)
+	tester.Frame()
+
+	// Composer must NOT contain 'Optimize Prompt' text label (wand icon only)
+	if _, ok := tester.Find("Optimize Prompt"); ok {
+		t.Fatalf("expected 'Optimize Prompt' text to be removed from composer")
+	}
+	if _, ok := tester.Find("Heading One"); !ok {
+		t.Fatalf("expected full Markdown heading to render in Sunny message")
+	}
+	if _, ok := tester.Find("TeX"); !ok {
+		t.Fatalf("expected display math TeX block to render in Sunny message")
+	}
+
+	// Switch to Pairing Center and verify device whitelist & Revoke button
+	if err := tester.Click("Pairing"); err != nil {
+		t.Fatalf("Click Pairing: %v", err)
+	}
+	tester.Frame()
+	if _, ok := tester.Find("Paired Devices (Whitelist)"); !ok {
+		t.Fatalf("expected Paired Devices (Whitelist) card to render")
+	}
+	if _, ok := tester.Find("Sunny's iPhone 17 Pro"); !ok {
+		t.Fatalf("expected paired device name to render")
+	}
+	if err := tester.Click("Revoke"); err != nil {
+		t.Fatalf("Click Revoke: %v", err)
+	}
+	tester.Frame()
+	if _, ok := tester.Find("Revoked"); !ok {
+		t.Fatalf("expected device status badge to update to Revoked immediately")
+	}
+}

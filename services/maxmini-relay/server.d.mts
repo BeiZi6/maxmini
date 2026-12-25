@@ -5,6 +5,10 @@ export interface MaxminiRelayOptions {
   host?: string;
   port?: number;
   role?: "primary" | "backup" | string;
+  requireToken?: boolean;
+  rateLimitWindowMs?: number;
+  maxConnectionsPerWindow?: number;
+  maxAuthFailuresPerWindow?: number;
 }
 
 export interface MaxminiRelayListenInfo {
@@ -21,4 +25,5 @@ export interface MaxminiRelayServer {
   close(): Promise<void>;
 }
 
+export function hashRelayToken(rawToken: string): string;
 export function createMaxminiRelayServer(options?: MaxminiRelayOptions): MaxminiRelayServer;

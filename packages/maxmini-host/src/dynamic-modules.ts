@@ -136,6 +136,9 @@ export class DynamicModuleRegistry {
           style: "secondary",
         },
       ],
+      getLiveValues: () => ({
+        activePairedClients: this.hostStore.listClientPairedDevices().filter((d) => d.revokedAtMs === null).length,
+      }),
       actionHandlers: {
         "run-host-doctor": async (state) => {
           const data = options.onRunDoctor ? await options.onRunDoctor() : { status: "ok", logLevel: state.logLevel };

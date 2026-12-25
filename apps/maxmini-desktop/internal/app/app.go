@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
 const (
@@ -83,14 +84,19 @@ type App struct {
 
 	chatList         ui.ListState
 	mdOpts           markdown.Options
+	userMdOpts       markdown.Options
+	copiedMsgID      string
+	copiedMsgAt      time.Time
 	draftText        string
 	draftAttachments []string
 	lastUpClickAt    time.Time
 	optimizing       bool
 	chatInputHandle  ui.Handle
 
-	pairingBundle hostclient.PairingBundle
-	setupPrompt   hostclient.SetupPromptResponse
+	pairingBundle    hostclient.PairingBundle
+	setupPrompt      hostclient.SetupPromptResponse
+	pairedDevices    []hostclient.PairedClientDevice
+	revokingDeviceID string
 	qrURI         string
 	qrBM          *ui.Bitmap
 	avatarBM      *ui.Bitmap
@@ -153,10 +159,29 @@ func New(cfg Config) *App {
 		chatList:        ui.ListState{FollowEnd: true},
 		mdOpts: markdown.Options{
 			Theme: dMd,
+			Extensions: parser.GFM |
+				parser.ExtFootnotes |
+				parser.ExtMath |
+				parser.ExtDollarMath |
+				parser.ExtAlerts |
+				parser.ExtDashRules |
+				parser.ExtDoubleTildeStrike,
+			Math: renderDisplayMathBlock,
 			Reveal: &markdown.Reveal{
 				CatchUp: 250 * time.Millisecond,
 				Fade:    300 * time.Millisecond,
 			},
+		},
+		userMdOpts: markdown.Options{
+			Theme: dMd,
+			Extensions: parser.GFM |
+				parser.ExtFootnotes |
+				parser.ExtMath |
+				parser.ExtDollarMath |
+				parser.ExtAlerts |
+				parser.ExtDashRules |
+				parser.ExtDoubleTildeStrike,
+			Math: renderDisplayMathBlock,
 		},
 	}
 }
@@ -165,8 +190,10 @@ func (a *App) SetLightMode(light bool) {
 	a.lightMode = light
 	if light {
 		a.mdOpts.Theme = a.lightMdTheme
+		a.userMdOpts.Theme = a.lightMdTheme
 	} else {
 		a.mdOpts.Theme = a.darkMdTheme
+		a.userMdOpts.Theme = a.darkMdTheme
 	}
 }
 
@@ -201,6 +228,7 @@ func (a *App) RefreshAll(ctx context.Context) {
 	utl, uerr := a.client.GetUtilityConfig(ctx)
 	dyn, derr := a.client.GetDynamicModules(ctx)
 	prompt, perr := a.client.GetSetupPrompt(ctx)
+	devs, devErr := a.client.GetPairedDevices(ctx)
 
 	a.runOnUI(func() {
 		if herr == nil {
@@ -220,6 +248,9 @@ func (a *App) RefreshAll(ctx context.Context) {
 		}
 		if perr == nil {
 			a.setupPrompt = prompt
+		}
+		if devErr == nil {
+			a.pairedDevices = devs.Devices
 		}
 		a.updateTrayTooltip()
 	})
@@ -282,9 +313,11 @@ func (a *App) View(c *ui.Context) {
 	if a.lightMode {
 		c.SetTheme(a.lightTheme)
 		a.mdOpts.Theme = a.lightMdTheme
+		a.userMdOpts.Theme = a.lightMdTheme
 	} else {
 		c.SetTheme(a.darkTheme)
 		a.mdOpts.Theme = a.darkMdTheme
+		a.userMdOpts.Theme = a.darkMdTheme
 	}
 
 	ui.Row(c).Fill().Background(p.Background).Children(func() {
@@ -348,7 +381,7 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 				tab   Tab
 				icon  func(*ui.Painter, ui.Rect, ui.Color)
 			}{
-				{"nav-chat", "Chat", TabChat, drawIconChat},
+				{"nav-chat", "Chat", TabChat, drawIconSunny},
 				{"nav-pair", "Pairing", TabPairing, drawIconPairing},
 				{"nav-tools", "Settings", TabUtility, drawIconSliders},
 				{"nav-upd", "Updates", TabUpdate, drawIconUpdate},
@@ -357,8 +390,11 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 				btn := pillActionButton(c, item.key, item.label, a.activeTab == item.tab, p, item.icon)
 				if btn.Clicked() {
 					a.activeTab = item.tab
-					if item.tab == TabPairing && a.pairingBundle.Code == "" {
-						go a.refreshPairingBundle()
+					if item.tab == TabPairing {
+						if a.pairingBundle.Code == "" {
+							go a.refreshPairingBundle()
+						}
+						go a.refreshPairedDevices()
 					}
 				}
 			}
@@ -537,6 +573,8 @@ func (a *App) applyEventFrame(frame hostclient.EventFrame) {
 			a.questionnaires = append(a.questionnaires, q)
 			a.notifyUser("Sunny Question", q.Title)
 		}
+	case "bunny.device.revoked":
+		go a.refreshPairedDevices()
 	case "bunny.dynamic.modules_updated":
 		var p struct {
 			Modules []hostclient.DynamicModuleSchema `json:"modules"`
@@ -680,4 +718,71 @@ func containsFold(haystack, needle string) bool {
 		return true
 	}
 	return strings.Contains(strings.ToLower(haystack), strings.ToLower(needle))
+}
+
+func renderDisplayMathBlock(c *ui.Context, tex string) {
+	th := c.Theme()
+	svc := c.Services()
+	clean := strings.TrimSpace(tex)
+	ui.Column(c).FillWidth().Padding(10, 14).Radius(10).Background(th.Surface).Border(1, th.Border).Gap(6).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "TeX").FontSize(10.5).FontWeight(600).TextColor(th.TextMuted).Unselectable()
+			ui.Spacer(c)
+			copyBtn := ui.Box(c).Padding(2, 6).Radius(5).Cursor(ui.CursorPointer).Tooltip("Copy TeX")
+			if copyBtn.Hovered() {
+				copyBtn.Background(th.SurfaceHover)
+			}
+			if copyBtn.Clicked() {
+				svc.WriteClipboard("$$\n" + clean + "\n$$")
+			}
+			copyBtn.Children(func() {
+				ui.Text(c, "Copy").FontSize(10.5).TextColor(th.TextMuted)
+			})
+		})
+		ui.Text(c, clean).FontSize(13.5).LineHeight(1.45).TextColor(th.Text)
+	})
+}
+
+func (a *App) SeedPairedDevicesForTest(devices []hostclient.PairedClientDevice) {
+	a.pairedDevices = append([]hostclient.PairedClientDevice(nil), devices...)
+}
+
+func (a *App) refreshPairedDevices() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := a.client.GetPairedDevices(ctx)
+	if err != nil {
+		return
+	}
+	a.runOnUI(func() {
+		a.pairedDevices = res.Devices
+	})
+}
+
+func (a *App) revokePairedDevice(clientDeviceID string) {
+	if clientDeviceID == "" || a.revokingDeviceID == clientDeviceID {
+		return
+	}
+	a.revokingDeviceID = clientDeviceID
+	nowMs := time.Now().UnixMilli()
+	for i := range a.pairedDevices {
+		if a.pairedDevices[i].ClientDeviceID == clientDeviceID {
+			a.pairedDevices[i].Status = "revoked"
+			a.pairedDevices[i].RevokedAtMs = &nowMs
+		}
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		err := a.client.RevokePairedDevice(ctx, clientDeviceID)
+		a.runOnUI(func() {
+			a.revokingDeviceID = ""
+			if err != nil {
+				a.setToast("Revoke failed: " + err.Error())
+			} else {
+				a.setToast("Device revoked: " + clientDeviceID)
+			}
+		})
+		a.refreshPairedDevices()
+	}()
 }

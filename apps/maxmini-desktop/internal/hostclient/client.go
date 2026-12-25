@@ -202,3 +202,13 @@ func (c *Client) ExecuteDynamicAction(ctx context.Context, actionID string) (map
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/dynamic/actions/"+url.PathEscape(actionID), map[string]any{}, &out)
 	return out, err
 }
+
+func (c *Client) GetPairedDevices(ctx context.Context) (PairedDevicesResponse, error) {
+	var out PairedDevicesResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/devices", nil, &out)
+	return out, err
+}
+
+func (c *Client) RevokePairedDevice(ctx context.Context, clientDeviceID string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/devices/"+url.PathEscape(clientDeviceID)+"/revoke", map[string]any{}, nil)
+}

@@ -165,3 +165,65 @@ func drawIconWinClose(p *ui.Painter, r ui.Rect, col ui.Color) {
 	p.StrokePolyline([][2]float32{{cx - 4.5, cy - 4.5}, {cx + 4.5, cy + 4.5}}, 1.25, col)
 	p.StrokePolyline([][2]float32{{cx + 4.5, cy - 4.5}, {cx - 4.5, cy + 4.5}}, 1.25, col)
 }
+
+// drawIconSunny renders the original Maxmini Sunny emblem: minimalist solar halo ring,
+// crisp 4-point starburst core, and balanced cardinal/diagonal corona rays (matching iOS Dock style).
+func drawIconSunny(p *ui.Painter, r ui.Rect, col ui.Color) {
+	cx, cy := r.X+r.W*0.5, r.Y+r.H*0.5
+	// Outer minimalist solar halo ring
+	halo := r.W * 0.30
+	p.Stroke(ui.Rect{X: cx - halo, Y: cy - halo, W: halo * 2, H: halo * 2}, col, halo, 1.3)
+	// 4-point starburst core inside the halo
+	star := r.W * 0.17
+	p.Line(cx, cy-star, cx, cy+star, 1.25, col)
+	p.Line(cx-star, cy, cx+star, cy, 1.25, col)
+	p.FillCircle(cx, cy, 1.25, col)
+	// Crisp cardinal & diagonal solar corona rays
+	inner := r.W * 0.38
+	outer := r.W * 0.48
+	p.Line(cx, cy-inner, cx, cy-outer, 1.25, col)
+	p.Line(cx, cy+inner, cx, cy+outer, 1.25, col)
+	p.Line(cx-inner, cy, cx-outer, cy, 1.25, col)
+	p.Line(cx+inner, cy, cx+outer, cy, 1.25, col)
+	dIn := inner * 0.72
+	dOut := outer * 0.72
+	p.Line(cx-dIn, cy-dIn, cx-dOut, cy-dOut, 1.15, col)
+	p.Line(cx+dIn, cy-dIn, cx+dOut, cy-dOut, 1.15, col)
+	p.Line(cx-dIn, cy+dIn, cx-dOut, cy+dOut, 1.15, col)
+	p.Line(cx+dIn, cy+dIn, cx+dOut, cy+dOut, 1.15, col)
+}
+
+// drawIconWand renders a clean diagonal magic wand with a 4-point star glint at the tip.
+func drawIconWand(p *ui.Painter, r ui.Rect, col ui.Color) {
+	// Diagonal wand shaft from bottom-left toward top-right
+	p.Line(r.X+r.W*0.18, r.Y+r.H*0.82, r.X+r.W*0.64, r.Y+r.H*0.36, 1.45, col)
+	// Subtle collar accent near wand tip
+	p.Line(r.X+r.W*0.49, r.Y+r.H*0.41, r.X+r.W*0.59, r.Y+r.H*0.51, 1.15, col)
+	// Crisp 4-point star glint at upper-right tip
+	sx, sy := r.X+r.W*0.76, r.Y+r.H*0.24
+	arm := r.W * 0.16
+	p.Line(sx, sy-arm, sx, sy+arm, 1.2, col)
+	p.Line(sx-arm, sy, sx+arm, sy, 1.2, col)
+	// Secondary micro-sparkle
+	p.FillCircle(r.X+r.W*0.34, r.Y+r.H*0.26, 0.95, col)
+	p.FillCircle(r.X+r.W*0.78, r.Y+r.H*0.62, 0.95, col)
+}
+
+func drawIconCopy(p *ui.Painter, r ui.Rect, col ui.Color) {
+	p.Stroke(ui.Rect{X: r.X + r.W*0.32, Y: r.Y + r.H*0.32, W: r.W * 0.54, H: r.H * 0.54}, col, 1.6, 1.2)
+	p.StrokePolyline([][2]float32{
+		{r.X + r.W*0.22, r.Y + r.H*0.66},
+		{r.X + r.W*0.16, r.Y + r.H*0.66},
+		{r.X + r.W*0.16, r.Y + r.H*0.16},
+		{r.X + r.W*0.66, r.Y + r.H*0.16},
+		{r.X + r.W*0.66, r.Y + r.H*0.22},
+	}, 1.2, col)
+}
+
+func drawIconCheck(p *ui.Painter, r ui.Rect, col ui.Color) {
+	p.StrokePolyline([][2]float32{
+		{r.X + r.W*0.20, r.Y + r.H*0.54},
+		{r.X + r.W*0.42, r.Y + r.H*0.76},
+		{r.X + r.W*0.82, r.Y + r.H*0.28},
+	}, 1.45, col)
+}

@@ -141,7 +141,9 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
       pairingSecretB64Url: device.pairingSecretB64Url,
       relays,
       localHttpOrigin: `http://127.0.0.1:${listening.port}`,
+      hostStore,
     });
+    server.setRelayAgent(relayAgent);
     await relayAgent.start();
   }
 

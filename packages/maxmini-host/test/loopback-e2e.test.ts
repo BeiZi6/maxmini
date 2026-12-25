@@ -234,7 +234,7 @@ test("Full Windows 11 loopback E2E: direct Sunny APIs, approvals, ask_user, work
 
     // 3. Real __maxmini_e2e__ handshake & encrypted RPC over primary AND backup relays
     async function runE2EOverRelay(relayWsOrigin: string) {
-      const clientWs = new WebSocket(`${relayWsOrigin}/ws/client/${deviceId}?clientId=ios-test-1`);
+      const clientWs = new WebSocket(`${relayWsOrigin}/ws/client/${deviceId}?clientId=ios-test-1&token=${encodeURIComponent(pairingSecret)}&mode=e2e`);
       openClients.push(clientWs);
       const ready = await nextWsJson(clientWs, (m) => m.relay === "ready");
       assert.equal(ready.hostOnline, true);
@@ -273,7 +273,7 @@ test("Full Windows 11 loopback E2E: direct Sunny APIs, approvals, ask_user, work
     await runE2EOverRelay(backupAddr.wsOrigin);
 
     // 4. Verify wrong pairing secret is rejected during __maxmini_e2e__ handshake
-    const badWs = new WebSocket(`${primaryAddr.wsOrigin}/ws/client/${deviceId}?clientId=ios-bad`);
+    const badWs = new WebSocket(`${primaryAddr.wsOrigin}/ws/client/${deviceId}?clientId=ios-bad&token=${encodeURIComponent(pairingSecret)}&mode=e2e`);
     openClients.push(badWs);
     await nextWsJson(badWs, (m) => m.relay === "ready");
     const badHs = new MaxminiE2EClientHandshake(deviceId, generatePairingSecretB64Url());
