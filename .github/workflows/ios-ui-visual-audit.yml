@@ -116,30 +116,29 @@ jobs:
             mkdir -p build/xcresult-attachments
             xcrun xcresulttool export attachments --path build/AuditResult.xcresult --output-path build/xcresult-attachments || true
             python3 - <<'PY'
-            import json, os, shutil
-            att_dir = "build/xcresult-attachments"
-            out_dir = "ui-audit-screenshots"
-            manifest = os.path.join(att_dir, "manifest.json")
-            if os.path.exists(manifest):
-                with open(manifest, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                for entry in data:
-                    for att in entry.get("attachments", []):
-                        exported = att.get("exportedFileName")
-                        suggested = att.get("suggestedHumanReadableName", "")
-                        if not exported:
-                            continue
-                        src = os.path.join(att_dir, exported)
-                        if not os.path.exists(src):
-                            continue
-                        # Normalize suggested name to clean <name>.png
-                        base = suggested.split("_")[0] if "_0_" in suggested else suggested
-                        if not base.endswith(".png"):
-                            base = os.path.splitext(base)[0] + ".png"
-                        dst = os.path.join(out_dir, base)
-                        if not os.path.exists(dst) or os.path.getsize(dst) == 0:
-                            shutil.copy2(src, dst)
-            PY
+import json, os, shutil
+att_dir = "build/xcresult-attachments"
+out_dir = "ui-audit-screenshots"
+manifest = os.path.join(att_dir, "manifest.json")
+if os.path.exists(manifest):
+    with open(manifest, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    for entry in data:
+        for att in entry.get("attachments", []):
+            exported = att.get("exportedFileName")
+            suggested = att.get("suggestedHumanReadableName", "")
+            if not exported:
+                continue
+            src = os.path.join(att_dir, exported)
+            if not os.path.exists(src):
+                continue
+            base = suggested.split("_")[0] if "_0_" in suggested else suggested
+            if not base.endswith(".png"):
+                base = os.path.splitext(base)[0] + ".png"
+            dst = os.path.join(out_dir, base)
+            if not os.path.exists(dst) or os.path.getsize(dst) == 0:
+                shutil.copy2(src, dst)
+PY
           fi
           ls -lh "$OUT_DIR"
           REQUIRED=(

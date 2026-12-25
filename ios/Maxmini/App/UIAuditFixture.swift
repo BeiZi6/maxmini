@@ -154,7 +154,7 @@ enum UIAuditFixture {
                     lastActivityAtMs: nowMs - 21_600_000
                 )
             ],
-            generatedAtMs: nowMs
+            asOfSeq: 42
         )
 
         // 2. Pending Permission Approval & ask_user Questionnaire
@@ -222,7 +222,7 @@ enum UIAuditFixture {
             baseUrl: "https://api.example.com/v1",
             apiKeyEnvVar: "MAXMINI_UTILITY_API_KEY",
             thinkingMode: "minimal",
-            features: .allEnabled,
+            timeoutMs: 12_000,
             translationOverride: .init(
                 enabled: true,
                 provider: "openai-compatible",
@@ -230,6 +230,10 @@ enum UIAuditFixture {
                 baseUrl: "https://api.example.com/v1",
                 apiKeyEnvVar: "MAXMINI_TRANSLATE_API_KEY"
             ),
+            features: .allEnabled,
+            updatedAtMs: nowMs,
+            apiKeyConfigured: true,
+            translationApiKeyConfigured: true,
             effectiveMode: "remote-model"
         )
 
