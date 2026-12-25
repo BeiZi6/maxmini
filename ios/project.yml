@@ -41,13 +41,13 @@ targets:
       base:
         PRODUCT_NAME: Maxmini
         PRODUCT_BUNDLE_IDENTIFIER: app.maxmini
-        INFOPLIST_KEY_CFBundleDisplayName: Maxmini
+        INFOPLIST_KEY_CFBundleDisplayName: Sunny
         CODE_SIGN_ENTITLEMENTS: Maxmini/MaxminiSideStore.entitlements
         GENERATE_INFOPLIST_FILE: NO
     info:
       path: Maxmini/Info.plist
       properties:
-        CFBundleDisplayName: Maxmini
+        CFBundleDisplayName: Sunny
         CFBundleExecutable: "$(EXECUTABLE_NAME)"
         CFBundleIdentifier: "$(PRODUCT_BUNDLE_IDENTIFIER)"
         CFBundleName: "$(PRODUCT_NAME)"
@@ -69,10 +69,10 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true
-        NSCameraUsageDescription: "Maxmini uses the camera to scan the pairing QR code shown on your computer."
-        NSMicrophoneUsageDescription: "Maxmini listens so you can dictate voice instructions to Sunny or your computer."
-        NSSpeechRecognitionUsageDescription: "Maxmini transcribes your voice dictation before optional utility-model polishing."
-        NSLocalNetworkUsageDescription: "Maxmini discovers and connects directly to your paired computer on your local network for lowest latency."
+        NSCameraUsageDescription: "Sunny uses the camera to scan the pairing QR code shown on your computer."
+        NSMicrophoneUsageDescription: "Sunny listens so you can dictate voice instructions to Sunny or your computer."
+        NSSpeechRecognitionUsageDescription: "Sunny transcribes your voice dictation before optional utility-model polishing."
+        NSLocalNetworkUsageDescription: "Sunny discovers and connects directly to your paired computer on your local network for lowest latency."
         NSBonjourServices:
           - _maxmini._tcp
         UILaunchScreen:

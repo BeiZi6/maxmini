@@ -49,7 +49,7 @@ final class AppStore {
 
     var mainSessionId: String = "bunny_main_session"
     var activeSpaceId: String? = nil
-    var conversationTitle: String = "Sunny · Maxmini Workbench"
+    var conversationTitle: String = "Sunny Workbench"
     var activeModels: [String] = ["gemini-4-neon", "gemini-4-carbon"]
     var fallbackChannels: [String] = ["wechat_fallback"]
     var personaActivity: PersonaActivityState = .idle
@@ -509,7 +509,7 @@ final class AppStore {
                     id: "preview_\(UUID().uuidString)",
                     role: "assistant",
                     stewardName: "Sunny",
-                    markdown: "Received in offline preview mode: **\(trimmed)**\n\nPair your Windows 11 maxmini-host via LAN or dual-relay (Settings -> Pairing) to execute live tasks directly on Sunny.",
+                    markdown: "Received in offline preview mode: **\(trimmed)**\n\nPair your Windows 11 Sunny host via LAN or dual-relay (Settings -> Pairing) to execute live tasks directly on Sunny.",
                     isStreaming: true,
                     thinkingSummary: "Evaluated message intent and checked active transport routes.",
                     toolGroupLabel: "Checked local host route status",
@@ -612,12 +612,12 @@ final class AppStore {
                     ActiveTaskNodeDTO(
                         sessionId: "task_ios_m2",
                         assignerSessionId: "bunny_main_session",
-                        title: "iOS 26.0+ Maxmini 原生端与 SideStore CI",
+                        title: "iOS 26.0+ Sunny 原生端与 SideStore CI",
                         state: "running",
                         orbState: .composing,
                         model: "gemini-4-neon",
                         workspaceDir: "D:/Projects/maxmini/ios",
-                        latestDeliverableName: "Maxmini-SideStore.ipa",
+                        latestDeliverableName: "Sunny-SideStore.ipa",
                         updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000) - 60_000
                     )
                 ],
@@ -651,7 +651,7 @@ final class AppStore {
         WorkingStateItemDTO(
             id: "ws_1",
             kind: "constraint",
-            content: "对用户自称 Sunny；iOS 端使用 Maxmini 品牌与银发蓝瞳主头像。",
+            content: "双端统一使用 Sunny 品牌与银发蓝瞳主头像。",
             status: "active",
             createdAtMs: 0,
             updatedAtMs: 0
@@ -686,9 +686,9 @@ final class AppStore {
             id: "welcome_sunny",
             role: "assistant",
             stewardName: "Sunny",
-            markdown: "你好，我是 **Sunny**。你现在可以通过局域网或 __maxmini_e2e__ 双中继在 Maxmini 原生端直接操作我，无需依赖微信（微信作为并行备用通道随时待命）。\n\n输入框已接入 **Prompt 一键优化/生成**、**自动标题**、**语音听写润色** 与 **实时翻译** 等全套工具模型能力。",
+            markdown: "你好，我是 **Sunny**。你现在可以通过局域网或双中继在 Sunny 原生端直接操作我，无需依赖微信（微信作为并行备用通道随时待命）。\n\n输入框已接入 **Prompt 一键优化/生成**、**自动标题**、**语音听写润色** 与 **实时翻译** 等全套工具模型能力。",
             isStreaming: false,
-            thinkingSummary: "Connected to Maxmini workbench context & utility model registry.",
+            thinkingSummary: "Connected to Sunny workbench context & utility model registry.",
             toolGroupLabel: "Synced 2 active tasks & utility model config",
             translatedMarkdown: nil,
             suggestions: ["查看当前进行中事项", "配置独立工具模型"],
@@ -706,7 +706,7 @@ final class AppStore {
             version: "1.0.0",
             fields: [
                 DynamicFieldDTO(key: "autoReconnectRelay", label: "Auto-Reconnect Dual Relays", kind: .boolean, value: .bool(true)),
-                DynamicFieldDTO(key: "lanDiscoveryBroadcast", label: "LAN Orb Discovery (_maxmini._tcp)", kind: .boolean, value: .bool(true)),
+                DynamicFieldDTO(key: "lanDiscoveryBroadcast", label: "LAN Orb Discovery", kind: .boolean, value: .bool(true)),
                 DynamicFieldDTO(
                     key: "logLevel",
                     label: "Host Diagnostic Verbosity",

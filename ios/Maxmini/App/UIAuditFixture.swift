@@ -27,7 +27,7 @@ enum UIAuditFixture {
         store.fallbackChannels = ["wechat_fallback"]
         store.personaActivity = .idle
         store.hasCompletedOnboarding = true
-        store.conversationTitle = "Maxmini iOS 26 视觉审计与远程桌面"
+        store.conversationTitle = "Sunny iOS 26 视觉审计与远程桌面"
 
         if let link = MaxminiPairingLink.parse("maxmini://connect?u=https%3A%2F%2Frelay.maxmini.example&b=https%3A%2F%2Fbackup-relay.maxmini.example&id=studio-win11&k=dGVzdGtleTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Ng&lan=http%3A%2F%2F192.168.1.42%3A18788") {
             store.pairingLink = link
@@ -100,7 +100,7 @@ enum UIAuditFixture {
                 ),
                 SpaceWorkbenchCardDTO(
                     spaceId: "audit_space_maxmini",
-                    name: "Maxmini 与远程桌面 iOS 应用",
+                    name: "Sunny 与远程桌面 iOS 应用",
                     goal: "完成 iOS 26 真模拟器全页渲染测试、克制跑马灯开关与 Liquid Glass 细节打磨。",
                     uiColor: "#818CF8",
                     latestProgress: "六项决策与跑马灯独立开关已并入，真实 iOS 26 模拟器复截核验中。",
@@ -113,12 +113,12 @@ enum UIAuditFixture {
                         ActiveTaskNodeDTO(
                             sessionId: "audit_task_ios_ui",
                             assignerSessionId: "bunny_main_session",
-                            title: "Maxmini 远程桌面 iOS 架构方案",
+                            title: "Sunny 远程桌面 iOS 架构方案",
                             state: "running",
                             orbState: .composing,
                             model: "gemini-4-carbon",
                             workspaceDir: "D:/Projects/maxmini/ios",
-                            latestDeliverableName: "Maxmini 完整技术架构与 Neon... .md",
+                            latestDeliverableName: "Sunny 完整技术架构与 Neon... .md",
                             updatedAtMs: nowMs
                         )
                     ],
@@ -297,7 +297,7 @@ enum UIAuditFixture {
                 spaceId: "audit_space_maxmini",
                 sessionId: "audit_task_ios_ui",
                 turnId: "turn_12",
-                name: "Maxmini-SideStore.ipa",
+                name: "Sunny-SideStore.ipa",
                 path: "build/Maxmini-SideStore.ipa",
                 role: "deliverable",
                 mimeType: "application/octet-stream",
@@ -417,8 +417,8 @@ enum UIAuditFixture {
             ChatMessageItem(
                 id: "audit_msg_1",
                 role: "user",
-                stewardName: "Maxmini",
-                markdown: "Sunny，请帮我核对 Maxmini iOS 26 端的视觉层级与跑马灯克制规范，确保静止阅读态绝对干净无常驻光效。",
+                stewardName: "You",
+                markdown: "Sunny，请帮我核对 Sunny iOS 26 端的视觉层级与跑马灯克制规范，确保静止阅读态绝对干净无常驻光效。",
                 isStreaming: false,
                 thinkingSummary: nil,
                 toolGroupLabel: nil,
@@ -455,7 +455,7 @@ enum UIAuditFixture {
             ChatMessageItem(
                 id: "audit_msg_3",
                 role: "user",
-                stewardName: "Maxmini",
+                stewardName: "You",
                 markdown: "很好，请把远程桌面帧同步（epochId）与长对话智能滚动按钮（SmartScrollJumpButton）的验收要点也汇总成一份检查清单。",
                 isStreaming: false,
                 thinkingSummary: nil,
@@ -546,7 +546,7 @@ enum UIAuditFixture {
                 .font: UIFont.systemFont(ofSize: 21, weight: .semibold),
                 .foregroundColor: UIColor.white.withAlphaComponent(0.90)
             ]
-            "Maxmini Studio — MarqueeBorderModifier.swift (Windows 11 Host)".draw(at: CGPoint(x: winRect.minX + 28, y: winRect.minY + 13), withAttributes: titleAttrs)
+            "Sunny Studio — MarqueeBorderModifier.swift (Windows 11 Host)".draw(at: CGPoint(x: winRect.minX + 28, y: winRect.minY + 13), withAttributes: titleAttrs)
 
             // Sidebar Explorer
             let sideRect = CGRect(x: winRect.minX, y: winRect.minY + 52, width: 290, height: winRect.height - 52)
@@ -554,7 +554,7 @@ enum UIAuditFixture {
             cg.fill(sideRect)
 
             let sideItems = [
-                "EXPLORER · MAXMINI",
+                "EXPLORER · SUNNY",
                 "  ▾ ios/Maxmini",
                 "      AppStore.swift",
                 "      WorkbenchView.swift",
@@ -593,7 +593,7 @@ enum UIAuditFixture {
                 ("09      }", UIColor.white.withAlphaComponent(0.90)),
                 ("10  }", UIColor.white.withAlphaComponent(0.90)),
                 ("11  ", .clear),
-                ("12  // Maxmini Screen Stream: 1920x1080 @ 60fps · epochId #4", UIColor(red: 0.30, green: 0.85, blue: 0.66, alpha: 1)),
+                ("12  // Sunny Screen Stream: 1920x1080 @ 60fps · epochId #4", UIColor(red: 0.30, green: 0.85, blue: 0.66, alpha: 1)),
                 ("13  // Unified Single Cursor · 2.6x Precision Lens Ready", UIColor(red: 0.30, green: 0.85, blue: 0.66, alpha: 1))
             ]
             let codeStartX = sideRect.maxX + 36

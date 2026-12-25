@@ -364,11 +364,11 @@ struct PairingHandoffWaveCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     SunnyOrbView(orbState: .connecting, size: .px20, displaySize: 16)
-                    Text("Waiting for Maxmini Host")
+                    Text("Waiting for Sunny Host")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.Text.primary)
                 }
-                Text("Scan the pairing QR code or enter a 6-digit code to establish an encrypted __maxmini_e2e__ channel.")
+                Text("Scan the pairing QR code or enter a 6-digit code to connect directly to Sunny Host.")
                     .font(.footnote)
                     .foregroundStyle(Theme.Text.secondary)
             }
@@ -388,7 +388,7 @@ struct PairingHandoffWaveCard: View {
                             .foregroundStyle(Theme.Status.done)
                     }
                 }
-                Text("Direct LAN + dual-relay __maxmini_e2e__ encryption is active.")
+                Text("Direct LAN + dual-relay connection is active.")
                     .font(.footnote)
                     .foregroundStyle(Theme.Text.secondary)
             }

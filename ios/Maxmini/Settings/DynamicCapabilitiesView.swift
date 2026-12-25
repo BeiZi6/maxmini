@@ -57,7 +57,7 @@ struct DynamicCapabilitiesView: View {
                     ContentUnavailableView(
                         "No Dynamic Modules Loaded",
                         systemImage: "puzzlepiece.extension",
-                        description: Text("Pair with maxmini-host to automatically load host-defined controls.")
+                        description: Text("Pair with Sunny Host to automatically load host-defined controls.")
                     )
                 }
                 .listRowBackground(Theme.Surface.cell)

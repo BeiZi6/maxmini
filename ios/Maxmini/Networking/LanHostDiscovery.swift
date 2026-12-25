@@ -23,7 +23,7 @@ struct DiscoveredLanHost: Identifiable, Sendable, Equatable {
 final class LanHostDiscovery {
     var discoveredHosts: [DiscoveredLanHost] = []
     var isScanning: Bool = false
-    var statusNote: String = "Scanning local Wi-Fi for Maxmini hosts…"
+    var statusNote: String = "Scanning local Wi-Fi for Sunny hosts…"
 
     private var browser: NWBrowser?
     private let queue = DispatchQueue(label: "app.maxmini.lan-discovery", qos: .userInitiated)
@@ -31,7 +31,7 @@ final class LanHostDiscovery {
     func start() {
         guard browser == nil else { return }
         isScanning = true
-        statusNote = "Listening for nearby _maxmini._tcp orbs…"
+        statusNote = "Listening for nearby Sunny host orbs…"
 
         let params = NWParameters.tcp
         params.includePeerToPeer = true
@@ -48,7 +48,7 @@ final class LanHostDiscovery {
                 case .ready:
                     self.isScanning = true
                     self.statusNote = self.discoveredHosts.isEmpty
-                        ? "Searching local network (_maxmini._tcp)…"
+                        ? "Searching local network for Sunny hosts…"
                         : "Found \(self.discoveredHosts.count) nearby host(s)"
                 case .failed(let error):
                     self.isScanning = false
@@ -67,7 +67,7 @@ final class LanHostDiscovery {
                 guard let self else { return }
                 self.discoveredHosts = parsed
                 self.statusNote = parsed.isEmpty
-                    ? "Listening for nearby _maxmini._tcp orbs…"
+                    ? "Listening for nearby Sunny host orbs…"
                     : "Found \(parsed.count) nearby host orb(s)"
             }
         }

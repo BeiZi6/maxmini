@@ -283,7 +283,7 @@ struct OrbitalPairingView: View {
                             .foregroundStyle(Theme.Text.primary)
                     }
                 } else {
-                    Text(promptCopied ? "正在感应局域网浮球 (_maxmini._tcp)…" : "双星引力场已就绪")
+                    Text(promptCopied ? "正在感应局域网 Sunny 宿主机浮球…" : "双星引力场已就绪")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Theme.Text.primary)
                 }
@@ -350,7 +350,7 @@ struct OrbitalPairingView: View {
                 .maxminiFloatingCapsuleGlass(interactive: true)
                 .padding(12)
             }
-            Text("对准电脑终端中 `maxmini pair --qr` 显示的二维码")
+            Text("对准电脑端 Sunny 配对界面或终端显示的二维码")
                 .font(.caption)
                 .foregroundStyle(Theme.Text.secondary)
         }
@@ -365,7 +365,7 @@ struct OrbitalPairingView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.Text.primary)
                 Spacer()
-                Text("maxmini pair")
+                Text("6 位磁吸短码")
                     .font(.caption2.monospaced())
                     .foregroundStyle(Theme.Text.secondary)
             }
@@ -423,7 +423,7 @@ struct OrbitalPairingView: View {
                 .onTapGesture { shortCodeFocused = true }
             }
 
-            Text("输入电脑端生成的 6 位短码（XXX-XXX），满 6 位自动完成 __maxmini_e2e__ 端到端加密握手。")
+            Text("输入电脑端生成的 6 位短码（XXX-XXX），满 6 位自动完成 Sunny 双星对接。")
                 .font(.caption2)
                 .foregroundStyle(Theme.Text.secondary)
         }
@@ -612,7 +612,7 @@ struct OrbitalPairingView: View {
             }
             .frame(height: 140)
 
-            Text("__maxmini_e2e__ 对接成功")
+            Text("Sunny 双星对接成功")
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(Theme.Text.primary)
             Text(hostLabel)

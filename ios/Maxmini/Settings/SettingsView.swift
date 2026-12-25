@@ -34,7 +34,7 @@ struct SettingsView: View {
                     HStack(spacing: 14) {
                         PersonaAvatarView(size: 50, activity: store.personaActivity)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Maxmini · Sunny")
+                            Text("Sunny")
                                 .font(.headline)
                                 .foregroundStyle(Theme.Text.primary)
                             HStack(spacing: 5) {
@@ -349,12 +349,12 @@ struct OpenSourceNoticesView: View {
             }
             .listRowBackground(Theme.Surface.cell)
             Section("github.com/egoist/mygo (v0.7.4)") {
-                Text("License: MIT License. Pure-Go zero-CGO Direct3D 11 native GPU desktop UI framework powering Maxmini.exe with zero WebView2 processes.")
+                Text("License: MIT License. Pure-Go zero-CGO Direct3D 11 native GPU desktop UI framework powering Sunny Desktop with zero WebView2 processes.")
                     .font(.caption)
             }
             .listRowBackground(Theme.Surface.cell)
             Section("Clean-Room & Zero Copyleft Policy") {
-                Text("Maxmini contains zero proprietary non-commercial code and zero AGPL/EPL dependencies. All frame-epoch geometry guards (epochId) and InputAckLane protocols are independently authored.")
+                Text("Sunny contains zero proprietary non-commercial code and zero AGPL/EPL dependencies. All frame-epoch geometry guards (epochId) and InputAckLane protocols are independently authored.")
                     .font(.caption)
                     .foregroundStyle(Theme.Text.secondary)
             }

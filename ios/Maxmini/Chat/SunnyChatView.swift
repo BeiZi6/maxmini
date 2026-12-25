@@ -191,7 +191,7 @@ struct SunnyChatView: View {
         .onAppear {
             if store.isUIAuditFixtureMode && store.auditPromptOptimizerPreview && draft.isEmpty {
                 let raw = "帮我把远程桌面放大镜和跑马灯开关都测一遍"
-                let rewritten = "目标：在 iOS 26 模拟器端到端验收 Maxmini 远程桌面放大镜、中文预编辑与两项独立跑马灯开关。\n要求：核对静止态零跑马灯常驻，并输出逐页高清截图对比报告。"
+                let rewritten = "目标：在 iOS 26 模拟器端到端验收 Sunny 远程桌面放大镜、中文预编辑与两项独立跑马灯开关。\n要求：核对静止态零跑马灯常驻，并输出逐页高清截图对比报告。"
                 draft = rewritten
                 optimizer.setDemoUndoState(originalDraft: raw, optimizedDraft: rewritten)
             }

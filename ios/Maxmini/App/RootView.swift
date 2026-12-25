@@ -39,7 +39,7 @@ struct RootView: View {
                             Text("Host v\(hostVer) requires protocol v\(minProto)")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Theme.Text.primary)
-                            Text("Update Maxmini in SideStore to unlock breaking changes.")
+                            Text("Update Sunny in SideStore to unlock breaking changes.")
                                 .font(.caption2)
                                 .foregroundStyle(Theme.Text.secondary)
                         }

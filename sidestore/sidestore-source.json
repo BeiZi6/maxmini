@@ -1,12 +1,12 @@
 {
-  "name": "Maxmini Official Source",
+  "name": "Sunny Official Source",
   "identifier": "app.maxmini.sidestore.source",
   "sourceURL": "https://github.com/BeiZi6/maxmini/releases/latest/download/sidestore-source.json",
   "apps": [
     {
-      "name": "Maxmini",
+      "name": "Sunny",
       "bundleIdentifier": "app.maxmini",
-      "developerName": "Maxmini",
+      "developerName": "Sunny",
       "subtitle": "Sunny AI Steward & E2E Remote Desktop",
       "localizedDescription": "Native iOS 26+ Liquid Glass client for Sunny agent orchestration, workbench tracking, native approvals, and low-latency E2E remote desktop.",
       "iconURL": "https://raw.githubusercontent.com/BeiZi6/maxmini/main/ios/Maxmini/Resources/AppIcon-1024.png",
@@ -24,9 +24,9 @@
       "appPermissions": {
         "entitlements": [],
         "privacy": {
-          "NSCameraUsageDescription": "Maxmini uses the camera to scan the pairing QR code shown on your computer.",
-          "NSMicrophoneUsageDescription": "Maxmini listens so you can dictate voice instructions to Sunny or your computer.",
-          "NSLocalNetworkUsageDescription": "Maxmini discovers and connects directly to your paired computer on your local network for lowest latency."
+          "NSCameraUsageDescription": "Sunny uses the camera to scan the pairing QR code shown on your computer.",
+          "NSMicrophoneUsageDescription": "Sunny listens so you can dictate voice instructions to Sunny or your computer.",
+          "NSLocalNetworkUsageDescription": "Sunny discovers and connects directly to your paired computer on your local network for lowest latency."
         }
       }
     }

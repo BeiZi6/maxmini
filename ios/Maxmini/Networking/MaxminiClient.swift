@@ -26,7 +26,7 @@ enum MaxminiClientError: Error, LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .notConnected:
-            return "No paired Maxmini host is connected."
+            return "No paired Sunny host is connected."
         case .invalidResponse(let code, let msg):
             return "Host HTTP \(code): \(msg)"
         case .deviceAuthRejected(let reason):
@@ -58,7 +58,7 @@ actor MaxminiClient {
 
     private var baseURL: URL?
     private var pairing: MaxminiPairingLink?
-    private var clientName: String = "Maxmini iPhone"
+    private var clientName: String = "Sunny iPhone"
     private(set) var activeRoute: MaxminiRouteKind = .disconnected
     private var lastAuthError: String?
 

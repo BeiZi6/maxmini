@@ -1316,7 +1316,7 @@ struct PairingRedeemResponseDTO: Codable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         hostDeviceId = (try? c.decodeIfPresent(String.self, forKey: .hostDeviceId)) ?? "host"
-        hostName = (try? c.decodeIfPresent(String.self, forKey: .hostName)) ?? "Maxmini Host"
+        hostName = (try? c.decodeIfPresent(String.self, forKey: .hostName)) ?? "Sunny Host"
         primaryRelayOrigin = (try? c.decodeIfPresent(String.self, forKey: .primaryRelayOrigin)) ?? "wss://relay.example.com"
         backupRelayOrigin = try? c.decodeIfPresent(String.self, forKey: .backupRelayOrigin)
         lanAddress = try? c.decodeIfPresent(String.self, forKey: .lanAddress)
@@ -1341,7 +1341,7 @@ struct DiscoveryBeaconDTO: Codable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         service = (try? c.decodeIfPresent(String.self, forKey: .service)) ?? MaxminiProtocolConstants.bonjourServiceType
-        hostName = (try? c.decodeIfPresent(String.self, forKey: .hostName)) ?? "Maxmini Host"
+        hostName = (try? c.decodeIfPresent(String.self, forKey: .hostName)) ?? "Sunny Host"
         deviceId = try? c.decodeIfPresent(String.self, forKey: .deviceId)
         lanAddress = try? c.decodeIfPresent(String.self, forKey: .lanAddress)
         hostVersion = (try? c.decodeIfPresent(String.self, forKey: .hostVersion)) ?? "0.2.5"

@@ -13,8 +13,8 @@ struct WorkspaceHubView: View {
     @State private var bashCheckInput = ""
     @State private var extractResult: UtilityExtractResultDTO?
     @State private var terminalOutput: [String] = [
-        "Maxmini Host Terminal · Ready",
-        "Connect to Windows 11 maxmini-host to open a live PTY session."
+        "Sunny Host Terminal · Ready",
+        "Connect to your Windows 11 Sunny host to open a live PTY session."
     ]
     @State private var terminalCommandInput = ""
 
@@ -334,7 +334,7 @@ struct WorkspaceHubView: View {
         guard !text.isEmpty else { return }
         if store.routeKind == .disconnected || store.isUIAuditFixtureMode {
             let clean = text.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-            let slug = clean.isEmpty ? "maxmini-task" : String(clean.prefix(32))
+            let slug = clean.isEmpty ? "sunny-task" : String(clean.prefix(32))
             slugResult = UtilitySlugResultDTO(slug: slug, branchName: "feat/\(slug)", goal: text, source: "local-fallback")
             return
         }
