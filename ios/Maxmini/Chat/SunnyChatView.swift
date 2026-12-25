@@ -10,6 +10,8 @@ import UIKit
 ///   native Markdown paste (`MarkdownPasteTextView`), and in-place B-version dark-graphite dot-wave voice capsule
 struct SunnyChatView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var composerMorphNS
 
     @State private var draft = ""
     @State private var optimizer = PromptOptimizer()
@@ -91,24 +93,25 @@ struct SunnyChatView: View {
             .scrollEdgeEffectStyle(.soft, for: .bottom)
             .onChange(of: store.messages.count) { _, _ in
                 guard autoFollowBottom else { return }
-                withAnimation(.easeOut(duration: 0.22)) {
+                withAnimation(MotionTokens.resolve(MotionTokens.criticallyDamped, reduceMotion: reduceMotion)) {
                     proxy.scrollTo("__chat_bottom__", anchor: .bottom)
                 }
             }
             .onChange(of: scrollActionToken) { _, _ in
                 guard let target = pendingScrollTarget else { return }
-                withAnimation(.easeInOut(duration: 0.28)) {
+                withAnimation(MotionTokens.resolve(MotionTokens.criticallyDamped, reduceMotion: reduceMotion)) {
                     proxy.scrollTo(target.id, anchor: target.anchor)
                 }
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             chatTopBar
+                .padding(.bottom, 10)
                 .background {
                     LinearGradient(
                         stops: [
                             .init(color: Theme.Surface.canvas, location: 0.0),
-                            .init(color: Theme.Surface.canvas.opacity(0.95), location: 0.62),
+                            .init(color: Theme.Surface.canvas, location: 0.78),
                             .init(color: Theme.Surface.canvas.opacity(0.0), location: 1.0)
                         ],
                         startPoint: .top,
@@ -151,34 +154,38 @@ struct SunnyChatView: View {
                 if showingVoiceCapsule {
                     VoiceDotWaveCapsuleView(
                         onInsertText: { text in
-                            if draft.isEmpty { draft = text } else { draft += "\n" + text }
+                            withAnimation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion)) {
+                                if draft.isEmpty { draft = text } else { draft += "\n" + text }
+                            }
                         },
                         onSendText: { text in
                             optimizer.clearUndo()
                             Task { await store.sendMessageToSunny(text) }
                         },
                         onDismiss: {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                            SunnyHaptics.composerMorphClose()
+                            withAnimation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion)) {
                                 isVoiceCapsuleOpen = false
                                 store.showVoiceInputSheet = false
                             }
                         }
                     )
+                    .matchedGeometryEffect(id: "sunny.composer.shell", in: composerMorphNS, isSource: true)
                     .padding(.horizontal, Theme.Spacing.gutter)
-                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .bottom)))
+                    .transition(reduceMotion ? .opacity : .asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.97, anchor: .bottom)), removal: .opacity))
                 } else {
                     almaTwoRowComposerBar
                         .transition(.opacity)
                 }
             }
-            .padding(.top, 8)
-            .padding(.bottom, 6)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
             .background {
                 LinearGradient(
                     stops: [
                         .init(color: Theme.Surface.canvas.opacity(0.0), location: 0.0),
-                        .init(color: Theme.Surface.canvas.opacity(0.88), location: 0.30),
-                        .init(color: Theme.Surface.canvas, location: 0.72),
+                        .init(color: Theme.Surface.canvas.opacity(0.94), location: 0.22),
+                        .init(color: Theme.Surface.canvas, location: 0.38),
                         .init(color: Theme.Surface.canvas, location: 1.0)
                     ],
                     startPoint: .top,
@@ -459,8 +466,11 @@ struct SunnyChatView: View {
             if optimizer.canUndo {
                 HStack {
                     Button {
+                        SunnyHaptics.lightTap()
                         if let original = optimizer.popUndo() {
-                            draft = original
+                            withAnimation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion)) {
+                                draft = original
+                            }
                         }
                     } label: {
                         Label("Undo Prompt Optimization", systemImage: "arrow.uturn.backward")
@@ -470,11 +480,12 @@ struct SunnyChatView: View {
                             .padding(.vertical, 6)
                             .maxminiFloatingCapsuleGlass(interactive: true)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactilePressableStyle(pressedScale: 0.95))
                     .accessibilityIdentifier("chat.optimizer.undo")
                     Spacer()
                 }
                 .padding(.horizontal, Theme.Spacing.gutter)
+                .transition(.asymmetric(insertion: .scale(scale: 0.88, anchor: .bottomLeading).combined(with: .opacity), removal: .opacity))
             }
 
             if let err = optimizer.errorMessage {
@@ -549,7 +560,8 @@ struct SunnyChatView: View {
                         }
 
                         Button {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                            SunnyHaptics.composerMorphOpen()
+                            withAnimation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion)) {
                                 isVoiceCapsuleOpen = true
                             }
                         } label: {
@@ -559,7 +571,7 @@ struct SunnyChatView: View {
                                 .frame(width: 32, height: 32)
                                 .contentShape(Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactilePressableStyle(pressedScale: 0.92))
                         .accessibilityLabel("Voice Dictation")
                         .accessibilityIdentifier("chat.composer.mic")
 
@@ -576,6 +588,7 @@ struct SunnyChatView: View {
                         }
 
                         Button {
+                            SunnyHaptics.lightTap()
                             let toSend = draft
                             draft = ""
                             optimizer.clearUndo()
@@ -590,7 +603,7 @@ struct SunnyChatView: View {
                                     in: Circle()
                                 )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactilePressableStyle(pressedScale: 0.92))
                         .disabled(!canSend)
                         .accessibilityIdentifier("chat.composer.send")
                     }
@@ -598,17 +611,20 @@ struct SunnyChatView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .maxminiFloatingGlass(in: composerShape)
+                .matchedGeometryEffect(id: "sunny.composer.shell", in: composerMorphNS, isSource: true)
                 .maxminiMarqueeGlow(
                     activity: composerMarqueeActivity,
                     isEnabled: store.marqueeOnSunnyThinking,
                     cornerRadius: 22
                 )
+                .animation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion), value: draft)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("chat.composer.container")
                 .accessibilityValue(isComposerMarqueeActive ? "marquee:active" : "marquee:idle")
                 .padding(.horizontal, Theme.Spacing.gutter)
             }
         }
+        .animation(MotionTokens.resolve(MotionTokens.snappySpring, reduceMotion: reduceMotion), value: optimizer.canUndo)
     }
 
     private func triggerOptimize() {
@@ -624,7 +640,12 @@ struct SunnyChatView: View {
                 return res.optimizedPrompt
             },
             currentText: { draft },
-            apply: { rewritten in draft = rewritten }
+            apply: { rewritten in
+                SunnyHaptics.copySuccess()
+                withAnimation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion)) {
+                    draft = rewritten
+                }
+            }
         )
     }
 
@@ -754,6 +775,7 @@ struct QuestionnaireWaveSheet: View {
     let questionnaire: PendingQuestionnaireDTO
     let onSubmit: ([QuestionnaireReplyAnswerDTO]) -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selections: [String: Set<String>] = [:]
     @State private var freeTexts: [String: String] = [:]
 
@@ -765,29 +787,31 @@ struct QuestionnaireWaveSheet: View {
                         ForEach(step.options) { opt in
                             let selected = selections[step.id]?.contains(opt.id) ?? false
                             Button {
-                                var set = selections[step.id] ?? []
-                                if step.selectionMode == "multiple" {
-                                    if selected { set.remove(opt.id) } else { set.insert(opt.id) }
-                                } else {
-                                    set = [opt.id]
+                                SunnyHaptics.selectionChanged()
+                                withAnimation(MotionTokens.resolve(MotionTokens.tactileRelease, reduceMotion: reduceMotion)) {
+                                    var set = selections[step.id] ?? []
+                                    if step.selectionMode == "multiple" {
+                                        if selected { set.remove(opt.id) } else { set.insert(opt.id) }
+                                    } else {
+                                        set = [opt.id]
+                                    }
+                                    selections[step.id] = set
                                 }
-                                selections[step.id] = set
                             } label: {
                                 HStack(alignment: .top, spacing: 10) {
                                     VStack(alignment: .leading, spacing: 4) {
-                                        HStack(spacing: 6) {
-                                            Text(opt.label)
-                                                .font(.subheadline.weight(.medium))
-                                                .foregroundStyle(Theme.Text.primary)
-                                            if opt.recommended == true {
-                                                Text("Recommended")
-                                                    .font(.caption2.weight(.medium))
-                                                    .foregroundStyle(Theme.Palette.foreground2)
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.vertical, 2)
-                                                    .background(Theme.Palette.muted, in: Capsule())
-                                            }
+                                        if opt.recommended == true {
+                                            Text("Recommended")
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundStyle(Theme.Status.done)
+                                                .padding(.horizontal, 6.5)
+                                                .padding(.vertical, 2)
+                                                .background(Theme.Status.done.opacity(0.12), in: Capsule())
                                         }
+                                        Text(opt.label)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(Theme.Text.primary)
+                                            .fixedSize(horizontal: false, vertical: true)
                                         if let desc = opt.description {
                                             Text(desc)
                                                 .font(.caption)
@@ -797,14 +821,17 @@ struct QuestionnaireWaveSheet: View {
                                     }
                                     Spacer(minLength: 8)
                                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 18))
+                                        .font(.system(size: 19))
                                         .foregroundStyle(selected ? Theme.Palette.primary : Theme.Text.tertiary)
+                                        .contentTransition(.symbolEffect(.replace.downUp.byLayer))
+                                        .scaleEffect(selected ? 1.0 : 0.94)
+                                        .animation(MotionTokens.resolve(MotionTokens.tactileRelease, reduceMotion: reduceMotion), value: selected)
                                         .padding(.top, 2)
                                 }
                                 .contentShape(Rectangle())
-                                .padding(.vertical, 3)
+                                .padding(.vertical, 4)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactilePressableStyle(pressedScale: 0.985))
                         }
 
                         TextField("Optional note…", text: Binding(
@@ -813,6 +840,13 @@ struct QuestionnaireWaveSheet: View {
                         ))
                         .font(.subheadline)
                         .foregroundStyle(Theme.Text.primary)
+                        .padding(10)
+                        .background(Theme.Personal.well, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Theme.Personal.hairline, lineWidth: 0.5)
+                        )
+                        .padding(.vertical, 2)
                     } header: {
                         Text(step.question)
                             .textCase(nil)

@@ -129,7 +129,7 @@ struct MarqueeBorderModifier: ViewModifier {
         if active {
             mountShader = true
             if animated {
-                withAnimation(.easeOut(duration: 0.22)) {
+                withAnimation(MotionTokens.resolve(MotionTokens.decelerate, reduceMotion: reduceMotion)) {
                     visualOpacity = 1.0
                 }
             } else {
@@ -137,11 +137,11 @@ struct MarqueeBorderModifier: ViewModifier {
             }
         } else {
             if animated && mountShader {
-                withAnimation(.easeIn(duration: 0.26)) {
+                withAnimation(MotionTokens.resolve(MotionTokens.exitFast, reduceMotion: reduceMotion)) {
                     visualOpacity = 0.0
                 }
                 tearDownTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(280))
+                    try? await Task.sleep(for: .milliseconds(195))
                     guard !Task.isCancelled, !isEffectivelyActive else { return }
                     mountShader = false
                 }

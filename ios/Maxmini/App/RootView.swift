@@ -2,6 +2,9 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var sunnyIconFrame: Int = 0
+    @State private var sunnyIconTask: Task<Void, Never>?
 
     var body: some View {
         @Bindable var app = store
@@ -17,7 +20,7 @@ struct RootView: View {
                     Label {
                         Text("Sunny")
                     } icon: {
-                        Image(uiImage: SunnyTabIcon.tabBarImage)
+                        Image(uiImage: sunnyIconFrame == 0 ? SunnyTabIcon.tabBarImage : SunnyTabIcon.selectionFrames[sunnyIconFrame])
                             .renderingMode(.template)
                     }
                 }
@@ -29,6 +32,25 @@ struct RootView: View {
                 }
             }
             .tint(Theme.Palette.primary)
+            .onChange(of: store.selectedTab) { _, newTab in
+                guard newTab == .sunny else { return }
+                SunnyHaptics.selectionChanged()
+                guard !reduceMotion, !store.isUIAuditFixtureMode else { return }
+                sunnyIconTask?.cancel()
+                sunnyIconTask = Task { @MainActor in
+                    for frame in 1..<SunnyTabIcon.selectionFrames.count {
+                        guard !Task.isCancelled else { return }
+                        sunnyIconFrame = frame
+                        try? await Task.sleep(for: .milliseconds(26))
+                    }
+                    guard !Task.isCancelled else { return }
+                    sunnyIconFrame = 0
+                }
+            }
+            .onDisappear {
+                sunnyIconTask?.cancel()
+                sunnyIconTask = nil
+            }
 
             if case .upgradeRequired(let minProto, let hostVer) = store.compatibilityStatus {
                 VStack {
@@ -61,18 +83,23 @@ struct RootView: View {
                     frame: store.screenController.currentFrame,
                     curtainActive: store.screenController.curtainActive,
                     onExpand: {
-                        store.showScreenPIP = false
-                        store.selectedTab = .desktop
+                        withAnimation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion)) {
+                            store.showScreenPIP = false
+                            store.selectedTab = .desktop
+                        }
                     },
                     onDismiss: {
-                        store.showScreenPIP = false
+                        withAnimation(MotionTokens.resolve(MotionTokens.exitFast, reduceMotion: reduceMotion)) {
+                            store.showScreenPIP = false
+                        }
                     }
                 )
                 .padding(.trailing, 16)
                 .padding(.bottom, 86)
-                .transition(.scale(scale: 0.9).combined(with: .opacity))
+                .transition(.scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity))
             }
         }
+        .animation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion), value: store.showScreenPIP)
         .sheet(isPresented: $app.showStewardStatusCard) {
             StewardStatusWaveCard(
                 connectionLabel: store.routeKind.label,
@@ -94,17 +121,18 @@ struct RootView: View {
             PairingView()
                 .environment(store)
         }
-        .sheet(item: $app.activeApprovalSheet) {
-            req in
-            VStack {
-                Spacer(minLength: 0)
+        .sheet(item: $app.activeApprovalSheet) { req in
+            VStack(spacing: 0) {
                 ApprovalWaveCard(request: req) { decision in
                     Task { await store.decidePermission(req, decision: decision) }
                 }
+                .padding(.top, 22)
                 .padding(.horizontal, 16)
-                .padding(.bottom, 20)
+                .padding(.bottom, 18)
+                Spacer(minLength: 0)
             }
-            .presentationDetents([.fraction(0.42), .medium])
+            .presentationDetents([.fraction(0.46), .medium])
+            .presentationDragIndicator(.visible)
             .presentationBackground(.clear)
         }
         .sheet(item: $app.activeQuestionnaireSheet) { q in

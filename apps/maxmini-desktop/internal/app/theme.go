@@ -75,10 +75,10 @@ var darkPalette = Palette{
 	Scrollbar:     ui.Hex("#5c5c66"),
 	AccentIce:     ui.Hex("#6ec6ff"),
 	AccentIceSoft: ui.RGBA(110, 198, 255, 0.12),
-	Green:         ui.Hex("#34d399"),
-	GreenSoft:     ui.RGBA(52, 211, 153, 0.14),
-	Amber:         ui.Hex("#fbbf24"),
-	AmberSoft:     ui.RGBA(251, 191, 36, 0.13),
+	Green:         ui.Hex("#7ba791"),
+	GreenSoft:     ui.RGBA(123, 167, 145, 0.15),
+	Amber:         ui.Hex("#cba887"),
+	AmberSoft:     ui.RGBA(203, 168, 135, 0.14),
 	Destructive:   ui.Hex("#f28b82"),
 	FontSize:      13,
 }
@@ -89,7 +89,7 @@ var lightPalette = Palette{
 	Foreground:    ui.Hex("#1c1c21"),
 	Card:          ui.Hex("#ffffff"),
 	CardHover:     ui.Hex("#f8f8fa"),
-	CardEdge:      ui.Hex("#e3e3e8"),
+	CardEdge:      ui.Hex("#dfdfe6"),
 	CardShadow:    ui.RGBA(20, 22, 30, 0.12),
 	RecessedWell:  ui.Hex("#f6f6f9"),
 	FooterPill:    ui.Hex("#f1f1f5"),
@@ -113,10 +113,10 @@ var lightPalette = Palette{
 	Scrollbar:     ui.Hex("#b9b9c2"),
 	AccentIce:     ui.Hex("#0284c7"),
 	AccentIceSoft: ui.RGBA(2, 132, 199, 0.10),
-	Green:         ui.Hex("#10b981"),
-	GreenSoft:     ui.RGBA(16, 185, 129, 0.12),
-	Amber:         ui.Hex("#d97706"),
-	AmberSoft:     ui.RGBA(217, 119, 6, 0.12),
+	Green:         ui.Hex("#5b8a74"),
+	GreenSoft:     ui.RGBA(91, 138, 116, 0.13),
+	Amber:         ui.Hex("#ae7d53"),
+	AmberSoft:     ui.RGBA(174, 125, 83, 0.12),
 	Destructive:   ui.Hex("#d64545"),
 	FontSize:      13,
 }
@@ -184,9 +184,9 @@ func buildMarkdownTheme(p Palette) *markdown.Theme {
 		Code:                p.Foreground,
 		CodeBackground:      p.Secondary,
 		CodeSize:            0.88,
-		CodePadding:         [2]float32{0.34, 0.12},
-		CodeRadius:          5,
-		BlockSpacing:        0.80,
+		CodePadding:         [2]float32{0.42, 0.16},
+		CodeRadius:          5.5,
+		BlockSpacing:        0.88,
 		ItemSpacing:         0.28,
 		DiscBullets:         true,
 		Rule:                p.Border,
@@ -218,6 +218,7 @@ func pillActionButton(c *ui.Context, key, label string, active bool, p Palette, 
 	if el.Pressed() {
 		el.Background(p.PressedFill)
 	}
+	applyTactileButtonPose(el, false, 0.975)
 	el.Children(func() {
 		if drawIcon != nil {
 			ui.Box(c).Size(14, 14).Draw(func(pt *ui.Painter, r ui.Rect) {
@@ -257,9 +258,10 @@ func solidPillButton(c *ui.Context, key, label string, primary, disabled bool, p
 			}
 		}
 		if el.Pressed() {
-			el.Opacity(0.78)
+			el.Opacity(0.84)
 		}
 	}
+	applyTactileButtonPose(el, disabled, 0.975)
 	el.Children(func() {
 		ui.Text(c, label).FontSize(12.5).FontWeight(600).TextColor(tc)
 	})
@@ -272,7 +274,7 @@ func statusTag(c *ui.Context, text string, fg, bg ui.Color) {
 	})
 }
 
-// iosSwitch renders an Alma-iOS 36x20 sliding pill switch (on=Green/Accent track + crisp white thumb).
+// iosSwitch renders an Alma-iOS 36x20 spring-animated sliding pill switch (0% CPU when settled).
 func iosSwitch(c *ui.Context, key string, val *bool, p Palette) bool {
 	on := val != nil && *val
 	sw := ui.Box(c.Key(key)).Size(36, 20).Radius(10).Shrink(0).Cursor(ui.CursorPointer)
@@ -282,20 +284,21 @@ func iosSwitch(c *ui.Context, key string, val *bool, p Palette) bool {
 		on = *val
 		changed = true
 	}
+	targetOffset := float32(10)
+	targetTrack := p.Secondary
+	if on {
+		targetOffset = 26
+		targetTrack = p.Green
+	}
+	knobOffset := sw.AnimateTo("knob-x", targetOffset, MotionSnappySpring)
+	trackCol := sw.AnimateColor("track-col", targetTrack, MotionColorFade)
+	applyTactileButtonPose(sw, false, 0.95)
 	sw.Draw(func(pt *ui.Painter, r ui.Rect) {
-		trackCol := p.Secondary
-		borderCol := p.Border
-		knobX := r.X + 10
-		if on {
-			trackCol = p.Green
-			borderCol = ui.Transparent
-			knobX = r.X + r.W - 10
-		}
 		pt.Fill(r, trackCol, 10)
-		if borderCol.A > 0 {
-			pt.Stroke(r, borderCol, 10, 1)
+		if !on {
+			pt.Stroke(r, p.Border, 10, 1)
 		}
-		pt.FillCircle(knobX, r.Y+r.H*0.5, 7.2, ui.Hex("#FFFFFF"))
+		pt.FillCircle(r.X+knobOffset, r.Y+r.H*0.5, 7.2, ui.Hex("#FFFFFF"))
 	})
 	return changed
 }

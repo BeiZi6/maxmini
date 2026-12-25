@@ -10,6 +10,7 @@ enum RemotePointerMode: String, CaseIterable {
 /// Fixes all top-bar wrapping issues with fixed single-line status capsule and compact monochrome controls.
 struct RemoteDesktopView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var pointerMode: RemotePointerMode = .directTouch
     @State private var pointerPos = CGPoint(x: 0.5, y: 0.5)
@@ -90,7 +91,8 @@ struct RemoteDesktopView: View {
             }
             if store.isUIAuditFixtureMode {
                 if store.auditDesktopMagnifierDemo {
-                    pointerPos = CGPoint(x: 0.44, y: 0.44)
+                    // Calibrated to exact line 08 "activity.is" coordinates (844, 428) on 1920x1080 frame
+                    pointerPos = CGPoint(x: 844.0 / 1920.0, y: 428.0 / 1080.0)
                     magnifierTouchInView = CGPoint(x: 192, y: 245)
                     showMagnifier = true
                 }
@@ -104,117 +106,126 @@ struct RemoteDesktopView: View {
     // MARK: - Top Compact Monochrome Liquid Glass Bar (Zero Vertical Wrapping)
 
     private var topStatusChrome: some View {
-        GlassEffectContainer(spacing: 6) {
-            HStack(spacing: 6) {
-                // Single-line compact status capsule with fixedSize so it NEVER wraps vertically
-                HStack(spacing: 6) {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                // Single-line compact status capsule with tabular digits (zero vertical wrap)
+                HStack(spacing: 5) {
                     Circle()
                         .fill(ctrl.isConnected ? Theme.Status.done : Theme.Status.waiting)
-                        .frame(width: 7, height: 7)
+                        .frame(width: 6.5, height: 6.5)
                     Text("#\(store.screenStatus.epochId) · \(ctrl.measuredFPS > 0 ? "\(ctrl.measuredFPS)fps" : ctrl.transportLabel)\(ctrl.rttMs > 0 ? " · \(ctrl.rttMs)ms" : "")")
-                        .font(.caption.monospaced().weight(.medium))
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
                         .foregroundStyle(Theme.Text.primary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                .padding(.horizontal, 11)
-                .frame(height: 34)
+                .padding(.horizontal, 9)
+                .frame(height: 36)
                 .maxminiFloatingCapsuleGlass(interactive: false)
                 .layoutPriority(1)
 
                 Spacer(minLength: 4)
 
-                // Display / Single-Window switcher
-                Menu {
-                    Section("Displays") {
-                        if ctrl.availableDisplays.isEmpty {
-                            Button("Primary Display") { ctrl.selectTarget(kind: "display", id: 0) }
-                        } else {
-                            ForEach(Array(ctrl.availableDisplays.enumerated()), id: \.offset) { _, d in
-                                Button(d.title ?? "Display \(d.id ?? 0)") {
-                                    ctrl.selectTarget(kind: "display", id: d.id ?? 0)
+                HStack(spacing: 8) {
+                    // Display / Single-Window switcher
+                    Menu {
+                        Section("Displays") {
+                            if ctrl.availableDisplays.isEmpty {
+                                Button("Primary Display") { ctrl.selectTarget(kind: "display", id: 0) }
+                            } else {
+                                ForEach(Array(ctrl.availableDisplays.enumerated()), id: \.offset) { _, d in
+                                    Button(d.title ?? "Display \(d.id ?? 0)") {
+                                        ctrl.selectTarget(kind: "display", id: d.id ?? 0)
+                                    }
                                 }
                             }
                         }
-                    }
-                    Section("Single Windows") {
-                        if ctrl.availableWindows.isEmpty {
-                            Button("Refresh Windows") { ctrl.requestTargetsList() }
-                        } else {
-                            ForEach(Array(ctrl.availableWindows.prefix(14).enumerated()), id: \.offset) { _, w in
-                                Button("\(w.appName ?? "App"): \(w.title ?? "Window")") {
-                                    ctrl.selectTarget(kind: "window", id: w.id ?? 0)
+                        Section("Single Windows") {
+                            if ctrl.availableWindows.isEmpty {
+                                Button("Refresh Windows") { ctrl.requestTargetsList() }
+                            } else {
+                                ForEach(Array(ctrl.availableWindows.prefix(14).enumerated()), id: \.offset) { _, w in
+                                    Button("\(w.appName ?? "App"): \(w.title ?? "Window")") {
+                                        ctrl.selectTarget(kind: "window", id: w.id ?? 0)
+                                    }
                                 }
                             }
                         }
+                    } label: {
+                        Image(systemName: "macwindow.on.rectangle")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(Theme.Text.primary)
+                            .frame(width: 36, height: 36)
                     }
-                } label: {
-                    Image(systemName: "macwindow.on.rectangle")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.Text.primary)
-                        .frame(width: 34, height: 34)
-                }
-                .buttonStyle(.plain)
-                .maxminiFloatingGlass(in: Circle(), interactive: true)
+                    .buttonStyle(.plain)
+                    .maxminiFloatingGlass(in: Circle(), interactive: true)
 
-                // Direct Touch vs Touchpad
-                Button {
-                    pointerMode = (pointerMode == .directTouch) ? .touchpad : .directTouch
-                } label: {
-                    Image(systemName: pointerMode == .directTouch ? "hand.tap" : "computermouse")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.Text.primary)
-                        .frame(width: 34, height: 34)
-                }
-                .buttonStyle(.plain)
-                .maxminiFloatingGlass(in: Circle(), interactive: true)
-                .accessibilityIdentifier("desktop.button.pointerMode")
-                .accessibilityLabel(pointerMode.rawValue)
+                    // Direct Touch vs Touchpad
+                    Button {
+                        SunnyHaptics.lightTap()
+                        pointerMode = (pointerMode == .directTouch) ? .touchpad : .directTouch
+                    } label: {
+                        Image(systemName: pointerMode == .directTouch ? "hand.tap" : "computermouse")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(Theme.Text.primary)
+                            .frame(width: 36, height: 36)
+                    }
+                    .buttonStyle(TactilePressableStyle(pressedScale: 0.92))
+                    .maxminiFloatingGlass(in: Circle(), interactive: true)
+                    .accessibilityIdentifier("desktop.button.pointerMode")
+                    .accessibilityLabel(pointerMode.rawValue)
 
-                // Privacy Curtain
-                Button {
-                    ctrl.setPrivacyCurtain(!ctrl.curtainActive)
-                } label: {
-                    Image(systemName: ctrl.curtainActive ? "eye.slash.fill" : "eye")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(ctrl.curtainActive ? Theme.Status.waiting : Theme.Text.primary)
-                        .frame(width: 34, height: 34)
-                }
-                .buttonStyle(.plain)
-                .maxminiFloatingGlass(in: Circle(), interactive: true)
-                .accessibilityIdentifier("desktop.button.curtain")
-                .accessibilityLabel("Privacy Curtain")
+                    // Privacy Curtain
+                    Button {
+                        SunnyHaptics.rigidLatch(intensity: 0.72)
+                        ctrl.setPrivacyCurtain(!ctrl.curtainActive)
+                    } label: {
+                        Image(systemName: ctrl.curtainActive ? "eye.slash.fill" : "eye")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(ctrl.curtainActive ? Theme.Status.waiting : Theme.Text.primary)
+                            .frame(width: 36, height: 36)
+                    }
+                    .buttonStyle(TactilePressableStyle(pressedScale: 0.92))
+                    .maxminiFloatingGlass(in: Circle(), interactive: true)
+                    .accessibilityIdentifier("desktop.button.curtain")
+                    .accessibilityLabel("Privacy Curtain")
 
-                // Chinese IME soft keyboard toggle
-                Button {
-                    withAnimation(.snappy) {
-                        showSoftKeyboardBar.toggle()
-                        if !store.isUIAuditFixtureMode {
-                            imeFocused = showSoftKeyboardBar
+                    // Chinese IME soft keyboard toggle
+                    Button {
+                        SunnyHaptics.lightTap()
+                        withAnimation(MotionTokens.resolve(MotionTokens.snappySpring, reduceMotion: reduceMotion)) {
+                            showSoftKeyboardBar.toggle()
+                            if !store.isUIAuditFixtureMode {
+                                imeFocused = showSoftKeyboardBar
+                            }
                         }
+                    } label: {
+                        Image(systemName: showSoftKeyboardBar ? "keyboard.chevron.compact.down" : "keyboard")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(showSoftKeyboardBar ? Theme.Palette.primary : Theme.Text.primary)
+                            .frame(width: 36, height: 36)
                     }
-                } label: {
-                    Image(systemName: showSoftKeyboardBar ? "keyboard.chevron.compact.down" : "keyboard")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(showSoftKeyboardBar ? Theme.Palette.primary : Theme.Text.primary)
-                        .frame(width: 34, height: 34)
-                }
-                .buttonStyle(.plain)
-                .maxminiFloatingGlass(in: Circle(), interactive: true)
-                .accessibilityIdentifier("desktop.button.ime")
+                    .buttonStyle(TactilePressableStyle(pressedScale: 0.92))
+                    .maxminiFloatingGlass(in: Circle(), interactive: true)
+                    .accessibilityIdentifier("desktop.button.ime")
 
-                // PIP
-                Button {
-                    store.showScreenPIP = true
-                    store.selectedTab = .sunny
-                } label: {
-                    Image(systemName: "pip.enter")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.Text.primary)
-                        .frame(width: 34, height: 34)
+                    // PIP
+                    Button {
+                        SunnyHaptics.lightTap()
+                        withAnimation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion)) {
+                            store.showScreenPIP = true
+                            store.selectedTab = .sunny
+                        }
+                    } label: {
+                        Image(systemName: "pip.enter")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(Theme.Text.primary)
+                            .frame(width: 36, height: 36)
+                    }
+                    .buttonStyle(TactilePressableStyle(pressedScale: 0.92))
+                    .maxminiFloatingGlass(in: Circle(), interactive: true)
                 }
-                .buttonStyle(.plain)
-                .maxminiFloatingGlass(in: Circle(), interactive: true)
             }
             .padding(.horizontal, 12)
             .padding(.top, 6)
@@ -268,6 +279,10 @@ struct RemoteDesktopView: View {
                             .interpolation(.high)
                             .aspectRatio(contentMode: .fit)
                             .frame(width: contentRect.width, height: contentRect.height)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
+                            )
                             .position(x: contentRect.midX, y: contentRect.midY)
                     } else {
                         standbyPlaceholder
@@ -297,32 +312,46 @@ struct RemoteDesktopView: View {
                         x: min(max(magnifierTouchInView.x, 70), max(70, geo.size.width - 70)),
                         y: max(74, magnifierTouchInView.y - 84)
                     )
+                    .animation(
+                        MotionTokens.resolve(MotionTokens.followInteractive, reduceMotion: reduceMotion),
+                        value: magnifierTouchInView
+                    )
                     .allowsHitTesting(false)
-                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+                    .transition(
+                        .asymmetric(
+                            insertion: .scale(scale: 0.38, anchor: .bottom).combined(with: .opacity),
+                            removal: .scale(scale: 0.72, anchor: .bottom).combined(with: .opacity)
+                        )
+                    )
                 }
 
-                // Quiet monochrome bottom overlay inside canvas
+                // Quiet monochrome HUD badges anchored neatly to the 16:9 viewfinder bounds
+                let topInset = max(10, contentRect.minY - 36)
+                let bottomInset = max(10, geo.size.height - contentRect.maxY - 36)
                 VStack {
                     HStack {
                         Text(store.screenStatus.target.title ?? "Primary Display")
                             .font(.caption2.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.72))
+                            .foregroundStyle(.white.opacity(0.76))
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.45), in: Capsule())
+                            .background(Color.black.opacity(0.50), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5))
                         Spacer()
                     }
-                    .padding(10)
+                    .padding(.horizontal, 12)
+                    .padding(.top, topInset)
 
                     Spacer()
 
                     HStack(spacing: 8) {
                         Text(pointerMode == .directTouch ? "直触 · 长按 2.6× 放大镜" : "触控板 · 单击左键")
                             .font(.caption2.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(.white.opacity(0.76))
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.55), in: Capsule())
+                            .background(Color.black.opacity(0.56), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5))
 
                         if ctrl.curtainActive {
                             Label("防窥幕布", systemImage: "eye.slash")
@@ -337,7 +366,8 @@ struct RemoteDesktopView: View {
 
                         if zoomScale > 1.02 {
                             Button {
-                                withAnimation(.snappy) {
+                                SunnyHaptics.lightTap()
+                                withAnimation(MotionTokens.resolve(MotionTokens.snappySpring, reduceMotion: reduceMotion)) {
                                     zoomScale = 1.0
                                     lastZoomScale = 1.0
                                     panOffset = .zero
@@ -345,16 +375,17 @@ struct RemoteDesktopView: View {
                                 }
                             } label: {
                                 Text("\(String(format: "%.1f", zoomScale))× 重置")
-                                    .font(.caption2.monospaced().weight(.semibold))
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 4)
                                     .background(Color.black.opacity(0.68), in: Capsule())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactilePressableStyle(pressedScale: 0.94))
                         }
                     }
-                    .padding(10)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, bottomInset)
                 }
             }
             .contentShape(Rectangle())
@@ -446,27 +477,39 @@ struct RemoteDesktopView: View {
 
     private var quickKeyRail: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            HStack(spacing: 7) {
                 ForEach(stickyModifierSpecs) { mod in
                     let active = stickyMods.contains(mod.id)
                     Button {
-                        if active { stickyMods.remove(mod.id) } else { stickyMods.insert(mod.id) }
+                        SunnyHaptics.rigidLatch(intensity: active ? 0.62 : 0.85)
+                        withAnimation(MotionTokens.resolve(MotionTokens.microTap, reduceMotion: reduceMotion)) {
+                            if active { stickyMods.remove(mod.id) } else { stickyMods.insert(mod.id) }
+                        }
                     } label: {
-                        Text(mod.label)
-                            .font(.caption.monospaced().weight(.semibold))
-                            .foregroundStyle(active ? Theme.Palette.primaryForeground : Theme.Deck.legend)
-                            .padding(.horizontal, 11)
-                            .frame(height: 32)
-                            .background(
-                                active ? Theme.Palette.primary : Theme.Deck.key,
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(Theme.Deck.keyEdge, lineWidth: 0.5)
-                            )
+                        ZStack(alignment: .topTrailing) {
+                            Text(mod.label)
+                                .font(.caption.monospaced().weight(.semibold))
+                                .foregroundStyle(active ? Theme.Palette.primaryForeground : Theme.Deck.legend)
+                                .padding(.horizontal, 12)
+                                .frame(height: 34)
+                                .background(
+                                    active ? Theme.Palette.primary : Theme.Deck.key,
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(Theme.Deck.keyEdge, lineWidth: 0.5)
+                                )
+                                .shadow(color: Color.black.opacity(active ? 0.12 : 0.28), radius: 0, x: 0, y: 1.5)
+                            if active {
+                                Circle()
+                                    .fill(Theme.Status.done)
+                                    .frame(width: 4, height: 4)
+                                    .padding(4.5)
+                            }
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactilePressableStyle(pressedScale: 0.93))
                 }
 
                 Rectangle()
@@ -475,33 +518,37 @@ struct RemoteDesktopView: View {
                     .padding(.horizontal, 2)
 
                 Button {
+                    SunnyHaptics.lightTap()
                     triggerClickRipple()
                     ctrl.sendDiscretePointer(action: "right_click", x: pointerPos.x, y: pointerPos.y)
                 } label: {
                     deckKeyLabel("右键")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactilePressableStyle(pressedScale: 0.93))
 
                 Button {
+                    SunnyHaptics.lightTap()
                     triggerClickRipple()
                     ctrl.sendDiscretePointer(action: "double_click", x: pointerPos.x, y: pointerPos.y)
                 } label: {
                     deckKeyLabel("双击")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactilePressableStyle(pressedScale: 0.93))
 
                 ForEach(quickChords, id: \.label) { item in
                     Button {
+                        SunnyHaptics.lightTap()
                         let combined = Array(stickyMods.union(item.mods))
                         ctrl.sendKeyChord(key: item.key, mods: combined)
                         stickyMods.removeAll()
                     } label: {
                         deckKeyLabel(item.label, mono: true)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactilePressableStyle(pressedScale: 0.93))
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 2)
         }
     }
 
@@ -509,13 +556,14 @@ struct RemoteDesktopView: View {
         Text(title)
             .font(mono ? .caption.monospaced().weight(.medium) : .caption.weight(.medium))
             .foregroundStyle(Theme.Deck.legend)
-            .padding(.horizontal, 10)
-            .frame(height: 32)
+            .padding(.horizontal, 11)
+            .frame(height: 34)
             .background(Theme.Deck.key, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(Theme.Deck.keyEdge, lineWidth: 0.5)
             )
+            .shadow(color: Color.black.opacity(0.28), radius: 0, x: 0, y: 1.5)
     }
 
     private struct ModifierSpec: Identifiable {
@@ -565,8 +613,8 @@ struct RemoteDesktopView: View {
                     try? await Task.sleep(for: .milliseconds(260))
                     if !Task.isCancelled {
                         longPressArmed = true
-                        withAnimation(.snappy(duration: 0.16)) { showMagnifier = true }
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(MotionTokens.resolve(MotionTokens.tactileRelease, reduceMotion: reduceMotion)) { showMagnifier = true }
+                        SunnyHaptics.lightTap()
                     }
                 }
             }
@@ -602,7 +650,7 @@ struct RemoteDesktopView: View {
             ctrl.sendDiscretePointer(action: "click", x: pointerPos.x, y: pointerPos.y)
         }
         longPressArmed = false
-        withAnimation(.easeOut(duration: 0.14)) { showMagnifier = false }
+        withAnimation(MotionTokens.resolve(MotionTokens.exitFast, reduceMotion: reduceMotion)) { showMagnifier = false }
     }
 
     private func handleHardwareKeyPress(_ press: KeyPress) -> KeyPress.Result {
@@ -641,7 +689,7 @@ struct RemoteDesktopView: View {
     private func triggerClickRipple() {
         clickRippleScale = 0.2
         clickRippleOpacity = 0.9
-        withAnimation(.easeOut(duration: 0.28)) {
+        withAnimation(MotionTokens.resolve(MotionTokens.decelerate, reduceMotion: reduceMotion)) {
             clickRippleScale = 1.6
             clickRippleOpacity = 0.0
         }
@@ -702,11 +750,10 @@ private struct PrecisionMagnifierLens: View {
 
     var body: some View {
         ZStack {
-            if let cropped = cropZoomedRegion() {
-                Image(uiImage: cropped)
+            if let zoomed = renderCenteredZoomRegion(zoom: 2.6) {
+                Image(uiImage: zoomed)
                     .resizable()
                     .interpolation(.none)
-                    .scaledToFill()
                     .frame(width: diameter, height: diameter)
                     .clipShape(Circle())
             } else {
@@ -726,7 +773,7 @@ private struct PrecisionMagnifierLens: View {
                 p.move(to: CGPoint(x: c, y: c + 4))
                 p.addLine(to: CGPoint(x: c, y: c + 13))
             }
-            .stroke(.white.opacity(0.9), lineWidth: 1.25)
+            .stroke(.white.opacity(0.92), lineWidth: 1.25)
             .frame(width: diameter, height: diameter)
 
             Circle()
@@ -735,38 +782,50 @@ private struct PrecisionMagnifierLens: View {
 
             VStack {
                 Spacer()
-                Text("\(Int(normalizedPoint.x * sourceSize.w)), \(Int(normalizedPoint.y * sourceSize.h))")
+                Text("\(Int((normalizedPoint.x * sourceSize.w).rounded())), \(Int((normalizedPoint.y * sourceSize.h).rounded()))")
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
                     .foregroundStyle(.white)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.black.opacity(0.72), in: Capsule())
+                    .background(Color.black.opacity(0.74), in: Capsule())
                     .padding(.bottom, 8)
             }
             .frame(width: diameter, height: diameter)
         }
         .overlay(
             Circle()
-                .strokeBorder(.white.opacity(0.82), lineWidth: 2)
+                .strokeBorder(Color.black.opacity(0.55), lineWidth: 0.5)
+                .padding(1.5)
+        )
+        .overlay(
+            Circle()
+                .strokeBorder(.white.opacity(0.86), lineWidth: 1.5)
         )
         .shadow(color: .black.opacity(0.45), radius: 12, x: 0, y: 6)
     }
 
-    private func cropZoomedRegion() -> UIImage? {
-        guard let frame, let cg = frame.cgImage else { return nil }
-        let w = CGFloat(cg.width)
-        let h = CGFloat(cg.height)
-        let cropSize = min(w, h) * 0.14
-        let cx = normalizedPoint.x * w
-        let cy = normalizedPoint.y * h
-        let rect = CGRect(
-            x: min(max(cx - cropSize * 0.5, 0), max(0, w - cropSize)),
-            y: min(max(cy - cropSize * 0.5, 0), max(0, h - cropSize)),
-            width: min(cropSize, w),
-            height: min(cropSize, h)
-        )
-        guard let cropped = cg.cropping(to: rect) else { return nil }
-        return UIImage(cgImage: cropped)
+    private func renderCenteredZoomRegion(zoom: CGFloat = 2.6) -> UIImage? {
+        guard let frame else { return nil }
+        let srcSize = frame.size
+        guard srcSize.width > 1, srcSize.height > 1 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: diameter, height: diameter), format: format)
+        return renderer.image { ctx in
+            UIColor(red: 0.055, green: 0.06, blue: 0.075, alpha: 1.0).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: diameter, height: diameter))
+            let cg = ctx.cgContext
+            cg.interpolationQuality = .none
+            // Translate lens center -> scale by 2.6x -> center exact cursor pixel (cx, cy) under '+' crosshair
+            let cx = normalizedPoint.x * srcSize.width
+            let cy = normalizedPoint.y * srcSize.height
+            cg.translateBy(x: diameter * 0.5, y: diameter * 0.5)
+            cg.scaleBy(x: zoom, y: zoom)
+            cg.translateBy(x: -cx, y: -cy)
+            frame.draw(in: CGRect(origin: .zero, size: srcSize))
+        }
     }
 }
 

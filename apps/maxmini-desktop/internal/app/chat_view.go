@@ -33,32 +33,47 @@ func (a *App) viewChatPane(c *ui.Context, p Palette) {
 					})
 			}
 
-			// Alma cvBtnSize (32.5) circular floating smart scroll buttons (↑ / ↓)
+			// Alma cvBtnSize (32.5) circular floating smart scroll buttons (on-demand spring visibility)
 			if len(a.messages) > 0 {
 				const btnSize = float32(32.5)
-				ui.Column(c).Absolute().Right(22).Bottom(16).Gap(7).Children(func() {
-					upBtn := ui.Box(c.Key("smart-scroll-up")).Size(btnSize, btnSize).Radius(btnSize/2).Background(p.Popover).Border(1, p.Border).Shadow(0, 6, 18, -4, p.CardShadow).Center().Cursor(ui.CursorPointer).Tooltip("Click: start of reply · Double-click: top")
-					if upBtn.Hovered() {
-						upBtn.Background(p.CardHover)
-					}
-					if upBtn.Clicked() {
-						a.handleSmartScrollUp()
-					}
-					upBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
-						drawIconArrowUp(pt, ui.Rect{X: r.X + 8.5, Y: r.Y + 8.5, W: 15.5, H: 15.5}, p.Foreground)
-					})
+				offset, content, viewport := a.chatList.Metrics()
+				scrollable := content > viewport+28
+				atEnd := a.chatList.AtEnd() || (content-viewport-offset) <= 28
+				showUp := scrollable && offset > 24
+				showDown := scrollable && !atEnd
+				if showUp || showDown {
+					ui.Column(c).Absolute().Right(22).Bottom(16).Gap(7).Children(func() {
+						if showUp {
+							upBtn := ui.Box(c.Key("smart-scroll-up")).Size(btnSize, btnSize).Radius(btnSize/2).Background(p.Popover).Border(1, p.Border).Shadow(0, 6, 18, -4, p.CardShadow).Center().Cursor(ui.CursorPointer).Tooltip("Click: start of reply · Double-click: top").
+								Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6, Opacity: 0}, Exit: &ui.Motion{Y: 4, Opacity: 0}, Animation: &MotionSnappySpring})
+							if upBtn.Hovered() {
+								upBtn.Background(p.CardHover)
+							}
+							applyTactileButtonPose(upBtn, false, 0.93)
+							if upBtn.Clicked() {
+								a.handleSmartScrollUp()
+							}
+							upBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
+								drawIconArrowUp(pt, ui.Rect{X: r.X + 8.5, Y: r.Y + 8.5, W: 15.5, H: 15.5}, p.Foreground)
+							})
+						}
 
-					dnBtn := ui.Box(c.Key("smart-scroll-down")).Size(btnSize, btnSize).Radius(btnSize/2).Background(p.Popover).Border(1, p.Border).Shadow(0, 6, 18, -4, p.CardShadow).Center().Cursor(ui.CursorPointer).Tooltip("Follow bottom")
-					if dnBtn.Hovered() {
-						dnBtn.Background(p.CardHover)
-					}
-					if dnBtn.Clicked() {
-						a.handleSmartScrollDown()
-					}
-					dnBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
-						drawIconArrowDown(pt, ui.Rect{X: r.X + 8.5, Y: r.Y + 8.5, W: 15.5, H: 15.5}, p.Foreground)
+						if showDown {
+							dnBtn := ui.Box(c.Key("smart-scroll-down")).Size(btnSize, btnSize).Radius(btnSize/2).Background(p.Popover).Border(1, p.Border).Shadow(0, 6, 18, -4, p.CardShadow).Center().Cursor(ui.CursorPointer).Tooltip("Follow bottom").
+								Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6, Opacity: 0}, Exit: &ui.Motion{Y: 4, Opacity: 0}, Animation: &MotionSnappySpring})
+							if dnBtn.Hovered() {
+								dnBtn.Background(p.CardHover)
+							}
+							applyTactileButtonPose(dnBtn, false, 0.93)
+							if dnBtn.Clicked() {
+								a.handleSmartScrollDown()
+							}
+							dnBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
+								drawIconArrowDown(pt, ui.Rect{X: r.X + 8.5, Y: r.Y + 8.5, W: 15.5, H: 15.5}, p.Foreground)
+							})
+						}
 					})
-				})
+				}
 			}
 		})
 

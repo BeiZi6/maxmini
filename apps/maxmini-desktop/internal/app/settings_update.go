@@ -177,8 +177,8 @@ func (a *App) viewUpdateSettings(c *ui.Context, p Palette) {
 					})
 				})
 
-				// Two-Layer Architecture Overview Cards
-				ui.Row(c).FillWidth().Gap(14).Children(func() {
+				// Two-Layer Architecture Overview Cards (equal stretched height)
+				ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Stretch).Children(func() {
 					ui.Column(c).Grow(1).Padding(16).Radius(14).Background(p.Card).Border(1, p.CardEdge).Gap(6).Children(func() {
 						ui.Text(c, "Layer 1 · Host Core Hot-Swap").FontSize(13).FontWeight(600).TextColor(p.Foreground)
 						ui.Text(c, "Swaps Sunny host core via ReplaceFileW without closing the desktop window or touching data/. Auto-rolls back if /healthz fails within 5s.").FontSize(12).LineHeight(1.48).TextColor(p.MutedFg)

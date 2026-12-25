@@ -4,9 +4,23 @@ import SwiftUI
 struct MaxminiApp: App {
     @State private var store = AppStore()
 
+    private var auditDynamicTypeOverride: DynamicTypeSize? {
+        let args = ProcessInfo.processInfo.arguments
+        guard args.contains("--ui-audit-fixture") else { return nil }
+        if let idx = args.firstIndex(of: "-UIPreferredContentSizeCategoryName"), idx + 1 < args.count,
+           args[idx + 1].localizedCaseInsensitiveContains("Accessibility") {
+            return .accessibility1
+        }
+        if let idx = args.firstIndex(of: "--ui-audit-dynamic-type"), idx + 1 < args.count,
+           args[idx + 1].localizedCaseInsensitiveContains("large") {
+            return .accessibility1
+        }
+        return nil
+    }
+
     var body: some Scene {
         WindowGroup {
-            RootView()
+            let root = RootView()
                 .environment(store)
                 .preferredColorScheme(store.resolvedColorScheme)
                 .onOpenURL { url in
@@ -17,6 +31,11 @@ struct MaxminiApp: App {
                         await store.connectAndSync()
                     }
                 }
+            if let dt = auditDynamicTypeOverride {
+                root.dynamicTypeSize(dt)
+            } else {
+                root
+            }
         }
     }
 }

@@ -4,6 +4,8 @@ import UIKit
 /// Workspace Hub styled strictly on Alma's `WorkspacePageView` (`Theme.Surface.grouped` + `Theme.Surface.cell`).
 struct WorkspaceHubView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var segmentNS
 
     @State private var selectedSection = 0
     @State private var diffSummaryInput = ""
@@ -21,15 +23,9 @@ struct WorkspaceHubView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("Section", selection: $selectedSection) {
-                    Text("Deliverables").tag(0)
-                    Text("Files").tag(1)
-                    Text("AI Tools").tag(2)
-                    Text("Terminal").tag(3)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, Theme.Spacing.gutter)
-                .padding(.vertical, 10)
+                workspaceSegmentControl
+                    .padding(.horizontal, Theme.Spacing.gutter)
+                    .padding(.vertical, 10)
 
                 switch selectedSection {
                 case 0:
@@ -58,6 +54,48 @@ struct WorkspaceHubView: View {
         }
     }
 
+    private var workspaceSegmentControl: some View {
+        let items: [(Int, String)] = [(0, "Deliverables"), (1, "Files"), (2, "AI Tools"), (3, "Terminal")]
+        return HStack(spacing: 4) {
+            ForEach(items, id: \.0) { idx, title in
+                let active = selectedSection == idx
+                Button {
+                    guard selectedSection != idx else { return }
+                    SunnyHaptics.selectionChanged()
+                    withAnimation(MotionTokens.resolve(MotionTokens.snappySpring, reduceMotion: reduceMotion)) {
+                        selectedSection = idx
+                    }
+                } label: {
+                    Text(title)
+                        .font(.caption.weight(active ? .semibold : .medium))
+                        .foregroundStyle(active ? Theme.Text.primary : Theme.Text.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background {
+                            if active {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(Theme.Surface.cell)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5)
+                                    )
+                                    .matchedGeometryEffect(id: "workspace.segment.pill", in: segmentNS)
+                            }
+                        }
+                }
+                .buttonStyle(TactilePressableStyle(pressedScale: 0.96))
+            }
+        }
+        .padding(3)
+        .background(Theme.Personal.well, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Theme.Personal.hairline, lineWidth: 0.5)
+        )
+    }
+
     private var deliverablesList: some View {
         List {
             if store.artifacts.isEmpty {
@@ -80,25 +118,28 @@ struct WorkspaceHubView: View {
                                 Text(art.name)
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(Theme.Text.primary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+                                    .lineLimit(2)
+                                    .truncationMode(.tail)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Text(art.path)
                                     .font(.caption.monospaced())
                                     .foregroundStyle(Theme.Text.secondary)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                             }
+                            .layoutPriority(1)
 
                             Spacer(minLength: 8)
 
                             VStack(alignment: .trailing, spacing: 2) {
                                 Text(formattedSize(art.size))
-                                    .font(.caption2.monospaced())
+                                    .font(.caption2.monospacedDigit())
                                     .foregroundStyle(Theme.Text.secondary)
                                 Text(art.role.lowercased())
                                     .font(.caption2)
                                     .foregroundStyle(Theme.Text.tertiary)
                             }
+                            .fixedSize()
                         }
                         .padding(.vertical, 3)
                         .listRowBackground(Theme.Surface.cell)

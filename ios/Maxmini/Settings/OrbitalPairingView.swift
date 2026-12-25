@@ -37,6 +37,7 @@ struct OrbitalPairingView: View {
     @State private var waveRevealed = false
     @State private var avatarWaveRect: CGRect = CGRect(x: 130, y: 120, width: 84, height: 84)
     @State private var hapticEngine: CHHapticEngine?
+    @State private var shortCodeShakeCount: CGFloat = 0
     @FocusState private var shortCodeFocused: Bool
 
     private var oceanCenterWaveStyle: DistortionWaveStyle {
@@ -61,6 +62,8 @@ struct OrbitalPairingView: View {
             }
             .navigationTitle("Pair Host")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Theme.Surface.background.opacity(0.95), for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
@@ -233,37 +236,45 @@ struct OrbitalPairingView: View {
                         .fill(Theme.Palette.primary)
                         .frame(width: 14, height: 14)
                         .offset(x: CGFloat(cos(angle)) * radius, y: CGFloat(sin(angle)) * radius)
-                        .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.7), value: shortCodeDigits.count)
+                        .animation(MotionTokens.resolve(MotionTokens.tactileRelease, reduceMotion: reduceMotion), value: shortCodeDigits.count)
                 }
 
-                ForEach(Array(discovery.discoveredHosts.prefix(4).enumerated()), id: \.element.id) { idx, host in
-                    let angle = (Double(idx) / Double(max(discovery.discoveredHosts.count, 1))) * (2.0 * Double.pi) - Double.pi / 3
-                    let orbitRadius: CGFloat = 88
-                    Button {
-                        Task { await dockWithDiscoveredHost(host) }
-                    } label: {
-                        VStack(spacing: 4) {
-                            ZStack {
-                                Circle()
-                                    .fill(Theme.Personal.chip)
-                                    .frame(width: 40, height: 40)
-                                    .overlay(Circle().strokeBorder(Theme.Personal.chipEdge, lineWidth: 0.5))
-                                Image(systemName: "desktopcomputer")
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(Theme.Text.primary)
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || store.isUIAuditFixtureMode)) { timeline in
+                    let t = (reduceMotion || store.isUIAuditFixtureMode) ? 0.0 : timeline.date.timeIntervalSinceReferenceDate
+                    ZStack {
+                        ForEach(Array(discovery.discoveredHosts.prefix(4).enumerated()), id: \.element.id) { idx, host in
+                            let angle = (Double(idx) / Double(max(discovery.discoveredHosts.count, 1))) * (2.0 * Double.pi) - Double.pi / 3
+                            let orbitRadius: CGFloat = 88
+                            let driftX = CGFloat(sin(t * 0.9 + Double(idx) * 2.1) * 3.0)
+                            let driftY = CGFloat(cos(t * 0.75 + Double(idx) * 1.7) * 3.0)
+                            Button {
+                                SunnyHaptics.lightTap()
+                                Task { await dockWithDiscoveredHost(host) }
+                            } label: {
+                                VStack(spacing: 4) {
+                                    ZStack {
+                                        Circle()
+                                            .fill(Theme.Personal.chip)
+                                            .frame(width: 40, height: 40)
+                                            .overlay(Circle().strokeBorder(Theme.Personal.chipEdge, lineWidth: 0.5))
+                                        Image(systemName: "desktopcomputer")
+                                            .font(.system(size: 15, weight: .medium))
+                                            .foregroundStyle(Theme.Text.primary)
+                                    }
+                                    Text(host.name)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(Theme.Text.primary)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Theme.Personal.glass, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5))
+                                }
                             }
-                            Text(host.name)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(Theme.Text.primary)
-                                .lineLimit(1)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Theme.Personal.glass, in: Capsule())
-                                .overlay(Capsule().strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5))
+                            .buttonStyle(TactilePressableStyle(pressedScale: 0.94))
+                            .offset(x: CGFloat(cos(angle)) * orbitRadius + driftX, y: CGFloat(sin(angle)) * orbitRadius + driftY)
                         }
                     }
-                    .buttonStyle(.plain)
-                    .offset(x: CGFloat(cos(angle)) * orbitRadius, y: CGFloat(sin(angle)) * orbitRadius)
                 }
             }
             .frame(height: 224)
@@ -383,7 +394,7 @@ struct OrbitalPairingView: View {
                             shortCodeDigits = cleaned
                         }
                         if !cleaned.isEmpty {
-                            UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.45 + Double(cleaned.count) * 0.09)
+                            SunnyHaptics.rigidLatch(intensity: min(1.0, 0.45 + Double(cleaned.count) * 0.09))
                         }
                         if cleaned.count == 6 && !store.isUIAuditFixtureMode {
                             shortCodeFocused = false
@@ -395,23 +406,35 @@ struct OrbitalPairingView: View {
                     ForEach(0..<6, id: \.self) { idx in
                         let ch = digitAt(idx)
                         let filled = ch != nil
-                        Text(ch ?? "·")
-                            .font(.title3.monospaced().weight(.semibold))
-                            .foregroundStyle(filled ? Theme.Text.primary : Theme.Text.tertiary)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 46)
-                            .background(
-                                filled ? Theme.Personal.chip : Theme.Personal.well,
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(
-                                        filled ? Theme.Palette.primary : Theme.Personal.glassEdge,
-                                        lineWidth: filled ? 1.0 : 0.5
-                                    )
-                            )
-                            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: filled)
+                        let isFocusedSlot = !filled && idx == shortCodeDigits.count && (shortCodeFocused || store.isUIAuditFixtureMode)
+                        ZStack(alignment: .bottom) {
+                            Text(ch ?? (isFocusedSlot ? "" : "·"))
+                                .font(.title3.monospaced().weight(.semibold))
+                                .foregroundStyle(filled ? Theme.Text.primary : Theme.Text.tertiary)
+                                .scaleEffect(filled ? 1.0 : 0.86)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            if isFocusedSlot {
+                                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                                    .fill(Theme.Palette.primary)
+                                    .frame(width: 12, height: 1.8)
+                                    .padding(.bottom, 9)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .background(
+                            filled ? Theme.Personal.chip : (isFocusedSlot ? Theme.Personal.glass : Theme.Personal.well),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(
+                                    isFocusedSlot ? Theme.Palette.primary : (filled ? Theme.Palette.primary.opacity(0.65) : Theme.Personal.glassEdge),
+                                    lineWidth: isFocusedSlot ? 1.25 : (filled ? 0.75 : 0.5)
+                                )
+                        )
+                        .animation(MotionTokens.resolve(MotionTokens.tactileRelease, reduceMotion: reduceMotion), value: filled)
+                        .animation(MotionTokens.resolve(MotionTokens.microTap, reduceMotion: reduceMotion), value: isFocusedSlot)
                         if idx == 2 {
                             Text("-")
                                 .font(.headline.monospaced())
@@ -419,11 +442,12 @@ struct OrbitalPairingView: View {
                         }
                     }
                 }
+                .modifier(ShortCodeErrorShake(animatableData: shortCodeShakeCount))
                 .contentShape(Rectangle())
                 .onTapGesture { shortCodeFocused = true }
             }
 
-            Text("输入电脑端生成的 6 位短码（XXX-XXX），满 6 位自动完成 Sunny 双星对接。")
+            Text("输入电脑端 Sunny 生成的 6 位短码（XXX-XXX），满 6 位自动完成双层设备校验与配对握手。")
                 .font(.caption2)
                 .foregroundStyle(Theme.Text.secondary)
         }
@@ -574,7 +598,7 @@ struct OrbitalPairingView: View {
                     orbFusionFace(hostLabel: hostLabel).transition(.opacity)
                 }
             }
-            .animation(.easeInOut(duration: 0.35), value: waveRevealed)
+            .animation(MotionTokens.resolve(MotionTokens.settleSpring, reduceMotion: reduceMotion), value: waveRevealed)
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         } else {
             DistortionWave(
@@ -710,6 +734,10 @@ struct OrbitalPairingView: View {
         } else {
             stage = .orbitalField
             shortCodeDigits = ""
+            SunnyHaptics.notify(.error)
+            withAnimation(MotionTokens.resolve(MotionTokens.snappySpring, reduceMotion: reduceMotion)) {
+                shortCodeShakeCount += 1
+            }
             errorMessage = result.errorMessage ?? "6 位短码无效或已过期。"
         }
     }
@@ -777,11 +805,11 @@ struct OrbitalPairingView: View {
             try? await Task.sleep(nanoseconds: 250_000_000)
             waveRevealed = true
         } else {
-            withAnimation(.spring(response: 0.55, dampingFraction: 0.72)) {
+            withAnimation(MotionTokens.orbitalMerge) {
                 orbMergeProgress = 1.0
             }
-            try? await Task.sleep(nanoseconds: 620_000_000)
-            withAnimation(.easeInOut(duration: 0.72)) {
+            try? await Task.sleep(nanoseconds: 580_000_000)
+            withAnimation(MotionTokens.settleSpring) {
                 waveRevealed = true
             }
         }
@@ -835,7 +863,16 @@ struct OrbitalPairingView: View {
             let player = try engine.makePlayer(with: pattern)
             try player.start(atTime: CHHapticTimeImmediate)
         } catch {
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            SunnyHaptics.notify(.success)
         }
+    }
+}
+
+private struct ShortCodeErrorShake: GeometryEffect {
+    var animatableData: CGFloat
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let translation = 7.0 * sin(animatableData * .pi * 4.0)
+        return ProjectionTransform(CGAffineTransform(translationX: translation, y: 0))
     }
 }

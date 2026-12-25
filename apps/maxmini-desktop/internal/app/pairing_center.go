@@ -57,7 +57,9 @@ func (a *App) viewPairingCenter(c *ui.Context, p Palette) {
 
 				// Hero QR + 6-digit code card
 				ui.Row(c).FillWidth().Padding(20).Radius(16).Background(p.Card).Border(1, p.CardEdge).Gap(22).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(156, 156).Radius(12).Background(ui.Hex("#ffffff")).Center().Padding(8).Children(func() {
+					ui.Box(c.Key(fmt.Sprintf("qr-tray-%d", a.pairRefreshCount))).Size(156, 156).Radius(12).Background(ui.Hex("#ffffff")).Center().Padding(8).
+						Transition(ui.ElementTransition{Enter: &ui.Motion{Scale: 0.94, Opacity: 0.65}, Animation: &MotionTactileSpring}).
+						Children(func() {
 						if bm := a.ensureQRBitmap(a.pairingBundle.PairingURI); bm != nil {
 							ui.Image(c, bm).Size(140, 140)
 						} else {
@@ -71,7 +73,11 @@ func (a *App) viewPairingCenter(c *ui.Context, p Palette) {
 							code = "--- ---"
 						}
 						ui.Text(c, "6-Digit Magnet Short Code").FontSize(11.5).FontWeight(500).TextColor(p.MutedFg)
-						ui.Text(c, code).FontSize(32).Bold().LetterSpacing(2).TextColor(p.Foreground)
+						ui.Box(c.Key(fmt.Sprintf("code-pop-%d", a.pairRefreshCount))).
+							Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 4, Scale: 0.96, Opacity: 0.6}, Animation: &MotionTactileSpring}).
+							Children(func() {
+								ui.Text(c, code).FontSize(32).Bold().LetterSpacing(2).TextColor(p.Foreground)
+							})
 						lan := a.pairingBundle.LanAddress
 						if lan == "" {
 							lan = a.hostHealth.LanAddress
@@ -82,6 +88,7 @@ func (a *App) viewPairingCenter(c *ui.Context, p Palette) {
 						ui.Text(c, "LAN Direct · http://"+lan).FontSize(12).TextColor(p.SecondaryFg)
 						ui.Row(c).Gap(8).PaddingY(2).Children(func() {
 							if solidPillButton(c, "pair-refresh", "Refresh Code & QR", true, false, p).Clicked() {
+								a.pairRefreshCount++
 								go a.refreshPairingBundle()
 							}
 							if solidPillButton(c, "pair-copy-uri", "Copy URI", false, a.pairingBundle.PairingURI == "", p).Clicked() {

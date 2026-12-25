@@ -1,6 +1,10 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	"math"
+
+	"github.com/egoist/mygo/ui"
+)
 
 // Pure-GPU 1.35px anti-aliased vector icons (zero Unicode/emoji clutter, zero external font dependency).
 
@@ -166,31 +170,57 @@ func drawIconWinClose(p *ui.Painter, r ui.Rect, col ui.Color) {
 	p.StrokePolyline([][2]float32{{cx + 4.5, cy - 4.5}, {cx - 4.5, cy + 4.5}}, 1.25, col)
 }
 
-// drawIconSunny renders the original Maxmini Sunny emblem: minimalist solar halo ring,
-// crisp 4-point starburst core, and balanced cardinal/diagonal corona rays (matching iOS Dock style).
+// drawIconSunny renders the original Sunny emblem at rest (0 rad ray rotation).
 func drawIconSunny(p *ui.Painter, r ui.Rect, col ui.Color) {
+	drawIconSunnyRotated(p, r, col, 0)
+}
+
+// drawIconSunnyRotated renders the upgraded 12-vertex astroid star core,
+// solar orbit halo ring (>= 1.5px negative-space channel), and 8 rotated corona rays.
+func drawIconSunnyRotated(p *ui.Painter, r ui.Rect, col ui.Color, rayAngleRad float64) {
 	cx, cy := r.X+r.W*0.5, r.Y+r.H*0.5
-	// Outer minimalist solar halo ring
-	halo := r.W * 0.30
-	p.Stroke(ui.Rect{X: cx - halo, Y: cy - halo, W: halo * 2, H: halo * 2}, col, halo, 1.3)
-	// 4-point starburst core inside the halo
-	star := r.W * 0.17
-	p.Line(cx, cy-star, cx, cy+star, 1.25, col)
-	p.Line(cx-star, cy, cx+star, cy, 1.25, col)
-	p.FillCircle(cx, cy, 1.25, col)
-	// Crisp cardinal & diagonal solar corona rays
-	inner := r.W * 0.38
-	outer := r.W * 0.48
-	p.Line(cx, cy-inner, cx, cy-outer, 1.25, col)
-	p.Line(cx, cy+inner, cx, cy+outer, 1.25, col)
-	p.Line(cx-inner, cy, cx-outer, cy, 1.25, col)
-	p.Line(cx+inner, cy, cx+outer, cy, 1.25, col)
-	dIn := inner * 0.72
-	dOut := outer * 0.72
-	p.Line(cx-dIn, cy-dIn, cx-dOut, cy-dOut, 1.15, col)
-	p.Line(cx+dIn, cy-dIn, cx+dOut, cy-dOut, 1.15, col)
-	p.Line(cx-dIn, cy+dIn, cx-dOut, cy+dOut, 1.15, col)
-	p.Line(cx+dIn, cy+dIn, cx+dOut, cy+dOut, 1.15, col)
+	// 1. 4-point astroid star core (crisp pinched waist instead of '+' crosshair)
+	tip := r.W * 0.165
+	waist := r.W * 0.048
+	starPts := [][2]float32{
+		{cx, cy - tip}, {cx + waist, cy - waist},
+		{cx + tip, cy}, {cx + waist, cy + waist},
+		{cx, cy + tip}, {cx - waist, cy + waist},
+		{cx - tip, cy}, {cx - waist, cy - waist},
+		{cx, cy - tip},
+	}
+	p.StrokePolyline(starPts, 1.15, col)
+	p.FillCircle(cx, cy, waist*1.15, col)
+
+	// 2. Solar orbit halo ring (clear >= 1.5px negative-space channel)
+	halo := r.W * 0.285
+	p.Stroke(ui.Rect{X: cx - halo, Y: cy - halo, W: halo * 2, H: halo * 2}, col, halo, 1.25)
+
+	// 3. 8 rotated sunray ticks
+	for i := 0; i < 8; i++ {
+		ang := float64(i)*(math.Pi/4.0) + rayAngleRad
+		cs, sn := float32(math.Cos(ang)), float32(math.Sin(ang))
+		inner, outer := r.W*0.385, r.W*0.485
+		if i%2 == 1 {
+			inner, outer = r.W*0.400, r.W*0.465
+		}
+		p.Line(cx+cs*inner, cy+sn*inner, cx+cs*outer, cy+sn*outer, 1.2, col)
+	}
+}
+
+// drawIconChevronRotated draws a chevron smoothly rotated by deg degrees (0 = right, 90 = down).
+func drawIconChevronRotated(p *ui.Painter, r ui.Rect, col ui.Color, deg float64) {
+	cx, cy := r.X+r.W*0.5, r.Y+r.H*0.5
+	rad := deg * math.Pi / 180.0
+	cs, sn := float32(math.Cos(rad)), float32(math.Sin(rad))
+	rot := func(dx, dy float32) [2]float32 {
+		return [2]float32{cx + dx*cs - dy*sn, cy + dx*sn + dy*cs}
+	}
+	p.StrokePolyline([][2]float32{
+		rot(-2.0, -3.4),
+		rot(2.0, 0),
+		rot(-2.0, 3.4),
+	}, 1.35, col)
 }
 
 // drawIconWand renders a clean diagonal magic wand with a 4-point star glint at the tip.

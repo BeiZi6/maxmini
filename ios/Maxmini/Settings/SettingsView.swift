@@ -15,7 +15,14 @@ struct SettingsView: View {
         "https://raw.githubusercontent.com/BeiZi6/maxmini/main/sidestore/sidestore-source.json"
 
     private var currentIOSVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.2.5"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.2.6"
+    }
+
+    private func sectionEyebrow(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(Theme.Text.secondary)
+            .textCase(nil)
     }
 
     private var enabledUtilityFeatureCount: Int {
@@ -89,13 +96,13 @@ struct SettingsView: View {
                     .tint(Theme.Status.done)
                     .accessibilityIdentifier("settings.toggle.marqueeVoiceListening")
                 } header: {
-                    Text("外观与动效 · Appearance & Effects")
+                    sectionEyebrow("外观与动效 · Appearance & Motion")
                 } footer: {
                     Text("静止与浏览页面时跑马灯始终彻底隐藏（零常驻光效、零着色器耗电），活跃瞬间结束后立即平滑淡出。")
                 }
                 .listRowBackground(Theme.Surface.cell)
 
-                Section("Models & Intelligence") {
+                Section {
                     NavigationLink {
                         UtilityModelSettingsView()
                             .environment(store)
@@ -113,10 +120,12 @@ struct SettingsView: View {
                             .font(.footnote.monospaced())
                             .foregroundStyle(Theme.Text.secondary)
                     }
+                } header: {
+                    sectionEyebrow("模型与智能 · Models & Intelligence")
                 }
                 .listRowBackground(Theme.Surface.cell)
 
-                Section("Host Capabilities & Decoupled Updates") {
+                Section {
                     NavigationLink {
                         DynamicCapabilitiesView()
                             .environment(store)
@@ -180,10 +189,12 @@ struct SettingsView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                } header: {
+                    sectionEyebrow("宿主机与热更新 · Host & Updates")
                 }
                 .listRowBackground(Theme.Surface.cell)
 
-                Section("Connection & Fallback Channels") {
+                Section {
                     Button {
                         dismiss()
                         store.showPairingSheet = true
@@ -207,13 +218,17 @@ struct SettingsView: View {
                             }
                         }
                     }
+                } header: {
+                    sectionEyebrow("连接与备用通道 · Connection & Fallback")
                 }
                 .listRowBackground(Theme.Surface.cell)
 
-                Section("Legal & Open Source") {
+                Section {
                     NavigationLink("Open Source Notices & Licenses") {
                         OpenSourceNoticesView()
                     }
+                } header: {
+                    sectionEyebrow("开源许可 · Legal & Open Source")
                 }
                 .listRowBackground(Theme.Surface.cell)
             }

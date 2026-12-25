@@ -210,33 +210,35 @@ struct ApprovalWaveCard: View {
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(
-                    isApprovedReceipt ? Theme.Personal.glassEdge : Theme.Status.waiting.opacity(0.40),
-                    lineWidth: 1
+                    isApprovedReceipt ? Theme.Personal.glassEdge : Theme.Status.waiting.opacity(0.32),
+                    lineWidth: 0.5
                 )
         )
         .overlay(alignment: .bottom) {
             if !isApprovedReceipt {
                 HStack(spacing: 8) {
                     Button {
+                        SunnyHaptics.rigidLatch(intensity: 0.72)
                         decisionLabel = "Denied"
                         onDecide("deny")
                         isApprovedReceipt = true
                     } label: {
                         Text("Deny")
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Theme.Text.primary)
+                            .foregroundStyle(Theme.Status.failed)
                             .frame(maxWidth: .infinity)
                             .frame(height: 40)
-                            .background(Theme.Personal.chip, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .background(Theme.Status.failed.opacity(0.08), in: Capsule())
                             .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5)
+                                Capsule()
+                                    .strokeBorder(Theme.Status.failed.opacity(0.32), lineWidth: 0.5)
                             )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactilePressableStyle(pressedScale: 0.96))
                     .accessibilityIdentifier("approval.button.deny")
 
                     Button {
+                        SunnyHaptics.rigidLatch(intensity: 0.80)
                         decisionLabel = "Always Allowed"
                         onDecide("allowAlways")
                         isApprovedReceipt = true
@@ -246,16 +248,17 @@ struct ApprovalWaveCard: View {
                             .foregroundStyle(Theme.Text.primary)
                             .frame(maxWidth: .infinity)
                             .frame(height: 40)
-                            .background(Theme.Personal.chip, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .background(Theme.Palette.secondary, in: Capsule())
                             .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                Capsule()
                                     .strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5)
                             )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactilePressableStyle(pressedScale: 0.96))
                     .accessibilityIdentifier("approval.button.always")
 
                     Button {
+                        SunnyHaptics.rigidLatch(intensity: 0.90)
                         decisionLabel = "Approved Once"
                         onDecide("allowOnce")
                         isApprovedReceipt = true
@@ -265,9 +268,9 @@ struct ApprovalWaveCard: View {
                             .foregroundStyle(Theme.Palette.primaryForeground)
                             .frame(maxWidth: .infinity)
                             .frame(height: 40)
-                            .background(Theme.Palette.primary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .background(Theme.Palette.primary, in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactilePressableStyle(pressedScale: 0.96))
                     .accessibilityIdentifier("approval.button.allowOnce")
                 }
                 .padding(.horizontal, 16)

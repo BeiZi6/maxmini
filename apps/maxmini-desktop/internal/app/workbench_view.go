@@ -133,15 +133,35 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 	})
 }
 
+func (a *App) hasActiveStream() bool {
+	if a.optimizing {
+		return true
+	}
+	for _, m := range a.messages {
+		if m.Streaming {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) viewSpaceCardInProgress(c *ui.Context, p Palette, sp hostclient.SpaceCard) {
 	selected := a.activeSpaceID == sp.SpaceID
-	cardBg := p.RecessedWell
-	borderCol := p.Hairline
+	card := ui.Column(c.Key("space-"+sp.SpaceID)).FillWidth().Padding(12).Radius(14).Gap(8)
+	targetBg := p.RecessedWell
+	targetBorder := p.Hairline
 	if selected {
-		cardBg = p.CardHover
-		borderCol = p.Border
+		targetBg = p.CardHover
+		targetBorder = p.Border
+	} else if card.Hovered() {
+		targetBg = p.CardHover
 	}
-	ui.Column(c.Key("space-"+sp.SpaceID)).FillWidth().Padding(12).Radius(14).Background(cardBg).Border(1, borderCol).Gap(8).Children(func() {
+	cardBg := card.AnimateColor("card-bg", targetBg, MotionColorFade)
+	borderCol := card.AnimateColor("card-border", targetBorder, MotionColorFade)
+	card.Background(cardBg).Border(1, borderCol).Children(func() {
+		if selected {
+			ui.Box(c.Key("sel-bar-"+sp.SpaceID)).Absolute().Left(3).Top(13).Size(2.5, 18).Radius(1.5).Background(p.Primary)
+		}
 		hdr := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
 		if hdr.Clicked() {
 			a.switchActiveSession(sp.SpaceID, "bunny-main")
@@ -181,19 +201,23 @@ func (a *App) viewSpaceCardInProgress(c *ui.Context, p Palette, sp hostclient.Sp
 				if tog.Clicked() {
 					a.endedOpen[sp.SpaceID] = !open
 				}
+				chevTarget := float32(0)
+				if open {
+					chevTarget = 90
+				}
+				chevDeg := tog.AnimateTo("ended-chev", chevTarget, MotionSnappySpring)
+				applyTactileButtonPose(tog, false, 0.985)
 				tog.Children(func() {
 					ui.Text(c, fmt.Sprintf("Ended · %d", len(sp.EndedTasks))).FontSize(11.5).FontWeight(500).TextColor(p.SecondaryFg)
 					ui.Box(c).Size(12, 12).Draw(func(pt *ui.Painter, r ui.Rect) {
-						if open {
-							drawIconChevronDown(pt, r, p.MutedFg)
-						} else {
-							drawIconChevronRight(pt, r, p.MutedFg)
-						}
+						drawIconChevronRotated(pt, r, p.MutedFg, float64(chevDeg))
 					})
 					ui.Spacer(c)
 				})
 				if open {
-					ui.Column(c).FillWidth().PaddingX(9).PaddingY(4).Gap(2).Children(func() {
+					ui.Column(c.Key("ended-list-"+sp.SpaceID)).FillWidth().PaddingX(9).PaddingY(4).Gap(2).
+						Transition(ui.ElementTransition{Enter: &ui.Motion{Collapse: true}, Exit: &ui.Motion{Collapse: true}, Animation: &MotionMorphSpring}).
+						Children(func() {
 						for _, t := range sp.EndedTasks {
 							erow := ui.Row(c.Key("et-"+t.SessionID)).FillWidth().PaddingX(6).PaddingY(4).Radius(6).AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
 							if erow.Hovered() {
@@ -234,12 +258,18 @@ func (a *App) viewTaskTreeRow(c *ui.Context, p Palette, spaceID string, task hos
 			pt.Line(r.X+3.5, r.Y+r.H*0.5, r.X+10, r.Y+r.H*0.5, 1.0, p.TreeLine)
 			cx, cy := r.X+15.5, r.Y+r.H*0.5
 			if isRunning {
-				phase := float64(pt.Now().UnixMilli()%1400) / 1400.0 * 2 * math.Pi
-				alpha := float32(0.45 + 0.40*math.Sin(phase))
-				pt.Stroke(ui.Rect{X: cx - 4, Y: cy - 4, W: 8, H: 8}, ui.RGBA(p.SecondaryFg.R, p.SecondaryFg.G, p.SecondaryFg.B, alpha), 4, 1.15)
-				pt.FillCircle(cx, cy, 1.5, p.Foreground)
-				pt.AnimationFrameRate(24)
-				pt.AnimationFrame()
+				if a.hasActiveStream() {
+					phase := float64(pt.Now().UnixMilli()%1400) / 1400.0 * 2 * math.Pi
+					alpha := float32(0.45 + 0.40*math.Sin(phase))
+					pt.Stroke(ui.Rect{X: cx - 4, Y: cy - 4, W: 8, H: 8}, ui.RGBA(p.Green.R, p.Green.G, p.Green.B, alpha), 4, 1.15)
+					pt.FillCircle(cx, cy, 1.6, p.Green)
+					pt.AnimationFrameRate(24)
+					pt.AnimationFrame()
+				} else {
+					// Zero-wakeup crisp static double ring when host is idle (0.0% CPU)
+					pt.Stroke(ui.Rect{X: cx - 4, Y: cy - 4, W: 8, H: 8}, p.Green, 4, 1.15)
+					pt.FillCircle(cx, cy, 1.6, p.Foreground)
+				}
 			} else {
 				pt.Stroke(ui.Rect{X: cx - 4, Y: cy - 4, W: 8, H: 8}, p.Amber, 4, 1.15)
 			}

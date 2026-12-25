@@ -1,10 +1,12 @@
 import SwiftUI
 import ThinkingOrbsKit
 
-/// Maxmini "My items" Workbench combining Bunny Workbench's 4-layer hierarchy with
+/// Sunny "My items" Workbench combining Bunny Workbench's 4-layer hierarchy with
 /// Alma's authentic monochrome hairline design system (`Theme.swift` / `PersonalGlass`).
 struct WorkbenchView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var headerActionSize: CGFloat = 34
 
     @State private var searchText = ""
     @State private var isSearching = false
@@ -37,11 +39,11 @@ struct WorkbenchView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Theme.Surface.background.ignoresSafeArea()
+            Theme.Surface.workbenchCanvas.ignoresSafeArea()
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    Color.clear.frame(height: 54)
+                    Color.clear.frame(height: 56)
 
                     // Header row matching reference screenshot & Alma typography
                     HStack(spacing: 12) {
@@ -52,25 +54,29 @@ struct WorkbenchView: View {
                         Spacer()
 
                         Button {
-                            withAnimation(.snappy) { isSearching.toggle() }
+                            SunnyHaptics.lightTap()
+                            withAnimation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion)) {
+                                isSearching.toggle()
+                            }
                         } label: {
                             Image(systemName: "magnifyingglass")
-                                .font(.system(size: 16, weight: .medium))
+                                .font(.body.weight(.medium))
                                 .foregroundStyle(Theme.Palette.control)
-                                .frame(width: 34, height: 34)
+                                .frame(width: headerActionSize, height: headerActionSize)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactilePressableStyle(pressedScale: 0.92))
 
                         Button {
+                            SunnyHaptics.lightTap()
                             store.activeSpaceId = nil
                             store.selectedTab = .sunny
                         } label: {
                             Image(systemName: "plus")
-                                .font(.system(size: 17, weight: .medium))
+                                .font(.body.weight(.medium))
                                 .foregroundStyle(Theme.Palette.control)
-                                .frame(width: 34, height: 34)
+                                .frame(width: headerActionSize, height: headerActionSize)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactilePressableStyle(pressedScale: 0.92))
                     }
                     .padding(.horizontal, Theme.Spacing.gutter)
 
@@ -120,7 +126,8 @@ struct WorkbenchView: View {
                                 space: space,
                                 isCollapsed: collapsedSpaces.contains(space.spaceId),
                                 onToggleCollapse: {
-                                    withAnimation(.snappy(duration: 0.24)) {
+                                    SunnyHaptics.lightTap()
+                                    withAnimation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion)) {
                                         if collapsedSpaces.contains(space.spaceId) {
                                             collapsedSpaces.remove(space.spaceId)
                                         } else {
@@ -190,21 +197,49 @@ struct WorkbenchView: View {
                                     .padding(.vertical, 13)
                                     .almaCard(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(TactilePressableStyle(pressedScale: 0.978, triggerHaptic: true))
                             }
                         }
                         .padding(.horizontal, Theme.Spacing.gutter)
                     }
 
-                    Spacer(minLength: 32)
+                    Spacer(minLength: 104)
                 }
             }
             .scrollEdgeEffectStyle(.soft, for: .top)
             .refreshable {
                 await store.connectAndSync()
             }
+            .overlay(alignment: .bottom) {
+                LinearGradient(
+                    stops: [
+                        .init(color: Theme.Surface.workbenchCanvas.opacity(0.0), location: 0.0),
+                        .init(color: Theme.Surface.workbenchCanvas.opacity(0.92), location: 0.45),
+                        .init(color: Theme.Surface.workbenchCanvas, location: 0.72),
+                        .init(color: Theme.Surface.workbenchCanvas, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 92)
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+            }
 
             topGlassHeader
+                .background {
+                    LinearGradient(
+                        stops: [
+                            .init(color: Theme.Surface.workbenchCanvas, location: 0.0),
+                            .init(color: Theme.Surface.workbenchCanvas.opacity(0.95), location: 0.72),
+                            .init(color: Theme.Surface.workbenchCanvas.opacity(0.0), location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+                }
         }
         .sheet(item: $selectedSpaceForEnded) { space in
             NavigationStack {
@@ -367,7 +402,7 @@ struct WorkbenchView: View {
                     .padding(.vertical, 9)
                     .almaCard(RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactilePressableStyle(pressedScale: 0.978, triggerHaptic: true))
                 .accessibilityIdentifier("workbench.pending.approval")
             }
 
@@ -392,7 +427,7 @@ struct WorkbenchView: View {
                     .padding(.vertical, 9)
                     .almaCard(RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactilePressableStyle(pressedScale: 0.978, triggerHaptic: true))
                 .accessibilityIdentifier("workbench.pending.questionnaire")
             }
         }
@@ -409,49 +444,70 @@ private struct WorkbenchSpaceCard: View {
     let onTapEnded: () -> Void
     let onOpenRemoteWindow: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .subheadline) private var rowOrbSize: CGFloat = 15
+    @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 52
+
+    private var headerTitleButton: some View {
+        Button(action: onToggleCollapse) {
+            HStack(spacing: 4) {
+                Text(space.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.Text.primary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .multilineTextAlignment(.leading)
+                    .layoutPriority(1)
+                Text("· \(space.totalTaskCount)")
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.Text.secondary)
+                    .fixedSize()
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.Text.tertiary)
+                    .rotationEffect(.degrees(isCollapsed ? -90 : 0))
+                    .animation(MotionTokens.resolve(MotionTokens.snappySpring, reduceMotion: reduceMotion), value: isCollapsed)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("workbench.collapse.\(space.spaceId)")
+    }
+
+    private var headerStatusMeta: some View {
+        HStack(spacing: 5) {
+            if space.runningCount > 0 || space.awaitingCount > 0 {
+                SunnyOrbView(
+                    orbState: space.awaitingCount > 0 ? .awaiting : .weaving,
+                    size: .px20,
+                    displaySize: 13
+                )
+                Text(space.awaitingCount > 0 ? "\(space.awaitingCount) awaiting" : "\(space.runningCount) running")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(space.awaitingCount > 0 ? Theme.Status.waiting : Theme.Text.secondary)
+                    .fixedSize()
+            }
+            Text(relativeTimeLabel(space.lastActivityAtMs))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(Theme.Text.tertiary)
+                .fixedSize()
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Layer 1: Item header + running count + relative time
-            HStack(alignment: .center, spacing: 6) {
-                Button(action: onToggleCollapse) {
-                    HStack(spacing: 4) {
-                        Text(space.name)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.Text.primary)
-                            .lineLimit(1)
-                            .layoutPriority(1)
-                        Text("· \(space.totalTaskCount)")
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.Text.secondary)
-                            .fixedSize()
-                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Theme.Text.tertiary)
-                    }
+            // Layer 1: Adaptive item header + running count + relative time (wraps cleanly at AX large type)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 6) {
+                    headerTitleButton
+                    Spacer(minLength: 6)
+                    headerStatusMeta
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("workbench.collapse.\(space.spaceId)")
-
-                Spacer(minLength: 6)
-
-                HStack(spacing: 5) {
-                    if space.runningCount > 0 || space.awaitingCount > 0 {
-                        SunnyOrbView(
-                            orbState: space.awaitingCount > 0 ? .awaiting : .weaving,
-                            size: .px20,
-                            displaySize: 13
-                        )
-                        Text(space.awaitingCount > 0 ? "\(space.awaitingCount) awaiting" : "\(space.runningCount) running")
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(space.awaitingCount > 0 ? Theme.Status.waiting : Theme.Text.secondary)
-                            .fixedSize()
-                    }
-                    Text(relativeTimeLabel(space.lastActivityAtMs))
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.Text.tertiary)
-                        .fixedSize()
+                VStack(alignment: .leading, spacing: 5) {
+                    headerTitleButton
+                    headerStatusMeta
                 }
             }
 
@@ -461,7 +517,7 @@ private struct WorkbenchSpaceCard: View {
                     Text(space.latestProgress)
                         .font(.footnote)
                         .foregroundStyle(Theme.Palette.foreground2)
-                        .lineLimit(2)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -479,22 +535,23 @@ private struct WorkbenchSpaceCard: View {
                                 } label: {
                                     HStack(spacing: 4) {
                                         Image(systemName: "arrow.turn.down.right")
-                                            .font(.system(size: 10))
+                                            .font(.caption2)
                                             .foregroundStyle(Theme.Text.secondary)
                                         Text(step)
                                             .font(.caption)
                                             .foregroundStyle(Theme.Palette.foreground2)
                                             .lineLimit(1)
                                     }
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5.5)
                                     .background(Theme.Personal.well, in: Capsule())
                                     .overlay(Capsule().strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5))
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(TactilePressableStyle(pressedScale: 0.96, triggerHaptic: true))
                             }
                         }
                     }
+                    .padding(.bottom, 2)
                 }
 
                 // Layer 3: Nested active subtask tree inside recessed well (continuous 1pt trunk line)
@@ -507,20 +564,20 @@ private struct WorkbenchSpaceCard: View {
                             } label: {
                                 HStack(alignment: .center, spacing: 10) {
                                     SubtaskTreeBranch(isFirst: idx == 0, isLast: isLast)
-                                        .frame(width: 14, height: 52)
+                                        .frame(width: 14, height: rowHeight)
 
-                                    SunnyOrbView(orbState: task.orbState, size: .px20, displaySize: 15)
+                                    SunnyOrbView(orbState: task.orbState, size: .px20, displaySize: min(rowOrbSize, 22))
 
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(task.title)
                                             .font(.subheadline.weight(.medium))
                                             .foregroundStyle(Theme.Text.primary)
-                                            .lineLimit(1)
+                                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
 
                                         if let deliverable = task.latestDeliverableName, !deliverable.isEmpty {
                                             HStack(spacing: 4) {
                                                 Image(systemName: "doc.text")
-                                                    .font(.system(size: 10))
+                                                    .font(.caption2)
                                                 Text(deliverable)
                                                     .font(.caption)
                                                     .lineLimit(1)
@@ -543,7 +600,17 @@ private struct WorkbenchSpaceCard: View {
                                 }
                                 .padding(.horizontal, 12)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactilePressableStyle(pressedScale: 0.982, triggerHaptic: true))
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .opacity.combined(with: .offset(y: 8))
+                            )
+                            .animation(
+                                MotionTokens.resolve(MotionTokens.settleSpring, reduceMotion: reduceMotion)
+                                    .delay(reduceMotion ? 0 : MotionTokens.staggerDelay(index: idx)),
+                                value: isCollapsed
+                            )
                         }
                     }
                     .padding(.vertical, 4)
@@ -558,7 +625,7 @@ private struct WorkbenchSpaceCard: View {
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(Theme.Text.secondary)
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.caption2.weight(.semibold))
                                 .foregroundStyle(Theme.Text.tertiary)
                             Spacer()
                         }
@@ -566,7 +633,7 @@ private struct WorkbenchSpaceCard: View {
                         .padding(.vertical, 9)
                         .background(Theme.Personal.well, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactilePressableStyle(pressedScale: 0.978, triggerHaptic: true))
                     .accessibilityIdentifier("workbench.ended.\(space.spaceId)")
                 }
             }
@@ -576,16 +643,21 @@ private struct WorkbenchSpaceCard: View {
     }
 }
 
-/// Continuous 1pt trunk + curved elbow branch matching reference screenshot pixel-for-pixel.
+/// Continuous 1pt trunk + 4pt curved elbow branch anchored strictly to the Orb vertical center.
 private struct SubtaskTreeBranch: View {
     let isFirst: Bool
     let isLast: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var strokeColor: Color {
+        colorScheme == .dark ? Theme.Palette.border : Color(red: 0.784, green: 0.784, blue: 0.824)
+    }
 
     var body: some View {
         Canvas { ctx, size in
-            let x: CGFloat = 4
+            let x: CGFloat = 4.5
             let midY = size.height * 0.5
-            let radius: CGFloat = 6
+            let radius: CGFloat = 4.0
             let startY: CGFloat = isFirst ? 8 : 0
 
             var path = Path()
@@ -593,18 +665,20 @@ private struct SubtaskTreeBranch: View {
             if isLast {
                 path.addLine(to: CGPoint(x: x, y: max(startY, midY - radius)))
                 path.addQuadCurve(
-                    to: CGPoint(x: size.width, y: midY),
+                    to: CGPoint(x: x + radius, y: midY),
                     control: CGPoint(x: x, y: midY)
                 )
+                path.addLine(to: CGPoint(x: size.width, y: midY))
             } else {
                 path.addLine(to: CGPoint(x: x, y: size.height))
                 path.move(to: CGPoint(x: x, y: max(startY, midY - radius)))
                 path.addQuadCurve(
-                    to: CGPoint(x: size.width, y: midY),
+                    to: CGPoint(x: x + radius, y: midY),
                     control: CGPoint(x: x, y: midY)
                 )
+                path.addLine(to: CGPoint(x: size.width, y: midY))
             }
-            ctx.stroke(path, with: .color(Theme.Palette.border), lineWidth: 1.0)
+            ctx.stroke(path, with: .color(strokeColor), lineWidth: 1.0)
         }
     }
 }
@@ -685,14 +759,16 @@ private struct TaskSessionDetailSheet: View {
                 }
                 .onChange(of: scrollActionToken) { _, _ in
                     guard let target = pendingScrollTarget else { return }
-                    withAnimation(.easeInOut(duration: 0.28)) {
+                    withAnimation(MotionTokens.criticallyDamped) {
                         proxy.scrollTo(target.id, anchor: target.anchor)
                     }
                 }
             }
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    SmartScrollJumpButton(
+                    HStack {
+                        Spacer(minLength: 0)
+                        SmartScrollJumpButton(
                         metrics: scrollMetrics,
                         latestReplyOverflowsViewport: latestBlockHeight > max(scrollMetrics.containerHeight * 0.65, 220),
                         hasAssistantReply: true,
@@ -709,6 +785,8 @@ private struct TaskSessionDetailSheet: View {
                             scrollActionToken = UUID()
                         }
                     )
+                    }
+                    .padding(.horizontal, Theme.Spacing.gutter)
 
                     HStack(spacing: 10) {
                         Button {

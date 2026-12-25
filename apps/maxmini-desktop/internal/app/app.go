@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,7 +22,7 @@ import (
 )
 
 const (
-	DesktopVersion = "0.2.5"
+	DesktopVersion = "0.2.6"
 	AppIdentifier  = "app.maxmini.desktop"
 )
 
@@ -91,6 +92,8 @@ type App struct {
 	draftAttachments []string
 	lastUpClickAt    time.Time
 	optimizing       bool
+	sunnyTabSpinCount int
+	pairRefreshCount  int
 	chatInputHandle         ui.Handle
 	clipboardMarkdownReader func(fallbackPlain func() string) (string, bool)
 
@@ -353,43 +356,54 @@ func (a *App) View(c *ui.Context) {
 
 func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 	ui.Row(c).FillWidth().Height(46).PaddingStart(18).PaddingEnd(0).AlignItems(ui.Center).DragWindow().Children(func() {
-		// Left: Current conversation / view title
-		viewTitle := "Sunny"
-		switch a.activeTab {
-		case TabChat:
+		// Left: Single-line conversation title in Chat; concise eyebrow on subpages (eliminates duplicate H1)
+		if a.activeTab == TabChat {
+			viewTitle := "Sunny"
 			for _, sp := range a.workbench.InProgress {
 				if sp.SpaceID == a.activeSpaceID {
 					viewTitle = sp.Name
 					break
 				}
 			}
-		case TabPairing:
-			viewTitle = "Pairing Center"
-		case TabUtility:
-			viewTitle = "Tools & Dynamic Modules"
-		case TabUpdate:
-			viewTitle = "Software Updates"
+			ui.Text(c, viewTitle).FontSize(13.5).FontWeight(600).TextColor(p.Foreground).MaxLines(1).Ellipsis("…").Shrink(1).MinWidth(0)
+		} else {
+			statusText := "Sunny · Local Host"
+			if a.wsConnected || a.hostHealth.OK {
+				statusText = "Sunny · Online"
+			}
+			ui.Text(c, statusText).FontSize(12).FontWeight(500).TextColor(p.MutedFg).MaxLines(1).Shrink(1).MinWidth(0)
 		}
-		ui.Text(c, viewTitle).FontSize(13.5).FontWeight(600).TextColor(p.Foreground)
 
 		ui.Spacer(c)
 
-		// Center-right: Alma segmented pill switcher
-		ui.Row(c).Padding(3).Radius(10).Background(p.RecessedWell).Border(1, p.Border).Gap(2).AlignItems(ui.Center).Children(func() {
+		// Center-right: Alma segmented pill switcher with shared-geometry sliding indicator
+		ui.Row(c).Padding(3).Radius(10).Background(p.RecessedWell).Border(1, p.Border).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
 			navItems := []struct {
 				key   string
 				label string
 				tab   Tab
 				icon  func(*ui.Painter, ui.Rect, ui.Color)
 			}{
-				{"nav-chat", "Chat", TabChat, drawIconSunny},
+				{"nav-chat", "Sunny", TabChat, drawIconSunny},
 				{"nav-pair", "Pairing", TabPairing, drawIconPairing},
 				{"nav-tools", "Settings", TabUtility, drawIconSliders},
 				{"nav-upd", "Updates", TabUpdate, drawIconUpdate},
 			}
 			for _, item := range navItems {
-				btn := pillActionButton(c, item.key, item.label, a.activeTab == item.tab, p, item.icon)
+				active := a.activeTab == item.tab
+				btn := ui.Box(c.Key(item.key)).Radius(8).Cursor(ui.CursorPointer)
+				tc := p.SecondaryFg
+				if active {
+					tc = p.Foreground
+				} else if btn.Hovered() {
+					btn.Background(p.HoverFill)
+					tc = p.Foreground
+				}
+				applyTactileButtonPose(btn, false, 0.965)
 				if btn.Clicked() {
+					if item.tab == TabChat && a.activeTab != TabChat {
+						a.sunnyTabSpinCount++
+					}
 					a.activeTab = item.tab
 					if item.tab == TabPairing {
 						if a.pairingBundle.Code == "" {
@@ -398,10 +412,41 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 						go a.refreshPairedDevices()
 					}
 				}
+				var sunnyRayRad float64
+				if item.tab == TabChat {
+					rotDeg := btn.AnimateTo("sunny-ray-rot", float32(a.sunnyTabSpinCount)*45.0, MotionSnappySpring)
+					sunnyRayRad = float64(rotDeg) * math.Pi / 180.0
+				}
+				iconFn := item.icon
+				textCol := tc
+				tabKind := item.tab
+				label := item.label
+				renderContent := func() {
+					ui.Box(c).Size(14, 14).Draw(func(pt *ui.Painter, r ui.Rect) {
+						if tabKind == TabChat {
+							drawIconSunnyRotated(pt, r, textCol, sunnyRayRad)
+						} else if iconFn != nil {
+							iconFn(pt, r, textCol)
+						}
+					})
+					ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(textCol).NoWrap()
+				}
+				btn.Children(func() {
+					if active {
+						ui.Row(c.Key("nav-active-pill")).PaddingX(9).PaddingY(5).Radius(8).Gap(6).AlignItems(ui.Center).
+							Background(p.Card).Border(1, p.CardEdge).
+							Transition(ui.ElementTransition{Match: navActivePillMatch{}, Animation: &MotionSnappySpring}).
+							Children(renderContent)
+					} else {
+						ui.Row(c).PaddingX(9).PaddingY(5).Radius(8).Gap(6).AlignItems(ui.Center).
+							Border(1, ui.Transparent).
+							Children(renderContent)
+					}
+				})
 			}
 		})
 
-		ui.Box(c).Width(12)
+		ui.Box(c).Width(8)
 
 		// Subtle Dark/Light switch button
 		themeBtn := ui.Box(c.Key("win-theme")).Size(30, 30).Shrink(0).Radius(8).Center().Cursor(ui.CursorPointer).Tooltip("Switch Dark / Light theme")
@@ -466,7 +511,9 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 }
 
 func (a *App) viewMainRightPane(c *ui.Context, p Palette) {
-	ui.Column(c).FillWidth().Grow(1).Background(p.Background).Children(func() {
+	ui.Column(c.Key(fmt.Sprintf("right-pane-%d", a.activeTab))).FillWidth().Grow(1).Background(p.Background).
+		Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 5, Opacity: 0}, Animation: &MotionSettleSpring}).
+		Children(func() {
 		switch a.activeTab {
 		case TabChat:
 			a.viewChatPane(c, p)
@@ -616,7 +663,7 @@ func (a *App) SeedShowcaseData() {
 	a.wsConnected = true
 	a.hostHealth = hostclient.HealthResponse{
 		OK: true, Service: "maxmini-host", StewardName: "Sunny", HostName: "SUNNY-WIN11",
-		LanAddress: "192.168.1.24:18788", HostVersion: "0.2.5", ProtocolVersion: 2,
+		LanAddress: "192.168.1.24:18788", HostVersion: "0.2.6", ProtocolVersion: 2,
 		Channels: []string{"ios_stream", "wechat"},
 	}
 	a.workbench = hostclient.WorkbenchSnapshot{
@@ -705,7 +752,7 @@ func (a *App) SeedShowcaseData() {
 			Actions: []hostclient.DynamicActionSchema{{ID: "relay.probe", Label: "Run Health Probe"}},
 		},
 	})
-	a.updateBanner = "Up to date · Desktop Shell v0.2.5 / Host Core v0.2.5 · Ready for zero-restart Layer 1 hot-swap"
+	a.updateBanner = "Up to date · Desktop Shell v0.2.6 / Host Core v0.2.6 · Ready for zero-restart Layer 1 hot-swap"
 }
 
 func (a *App) RefreshFrame()            { a.runOnUI(func() {}) }

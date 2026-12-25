@@ -108,7 +108,7 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 	a.handleSmartScrollDown()
 	tester.Frame()
 
-	for _, tabLabel := range []string{"Pairing", "Settings", "Updates", "Chat"} {
+	for _, tabLabel := range []string{"Pairing", "Settings", "Updates", "Sunny"} {
 		if err := tester.Click(tabLabel); err != nil {
 			t.Fatalf("Click tab %q: %v", tabLabel, err)
 		}

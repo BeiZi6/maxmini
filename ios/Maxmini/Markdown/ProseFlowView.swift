@@ -31,6 +31,7 @@ struct ProseFlowView: View {
         VStack(alignment: .leading, spacing: 11) {
             ForEach(blocks) { block in
                 renderBlock(block, isTrailingActive: isStreaming && !reduceMotion && block.id == lastBlockId)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 4)))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -48,7 +49,7 @@ struct ProseFlowView: View {
             while revealedCount < markdown.count && !Task.isCancelled {
                 let remaining = markdown.count - revealedCount
                 let step = max(2, min(remaining, remaining > 40 ? 10 : 4))
-                withAnimation(.easeOut(duration: 0.14)) {
+                withAnimation(MotionTokens.resolve(MotionTokens.decelerate, reduceMotion: reduceMotion)) {
                     revealedCount = min(markdown.count, revealedCount + step)
                 }
                 let nanos = UInt64(StreamPacer.redrawInterval * 1_000_000_000)
@@ -124,14 +125,27 @@ struct ProseFlowView: View {
 
     @ViewBuilder
     private func proseTextView(_ text: String, applyStreamingTailFade: Bool) -> some View {
-        if applyStreamingTailFade && text.count > 16 {
-            let splitIndex = text.index(text.endIndex, offsetBy: -min(16, text.count))
-            let settled = String(text[..<splitIndex])
-            let tail = String(text[splitIndex...])
-            Text("\(inlineMarkdownText(settled, opacity: 1.0))\(inlineMarkdownText(tail, opacity: 0.68))")
+        if applyStreamingTailFade && text.count > 24 {
+            let i1 = text.index(text.endIndex, offsetBy: -24)
+            let i2 = text.index(text.endIndex, offsetBy: -12)
+            let i3 = text.index(text.endIndex, offsetBy: -4)
+            let settled = String(text[..<i1])
+            let tier1 = String(text[i1..<i2])
+            let tier2 = String(text[i2..<i3])
+            let tier3 = String(text[i3...])
+            Text("\(inlineMarkdownText(settled, opacity: 1.0))\(inlineMarkdownText(tier1, opacity: 0.84))\(inlineMarkdownText(tier2, opacity: 0.62))\(inlineMarkdownText(tier3, opacity: 0.38))")
                 .font(.body)
                 .lineSpacing(3.5)
-                .animation(.easeOut(duration: 0.16), value: text.count)
+                .animation(MotionTokens.resolve(MotionTokens.decelerate, reduceMotion: reduceMotion), value: text.count)
+                .textSelection(.enabled)
+        } else if applyStreamingTailFade && text.count > 8 {
+            let splitIndex = text.index(text.endIndex, offsetBy: -min(8, text.count))
+            let settled = String(text[..<splitIndex])
+            let tail = String(text[splitIndex...])
+            Text("\(inlineMarkdownText(settled, opacity: 1.0))\(inlineMarkdownText(tail, opacity: 0.56))")
+                .font(.body)
+                .lineSpacing(3.5)
+                .animation(MotionTokens.resolve(MotionTokens.decelerate, reduceMotion: reduceMotion), value: text.count)
                 .textSelection(.enabled)
         } else {
             inlineMarkdownText(text, opacity: 1.0)
@@ -245,6 +259,7 @@ private struct MarkdownCodeBlockCard: View {
     let bodyText: String
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copied = false
 
     var body: some View {
@@ -256,18 +271,29 @@ private struct MarkdownCodeBlockCard: View {
                 Spacer()
                 Button {
                     UIPasteboard.general.string = bodyText
-                    copied = true
+                    SunnyHaptics.copySuccess()
+                    withAnimation(MotionTokens.resolve(MotionTokens.tactileRelease, reduceMotion: reduceMotion)) {
+                        copied = true
+                    }
                     Task { @MainActor in
                         try? await Task.sleep(for: .seconds(1.5))
-                        copied = false
+                        withAnimation(MotionTokens.resolve(MotionTokens.exitFast, reduceMotion: reduceMotion)) {
+                            copied = false
+                        }
                     }
                 } label: {
                     Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
                         .font(.caption)
                         .foregroundStyle(copied ? Theme.Status.done : Theme.Palette.control)
+                        .contentTransition(.symbolEffect(.replace.downUp.byLayer))
+                        .scaleEffect(!reduceMotion && copied ? 1.06 : 1.0)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactilePressableStyle(pressedScale: 0.94))
             }
+
+            Rectangle()
+                .fill(Theme.Surface.codeEdge)
+                .frame(height: 0.5)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(MarkdownSyntaxHighlighter.highlight(bodyText, language: language, isDark: colorScheme == .dark))
@@ -275,7 +301,17 @@ private struct MarkdownCodeBlockCard: View {
                     .lineSpacing(3)
                     .fixedSize(horizontal: true, vertical: false)
                     .textSelection(.enabled)
+                    .padding(.trailing, 18)
                     .padding(.bottom, 2)
+            }
+            .overlay(alignment: .trailing) {
+                LinearGradient(
+                    colors: [Theme.Surface.codeBlock.opacity(0.0), Theme.Surface.codeBlock],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: 18)
+                .allowsHitTesting(false)
             }
         }
         .padding(12)
@@ -292,6 +328,7 @@ private struct MarkdownCodeBlockCard: View {
 
 private struct MarkdownMathBlockCard: View {
     let latex: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copied = false
 
     var body: some View {
@@ -304,17 +341,24 @@ private struct MarkdownMathBlockCard: View {
                 Spacer()
                 Button {
                     UIPasteboard.general.string = latex
-                    copied = true
+                    SunnyHaptics.copySuccess()
+                    withAnimation(MotionTokens.resolve(MotionTokens.tactileRelease, reduceMotion: reduceMotion)) {
+                        copied = true
+                    }
                     Task { @MainActor in
                         try? await Task.sleep(for: .seconds(1.4))
-                        copied = false
+                        withAnimation(MotionTokens.resolve(MotionTokens.exitFast, reduceMotion: reduceMotion)) {
+                            copied = false
+                        }
                     }
                 } label: {
                     Label(copied ? "Copied" : "LaTeX", systemImage: copied ? "checkmark" : "doc.on.doc")
                         .font(.caption2)
                         .foregroundStyle(copied ? Theme.Status.done : Theme.Palette.control)
+                        .contentTransition(.symbolEffect(.replace.downUp.byLayer))
+                        .scaleEffect(!reduceMotion && copied ? 1.06 : 1.0)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactilePressableStyle(pressedScale: 0.94))
             }
 
             ScrollView(.horizontal, showsIndicators: false) {

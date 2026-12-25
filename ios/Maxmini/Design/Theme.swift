@@ -47,6 +47,7 @@ enum Theme {
     enum Surface {
         static let background = Palette.background
         static let canvas = Palette.background
+        static let workbenchCanvas = dyn(0xf7f7f9, 0x1a1a1e)
         static let grouped = dyn(0xf4f4f6, 0x1a1a1e)           // grouped lists (Settings / Workspace)
         static let cell = Palette.card
         static let card = dyn(0xf4f4f6, 0x232327)

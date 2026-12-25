@@ -35,6 +35,7 @@ struct SmartScrollJumpButton: View {
     let onJumpToTop: () -> Void
     let onJumpToBottom: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pendingSingleTapTask: Task<Void, Never>?
     @State private var activeHint: String?
     @State private var hintDismissTask: Task<Void, Never>?
@@ -59,7 +60,7 @@ struct SmartScrollJumpButton: View {
 
     var body: some View {
         if shouldRender {
-            VStack(spacing: 6) {
+            VStack(alignment: .trailing, spacing: 6) {
                 if let hint = activeHint {
                     Text(hint)
                         .font(.caption2.weight(.medium))
@@ -67,58 +68,96 @@ struct SmartScrollJumpButton: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .almaCard(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                        .transition(
+                            .asymmetric(
+                                insertion: .opacity.combined(with: .scale(scale: 0.94, anchor: .bottomTrailing)),
+                                removal: .opacity
+                            )
+                        )
                 }
 
-                GlassEffectContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        if showUpButton {
-                            Button {
-                                handleUpTap()
-                            } label: {
-                                Image(systemName: "arrow.up")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(Theme.Text.primary)
-                                    .frame(width: 34, height: 34)
-                            }
-                            .buttonStyle(.plain)
-                            .maxminiFloatingGlass(in: Circle(), interactive: true)
-                            .accessibilityIdentifier("chat.scrollJump.up")
-                            .accessibilityLabel("单击跳到回答开头，双击回到顶部")
-                            .accessibilityHint("Click to jump to start of answer, double-click to jump to top")
-                            .simultaneousGesture(
-                                LongPressGesture(minimumDuration: 0.35).onEnded { _ in
-                                    showTransientHint("单击跳到回答开头，双击回到顶部")
-                                }
-                            )
+                HStack(spacing: 8) {
+                    if showUpButton {
+                        Button {
+                            handleUpTap()
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(Theme.Text.primary)
+                                .frame(width: 34, height: 34)
+                                .background(Theme.Personal.glass, in: Circle())
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5)
+                                )
+                                .shadow(color: .black.opacity(0.22), radius: 8, x: 0, y: 3)
                         }
+                        .buttonStyle(TactilePressableStyle(pressedScale: 0.92))
+                        .contentShape(Circle())
+                        .accessibilityIdentifier("chat.scrollJump.up")
+                        .accessibilityLabel("单击跳到回答开头，双击回到顶部")
+                        .accessibilityHint("Click to jump to start of answer, double-click to jump to top")
+                        .transition(
+                            .asymmetric(
+                                insertion: .scale(scale: 0.86).combined(with: .opacity),
+                                removal: .scale(scale: 0.88).combined(with: .opacity)
+                            )
+                        )
+                        .simultaneousGesture(
+                            LongPressGesture(minimumDuration: 0.35).onEnded { _ in
+                                showTransientHint("单击跳到回答开头，双击回到顶部")
+                            }
+                        )
+                    }
 
-                        if showDownButton {
-                            Button {
-                                handleDownTap()
-                            } label: {
-                                Image(systemName: "arrow.down")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(Theme.Text.primary)
-                                    .frame(width: 34, height: 34)
-                            }
-                            .buttonStyle(.plain)
-                            .maxminiFloatingGlass(in: Circle(), interactive: true)
-                            .accessibilityIdentifier("chat.scrollJump.down")
-                            .accessibilityLabel("单击直达底部")
-                            .accessibilityHint("Click to jump to bottom")
-                            .simultaneousGesture(
-                                LongPressGesture(minimumDuration: 0.35).onEnded { _ in
-                                    showTransientHint("单击直达底部")
-                                }
-                            )
+                    if showDownButton {
+                        Button {
+                            handleDownTap()
+                        } label: {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(Theme.Text.primary)
+                                .frame(width: 34, height: 34)
+                                .background(Theme.Personal.glass, in: Circle())
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5)
+                                )
+                                .shadow(color: .black.opacity(0.22), radius: 8, x: 0, y: 3)
                         }
+                        .buttonStyle(TactilePressableStyle(pressedScale: 0.92))
+                        .contentShape(Circle())
+                        .accessibilityIdentifier("chat.scrollJump.down")
+                        .accessibilityLabel("单击直达底部")
+                        .accessibilityHint("Click to jump to bottom")
+                        .transition(
+                            .asymmetric(
+                                insertion: .scale(scale: 0.86).combined(with: .opacity),
+                                removal: .scale(scale: 0.88).combined(with: .opacity)
+                            )
+                        )
+                        .simultaneousGesture(
+                            LongPressGesture(minimumDuration: 0.35).onEnded { _ in
+                                showTransientHint("单击直达底部")
+                            }
+                        )
                     }
                 }
             }
-            .transition(.opacity.combined(with: .scale(scale: 0.88)))
-            .animation(.snappy(duration: 0.2), value: showUpButton)
-            .animation(.snappy(duration: 0.2), value: showDownButton)
+            .transition(
+                .asymmetric(
+                    insertion: .opacity.combined(with: .scale(scale: 0.88, anchor: .bottomTrailing)),
+                    removal: .opacity.combined(with: .scale(scale: 0.92, anchor: .bottomTrailing))
+                )
+            )
+            .animation(
+                MotionTokens.resolve(showUpButton ? MotionTokens.snappySpring : MotionTokens.exitFast, reduceMotion: reduceMotion),
+                value: showUpButton
+            )
+            .animation(
+                MotionTokens.resolve(showDownButton ? MotionTokens.snappySpring : MotionTokens.exitFast, reduceMotion: reduceMotion),
+                value: showDownButton
+            )
         }
     }
 
@@ -126,7 +165,7 @@ struct SmartScrollJumpButton: View {
         if let existing = pendingSingleTapTask {
             existing.cancel()
             pendingSingleTapTask = nil
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            SunnyHaptics.rigidLatch(intensity: 0.78)
             onJumpToTop()
             return
         }
@@ -134,7 +173,7 @@ struct SmartScrollJumpButton: View {
             try? await Task.sleep(nanoseconds: 230_000_000)
             guard !Task.isCancelled else { return }
             pendingSingleTapTask = nil
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            SunnyHaptics.lightTap()
             onJumpToAnswerStart()
         }
     }
@@ -142,19 +181,19 @@ struct SmartScrollJumpButton: View {
     private func handleDownTap() {
         pendingSingleTapTask?.cancel()
         pendingSingleTapTask = nil
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        SunnyHaptics.lightTap()
         onJumpToBottom()
     }
 
     private func showTransientHint(_ text: String) {
         hintDismissTask?.cancel()
-        withAnimation(.easeOut(duration: 0.16)) {
+        withAnimation(MotionTokens.resolve(MotionTokens.decelerate, reduceMotion: reduceMotion)) {
             activeHint = text
         }
         hintDismissTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard !Task.isCancelled else { return }
-            withAnimation(.easeIn(duration: 0.2)) {
+            withAnimation(MotionTokens.resolve(MotionTokens.exitFast, reduceMotion: reduceMotion)) {
                 activeHint = nil
             }
         }
