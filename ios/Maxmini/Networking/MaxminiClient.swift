@@ -10,66 +10,181 @@ enum MaxminiRouteKind: String, Sendable {
         switch self {
         case .disconnected: return "Offline (Preview Mode)"
         case .lanDirect: return "LAN Direct"
-        case .primaryVPSRelay: return "VPS Relay (__maxmini_e2e__)"
-        case .backupWorkersRelay: return "Cloudflare Relay (__maxmini_e2e__)"
+        case .primaryVPSRelay: return "VPS Relay (Plain · Verified)"
+        case .backupWorkersRelay: return "Backup Relay (Plain · Verified)"
         }
     }
 }
 
-enum MaxminiClientError: Error, LocalizedError {
+enum MaxminiClientError: Error, LocalizedError, Sendable {
     case notConnected
     case invalidResponse(Int, String)
+    case deviceAuthRejected(String)
+    case relayDisconnected
+    case rpcTimeout(String)
 
     var errorDescription: String? {
         switch self {
-        case .notConnected: return "No paired Maxmini host is connected."
-        case .invalidResponse(let code, let msg): return "Host HTTP \(code): \(msg)"
+        case .notConnected:
+            return "No paired Maxmini host is connected."
+        case .invalidResponse(let code, let msg):
+            return "Host HTTP \(code): \(msg)"
+        case .deviceAuthRejected(let reason):
+            return "设备校验未通过（令牌无效或已被宿主机吊销），请重新配对：\(reason)"
+        case .relayDisconnected:
+            return "中继连接已断开，请重试连接。"
+        case .rpcTimeout(let path):
+            return "中继请求超时：\(path)"
         }
     }
 }
 
-/// Direct LAN + Hedged Dual-Relay client for maxmini-host HTTP REST & WebSockets.
+enum RelayScreenMessage: Sendable {
+    case binaryFrame(Data)
+    case controlJSON(Data)
+    case closed(String?)
+}
+
+/// Direct LAN + Bare-IP Plaintext Direct Relay client with strict 2-Layer Device Authentication.
+/// - Priority 1: LAN Direct HTTP REST + native WebSockets (`/ws/bunny/events`, `/ws/screen`)
+/// - Priority 2: Primary VPS bare-IP Relay (`ws://<ip>:<port>/ws/client/<hostDeviceId>?clientId=...&token=...&mode=plain`)
+/// - Priority 3: Backup Relay fallback
+/// Once Layer-1 relay admission and Layer-2 host `device_auth` succeed, the persistent authenticated
+/// WebSocket multiplexes REST (`http`/`http_response`), Sunny realtime events (`ws_event`), and
+/// Remote Desktop (`screen_open`/`screen_frame`/`screen_input`/`screen_close`).
 actor MaxminiClient {
+    private static let clientDeviceIdKey = "maxmini.identity.clientDeviceId"
+    private static let clientTokenPrefix = "maxmini.identity.clientToken."
+
     private var baseURL: URL?
     private var pairing: MaxminiPairingLink?
+    private var clientName: String = "Maxmini iPhone"
     private(set) var activeRoute: MaxminiRouteKind = .disconnected
+    private var lastAuthError: String?
 
     private let session: URLSession
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private let clientDeviceId: String
+
+    // Persistent authenticated plain-direct relay state
+    private var relayWS: URLSessionWebSocketTask?
+    private var relayReceiveTask: Task<Void, Never>?
+    private var relayPingTask: Task<Void, Never>?
+    private var pendingHttpRpcs: [String: CheckedContinuation<(Int, Data), Error>] = [:]
+    private var relayEventsContinuation: AsyncStream<Data>.Continuation?
+    private var relayScreenContinuation: AsyncStream<RelayScreenMessage>.Continuation?
 
     init() {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 20
         cfg.waitsForConnectivity = false
         self.session = URLSession(configuration: cfg)
+
+        if let existing = UserDefaults.standard.string(forKey: Self.clientDeviceIdKey), !existing.isEmpty {
+            self.clientDeviceId = existing
+        } else {
+            let generated = "ios-\(UUID().uuidString.lowercased().prefix(12))"
+            UserDefaults.standard.set(generated, forKey: Self.clientDeviceIdKey)
+            self.clientDeviceId = generated
+        }
     }
 
-    func configure(lanURL: URL?, pairing: MaxminiPairingLink?) {
+    func currentClientDeviceId() -> String {
+        clientDeviceId
+    }
+
+    func latestAuthError() -> String? {
+        lastAuthError
+    }
+
+    func savedClientToken(for hostDeviceId: String) -> String? {
+        let token = UserDefaults.standard.string(forKey: Self.clientTokenPrefix + hostDeviceId)
+        return (token?.isEmpty == false) ? token : nil
+    }
+
+    private func saveClientToken(_ token: String, for hostDeviceId: String) {
+        guard !token.isEmpty else { return }
+        UserDefaults.standard.set(token, forKey: Self.clientTokenPrefix + hostDeviceId)
+    }
+
+    func clearClientToken(for hostDeviceId: String) {
+        UserDefaults.standard.removeObject(forKey: Self.clientTokenPrefix + hostDeviceId)
+    }
+
+    func configure(lanURL: URL?, pairing: MaxminiPairingLink?, clientName: String? = nil) {
         self.baseURL = lanURL ?? pairing?.lanBaseURL
         self.pairing = pairing
+        if let clientName, !clientName.isEmpty {
+            self.clientName = clientName
+        }
+        if let pairing, let preissued = pairing.preissuedClientToken, !preissued.isEmpty {
+            saveClientToken(preissued, for: pairing.hostDeviceId)
+        }
     }
 
-    /// Hedged dial: races LAN direct /healthz first, then falls back to Primary VPS Relay
-    /// and Backup Cloudflare Workers Relay via __maxmini_e2e__ handshake.
+    func disconnectRelay() {
+        relayReceiveTask?.cancel()
+        relayReceiveTask = nil
+        relayPingTask?.cancel()
+        relayPingTask = nil
+        relayWS?.cancel(with: .normalClosure, reason: nil)
+        relayWS = nil
+
+        let pending = pendingHttpRpcs
+        pendingHttpRpcs.removeAll()
+        for (_, cont) in pending {
+            cont.resume(throwing: MaxminiClientError.relayDisconnected)
+        }
+
+        relayEventsContinuation?.finish()
+        relayEventsContinuation = nil
+        relayScreenContinuation?.yield(.closed(nil))
+        relayScreenContinuation?.finish()
+        relayScreenContinuation = nil
+    }
+
+    /// Hedged dial: prefers LAN Direct `/healthz`, then falls back to Primary VPS bare-IP Relay
+    /// and Backup Relay using Layer-1 relay admission + Layer-2 host `device_auth`.
     func probeAndConnect() async -> MaxminiRouteKind {
+        disconnectRelay()
+        lastAuthError = nil
+
         if let url = baseURL {
             if await probeHealth(url) {
                 activeRoute = .lanDirect
                 return .lanDirect
             }
         }
+
         if let pairing {
-            if await probeRelayHandshake(relayOrigin: pairing.primaryRelayOrigin, pairing: pairing) {
+            switch await connectPlainRelay(relayOrigin: pairing.primaryRelayOrigin, pairing: pairing) {
+            case .connected:
                 activeRoute = .primaryVPSRelay
                 return .primaryVPSRelay
+            case .authRejected(let reason):
+                lastAuthError = MaxminiClientError.deviceAuthRejected(reason).localizedDescription
+                activeRoute = .disconnected
+                return .disconnected
+            case .unreachable:
+                break
             }
-            if let backup = pairing.backupRelayOrigin,
-               await probeRelayHandshake(relayOrigin: backup, pairing: pairing) {
-                activeRoute = .backupWorkersRelay
-                return .backupWorkersRelay
+
+            if let backup = pairing.backupRelayOrigin, !backup.isEmpty {
+                switch await connectPlainRelay(relayOrigin: backup, pairing: pairing) {
+                case .connected:
+                    activeRoute = .backupWorkersRelay
+                    return .backupWorkersRelay
+                case .authRejected(let reason):
+                    lastAuthError = MaxminiClientError.deviceAuthRejected(reason).localizedDescription
+                    activeRoute = .disconnected
+                    return .disconnected
+                case .unreachable:
+                    break
+                }
             }
         }
+
         activeRoute = .disconnected
         return .disconnected
     }
@@ -77,7 +192,7 @@ actor MaxminiClient {
     private func probeHealth(_ base: URL) async -> Bool {
         let healthURL = base.appendingPathComponent("healthz")
         var req = URLRequest(url: healthURL)
-        req.timeoutInterval = 3.0
+        req.timeoutInterval = 2.5
         do {
             let (_, resp) = try await session.data(for: req)
             return (resp as? HTTPURLResponse)?.statusCode == 200
@@ -86,52 +201,277 @@ actor MaxminiClient {
         }
     }
 
-    private func probeRelayHandshake(relayOrigin: String, pairing: MaxminiPairingLink) async -> Bool {
-        guard let wsURL = URL(string: "\(relayOrigin.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/client/\(pairing.hostDeviceId)") else {
-            return false
+    private enum RelayConnectOutcome {
+        case connected
+        case authRejected(String)
+        case unreachable
+    }
+
+    /// Layer-1 Relay Admission + Layer-2 Host `device_auth` handshake.
+    private func connectPlainRelay(relayOrigin: String, pairing: MaxminiPairingLink) async -> RelayConnectOutcome {
+        let storedToken = savedClientToken(for: pairing.hostDeviceId)
+        let authToken = storedToken ?? pairing.pairingSecretB64Url
+        guard let wsURL = MaxminiPairingLink.plainRelayClientWebSocketURL(
+            relayOrigin: relayOrigin,
+            hostDeviceId: pairing.hostDeviceId,
+            clientDeviceId: clientDeviceId,
+            authToken: authToken
+        ) else {
+            return .unreachable
         }
+
         let ws = session.webSocketTask(with: wsURL)
         ws.resume()
-        defer { ws.cancel(with: .normalClosure, reason: nil) }
+
+        // Bounded 6s handshake watchdog so dead IPs fail fast
+        let handshakeTimer = Task {
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled {
+                ws.cancel(with: .goingAway, reason: nil)
+            }
+        }
+        defer { handshakeTimer.cancel() }
+
         do {
-            let hs = MaxminiE2EClientHandshake(
-                deviceId: "ios-\(UUID().uuidString.prefix(8))",
-                pairingSecretB64Url: pairing.pairingSecretB64Url
-            )
-            let hiData = try encoder.encode(hs.makeInitiatorHi())
-            if let text = String(data: hiData, encoding: .utf8) {
-                try await ws.send(.string(text))
+            let authFrame: [String: Any] = [
+                "type": "device_auth",
+                "hostDeviceId": pairing.hostDeviceId,
+                "clientDeviceId": clientDeviceId,
+                "clientName": clientName,
+                "authToken": authToken,
+                "pairingSecret": pairing.pairingSecretB64Url
+            ]
+            let authData = try JSONSerialization.data(withJSONObject: authFrame)
+            guard let authText = String(data: authData, encoding: .utf8) else {
+                ws.cancel(with: .goingAway, reason: nil)
+                return .unreachable
             }
-            let message = try await ws.receive()
-            let data: Data
-            switch message {
-            case .string(let s): data = Data(s.utf8)
-            case .data(let d): data = d
-            @unknown default: return false
+            try await ws.send(.string(authText))
+
+            // Read frames until we get device_auth_ok or device_auth_error (skip relay control notices)
+            for _ in 0..<8 {
+                let msg = try await ws.receive()
+                let rawData: Data
+                switch msg {
+                case .string(let s): rawData = Data(s.utf8)
+                case .data(let d): rawData = d
+                @unknown default: continue
+                }
+                guard let obj = Self.unwrapRelayJSONObject(rawData) else { continue }
+                if let type = obj["type"] as? String {
+                    if type == "device_auth_ok" {
+                        if let issued = obj["issuedClientToken"] as? String, !issued.isEmpty {
+                            saveClientToken(issued, for: pairing.hostDeviceId)
+                        }
+                        handshakeTimer.cancel()
+                        attachAuthenticatedRelaySocket(ws, hostDeviceId: pairing.hostDeviceId)
+                        return .connected
+                    } else if type == "device_auth_error" {
+                        let reason = (obj["reason"] as? String)
+                            ?? (obj["message"] as? String)
+                            ?? (obj["error"] as? String)
+                            ?? "unauthorized_device"
+                        if storedToken != nil {
+                            clearClientToken(for: pairing.hostDeviceId)
+                        }
+                        ws.cancel(with: .policyViolation, reason: nil)
+                        return .authRejected(reason)
+                    }
+                }
+                // Relay-level explicit rejection (e.g. host offline or bad admission token)
+                if let relayEvent = obj["relay"] as? String,
+                   relayEvent == "auth_error" || relayEvent == "token_rejected" {
+                    let reason = (obj["reason"] as? String) ?? relayEvent
+                    ws.cancel(with: .policyViolation, reason: nil)
+                    return .authRejected(reason)
+                }
             }
-            let resp = try decoder.decode(E2EResponderHiFrame.self, from: data)
-            let (okFrame, _) = try hs.acceptResponderHi(resp)
-            let okData = try encoder.encode(okFrame)
-            if let okText = String(data: okData, encoding: .utf8) {
-                try await ws.send(.string(okText))
-            }
-            return true
+            ws.cancel(with: .goingAway, reason: nil)
+            return .unreachable
         } catch {
-            return false
+            ws.cancel(with: .goingAway, reason: nil)
+            return .unreachable
         }
     }
+
+    private func attachAuthenticatedRelaySocket(_ ws: URLSessionWebSocketTask, hostDeviceId: String) {
+        relayWS = ws
+        relayReceiveTask?.cancel()
+        relayReceiveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    let msg = try await ws.receive()
+                    let raw: Data
+                    switch msg {
+                    case .string(let s): raw = Data(s.utf8)
+                    case .data(let d): raw = d
+                    @unknown default: continue
+                    }
+                    await self?.handleAuthenticatedRelayFrame(raw, hostDeviceId: hostDeviceId)
+                } catch {
+                    await self?.handleRelaySocketDropped()
+                    break
+                }
+            }
+        }
+
+        relayPingTask?.cancel()
+        relayPingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(20))
+                guard !Task.isCancelled else { break }
+                await self?.sendRelayKeepalivePing()
+            }
+        }
+    }
+
+    private func sendRelayKeepalivePing() {
+        guard let ws = relayWS else { return }
+        ws.sendPing { _ in }
+    }
+
+    private func handleRelaySocketDropped() {
+        let pending = pendingHttpRpcs
+        pendingHttpRpcs.removeAll()
+        for (_, cont) in pending {
+            cont.resume(throwing: MaxminiClientError.relayDisconnected)
+        }
+        relayEventsContinuation?.finish()
+        relayEventsContinuation = nil
+        relayScreenContinuation?.yield(.closed("relay_disconnected"))
+        relayScreenContinuation?.finish()
+        relayScreenContinuation = nil
+        relayWS = nil
+        if activeRoute == .primaryVPSRelay || activeRoute == .backupWorkersRelay {
+            activeRoute = .disconnected
+        }
+    }
+
+    private func handleAuthenticatedRelayFrame(_ rawData: Data, hostDeviceId: String) {
+        guard let obj = Self.unwrapRelayJSONObject(rawData) else { return }
+
+        // Handle mid-session revocation
+        if let type = obj["type"] as? String, type == "device_auth_error" {
+            let reason = (obj["reason"] as? String) ?? (obj["message"] as? String) ?? "device_revoked"
+            clearClientToken(for: hostDeviceId)
+            lastAuthError = MaxminiClientError.deviceAuthRejected(reason).localizedDescription
+            let pending = pendingHttpRpcs
+            pendingHttpRpcs.removeAll()
+            for (_, cont) in pending {
+                cont.resume(throwing: MaxminiClientError.deviceAuthRejected(reason))
+            }
+            disconnectRelay()
+            activeRoute = .disconnected
+            return
+        }
+
+        guard let kind = obj["kind"] as? String else { return }
+        switch kind {
+        case "http_response":
+            guard let rpcId = obj["rpcId"] as? String,
+                  let cont = pendingHttpRpcs.removeValue(forKey: rpcId) else { return }
+            let status = (obj["status"] as? Int) ?? 200
+            let bodyData = Self.serializeBodyToData(obj["body"])
+            cont.resume(returning: (status, bodyData))
+
+        case "ws_event":
+            let streamName = (obj["stream"] as? String) ?? "bunny"
+            let eventObj = obj["event"] ?? obj
+            let eventData = Self.serializeBodyToData(eventObj)
+            if streamName == "screen" {
+                relayScreenContinuation?.yield(.controlJSON(eventData))
+            } else {
+                relayEventsContinuation?.yield(eventData)
+            }
+
+        case "screen_frame":
+            if let b64 = (obj["frameBase64"] as? String)
+                ?? (obj["mxsfBase64"] as? String)
+                ?? (obj["jpegBase64"] as? String)
+                ?? (obj["data"] as? String),
+               let bin = Data(base64Encoded: b64) {
+                relayScreenContinuation?.yield(.binaryFrame(bin))
+            } else if let ctrl = obj["payload"] ?? obj["event"] {
+                let data = Self.serializeBodyToData(ctrl)
+                relayScreenContinuation?.yield(.controlJSON(data))
+            } else if obj["type"] != nil {
+                let data = Self.serializeBodyToData(obj)
+                relayScreenContinuation?.yield(.controlJSON(data))
+            }
+
+        case "screen_event", "screen_status", "screen_ack":
+            let ctrl = obj["payload"] ?? obj["event"] ?? obj
+            let data = Self.serializeBodyToData(ctrl)
+            relayScreenContinuation?.yield(.controlJSON(data))
+
+        case "screen_close":
+            let reason = obj["reason"] as? String
+            relayScreenContinuation?.yield(.closed(reason))
+            relayScreenContinuation?.finish()
+            relayScreenContinuation = nil
+
+        default:
+            break
+        }
+    }
+
+    private nonisolated static func unwrapRelayJSONObject(_ data: Data) -> [String: Any]? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        // Support relay wrapper `{ from, payload: "<json>" }` as well as direct flat JSON frames
+        if let payloadStr = root["payload"] as? String,
+           root["kind"] == nil,
+           root["type"] == nil,
+           let innerData = payloadStr.data(using: .utf8),
+           let innerObj = try? JSONSerialization.jsonObject(with: innerData) as? [String: Any] {
+            return innerObj
+        }
+        return root
+    }
+
+    private nonisolated static func serializeBodyToData(_ value: Any?) -> Data {
+        guard let value, !(value is NSNull) else {
+            return Data("{}".utf8)
+        }
+        if let s = value as? String {
+            return Data(s.utf8)
+        }
+        if JSONSerialization.isValidJSONObject(value),
+           let d = try? JSONSerialization.data(withJSONObject: value) {
+            return d
+        }
+        return Data("\(value)".utf8)
+    }
+
+    private func sendRelayJSON(_ dict: [String: Any]) async throws {
+        guard let ws = relayWS else {
+            throw MaxminiClientError.relayDisconnected
+        }
+        let data = try JSONSerialization.data(withJSONObject: dict)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw MaxminiClientError.relayDisconnected
+        }
+        try await ws.send(.string(text))
+    }
+
+    // MARK: - Unified REST Dispatcher (LAN Direct HTTP or Plain-Direct Relay Tunnel)
 
     private func request<T: Decodable>(
         method: String,
         path: String,
         body: Data? = nil
     ) async throws -> T {
+        if activeRoute == .primaryVPSRelay || activeRoute == .backupWorkersRelay {
+            return try await requestViaRelay(method: method, path: path, body: body)
+        }
         guard let baseURL else { throw MaxminiClientError.notConnected }
         guard let url = URL(string: path, relativeTo: baseURL) else {
-            throw MaxminiClientError.invalidResponse(0, "Invalid path \(path)")
+            throw MaxminiClientError.invalidResponse(0, "Invalid path: \(path)")
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
+        req.setValue(clientDeviceId, forHTTPHeaderField: "X-Maxmini-Client-Id")
         if let body {
             req.httpBody = body
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -143,6 +483,73 @@ actor MaxminiClient {
             throw MaxminiClientError.invalidResponse(code, snippet)
         }
         return try decoder.decode(T.self, from: data)
+    }
+
+    private func requestViaRelay<T: Decodable>(
+        method: String,
+        path: String,
+        body: Data? = nil
+    ) async throws -> T {
+        guard relayWS != nil else { throw MaxminiClientError.relayDisconnected }
+        let rpcId = UUID().uuidString.lowercased()
+        var headers: [String: String] = [
+            "x-maxmini-client-id": clientDeviceId
+        ]
+        var bodyValue: Any? = nil
+        if let body, !body.isEmpty {
+            headers["content-type"] = "application/json"
+            if let jsonObj = try? JSONSerialization.jsonObject(with: body) {
+                bodyValue = jsonObj
+            } else if let str = String(data: body, encoding: .utf8) {
+                bodyValue = str
+            }
+        }
+        var frame: [String: Any] = [
+            "kind": "http",
+            "rpcId": rpcId,
+            "method": method,
+            "path": path,
+            "headers": headers
+        ]
+        if let bodyValue {
+            frame["body"] = bodyValue
+        }
+        let frameData = try JSONSerialization.data(withJSONObject: frame)
+        guard let frameText = String(data: frameData, encoding: .utf8) else {
+            throw MaxminiClientError.relayDisconnected
+        }
+
+        let (status, data): (Int, Data) = try await withCheckedThrowingContinuation { cont in
+            pendingHttpRpcs[rpcId] = cont
+            Task { [weak self] in
+                do {
+                    try await self?.sendRawRelayText(frameText)
+                } catch {
+                    await self?.failPendingRpc(rpcId, error: error)
+                }
+            }
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(20))
+                await self?.failPendingRpc(rpcId, error: MaxminiClientError.rpcTimeout(path))
+            }
+        }
+
+        guard (200..<300).contains(status) else {
+            let snippet = String(data: data.prefix(240), encoding: .utf8) ?? ""
+            throw MaxminiClientError.invalidResponse(status, snippet)
+        }
+        return try decoder.decode(T.self, from: data)
+    }
+
+    private func sendRawRelayText(_ text: String) async throws {
+        guard let ws = relayWS else { throw MaxminiClientError.relayDisconnected }
+        try await ws.send(.string(text))
+    }
+
+    private func failPendingRpc(_ rpcId: String, error: Error) {
+        if let cont = pendingHttpRpcs.removeValue(forKey: rpcId) {
+            cont.resume(throwing: error)
+        }
     }
 
     // MARK: - Sunny & Workbench Endpoints
@@ -358,7 +765,7 @@ actor MaxminiClient {
         return try decoder.decode(PairingRedeemResponseDTO.self, from: data)
     }
 
-    // MARK: - WebSocket Streams
+    // MARK: - WebSocket & Relay Multiplexed Streams
 
     func openEventsWebSocket(afterSeq: Int) -> URLSessionWebSocketTask? {
         guard let baseURL, var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
@@ -371,6 +778,25 @@ actor MaxminiClient {
         let task = session.webSocketTask(with: wsURL)
         task.resume()
         return task
+    }
+
+    func openRelayEventsStream(afterSeq: Int) -> AsyncStream<Data> {
+        relayEventsContinuation?.finish()
+        let stream = AsyncStream<Data> { continuation in
+            self.relayEventsContinuation = continuation
+        }
+        let payload: [String: Any] = [
+            "kind": "ws_subscribe",
+            "stream": "bunny",
+            "afterSeq": afterSeq
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payload),
+           let text = String(data: data, encoding: .utf8) {
+            Task { [weak self] in
+                try? await self?.sendRawRelayText(text)
+            }
+        }
+        return stream
     }
 
     func fetchScreenTargets() async throws -> ScreenTargetsResponseDTO {
@@ -394,5 +820,42 @@ actor MaxminiClient {
         let task = session.webSocketTask(with: wsURL)
         task.resume()
         return task
+    }
+
+    func openRelayScreenStream() -> AsyncStream<RelayScreenMessage> {
+        relayScreenContinuation?.finish()
+        let stream = AsyncStream<RelayScreenMessage> { continuation in
+            self.relayScreenContinuation = continuation
+        }
+        let hostId = pairing?.hostDeviceId ?? ""
+        let cid = clientDeviceId
+        let payload: [String: Any] = [
+            "kind": "screen_open",
+            "hostDeviceId": hostId,
+            "clientDeviceId": cid
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payload),
+           let text = String(data: data, encoding: .utf8) {
+            Task { [weak self] in
+                try? await self?.sendRawRelayText(text)
+            }
+        }
+        return stream
+    }
+
+    func sendRelayScreenInput(_ payloadData: Data) async {
+        guard let obj = try? JSONSerialization.jsonObject(with: payloadData) else { return }
+        try? await sendRelayJSON([
+            "kind": "screen_input",
+            "payload": obj
+        ])
+    }
+
+    func closeRelayScreenStream() async {
+        try? await sendRelayJSON([
+            "kind": "screen_close"
+        ])
+        relayScreenContinuation?.finish()
+        relayScreenContinuation = nil
     }
 }

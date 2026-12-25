@@ -42,6 +42,7 @@ final class ScreenSessionController {
     var lastEpochMismatchBanner: String?
 
     private var wsTask: URLSessionWebSocketTask?
+    private var usingRelayTunnel: Bool = false
     private var receiveTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
@@ -69,12 +70,36 @@ final class ScreenSessionController {
             return
         }
 
+        let isRelay = (store.routeKind == .primaryVPSRelay || store.routeKind == .backupWorkersRelay)
         receiveTask = Task { [weak self] in
             guard let self else { return }
+            if isRelay {
+                self.usingRelayTunnel = true
+                self.transportLabel = "Relay · Plain WS"
+                self.isConnected = true
+                self.lastFrameDecodedAt = Date()
+                self.startWatchdogLoops()
+                let stream = await store.client.openRelayScreenStream()
+                self.requestTargetsList()
+                for await msg in stream {
+                    guard !Task.isCancelled else { break }
+                    switch msg {
+                    case .binaryFrame(let raw):
+                        self.handleBinaryFrame(raw)
+                    case .controlJSON(let data):
+                        self.handleTextMessage(data, store: store)
+                    case .closed:
+                        break
+                    }
+                }
+                self.handleDisconnectCleanup()
+                return
+            }
             guard let ws = await store.client.openScreenWebSocket() else {
                 self.isConnected = false
                 return
             }
+            self.usingRelayTunnel = false
             self.wsTask = ws
             self.isConnected = true
             self.lastFrameDecodedAt = Date()
@@ -107,6 +132,10 @@ final class ScreenSessionController {
         watchdogTask = nil
         heartbeatTask?.cancel()
         heartbeatTask = nil
+        if usingRelayTunnel, let client = boundStore?.client {
+            Task { await client.closeRelayScreenStream() }
+        }
+        usingRelayTunnel = false
         wsTask?.cancel(with: .normalClosure, reason: nil)
         wsTask = nil
         handleDisconnectCleanup()
@@ -114,6 +143,7 @@ final class ScreenSessionController {
 
     private func handleDisconnectCleanup() {
         isConnected = false
+        usingRelayTunnel = false
         // Clear all in-flight queues immediately on disconnect so stale events are never replayed.
         pendingDiscreteAcks.removeAll()
         inFlightCoalesceableSeqs.removeAll()
@@ -415,6 +445,11 @@ final class ScreenSessionController {
     }
 
     private func sendRawJSON(_ dict: [String: Any]) {
+        if usingRelayTunnel, let client = boundStore?.client {
+            guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return }
+            Task { await client.sendRelayScreenInput(data) }
+            return
+        }
         guard let ws = wsTask,
               let data = try? JSONSerialization.data(withJSONObject: dict),
               let str = String(data: data, encoding: .utf8) else {

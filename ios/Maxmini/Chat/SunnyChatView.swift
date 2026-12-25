@@ -1,12 +1,20 @@
 import SwiftUI
 import ThinkingOrbsKit
+import UIKit
 
+/// Sunny Chat styled directly on Alma's `ChatView`, `MessageRow`, and `AgentComposerCard` (MIT):
+/// - Assistant prose is flat and full-width directly on `Theme.Surface.canvas` (full Markdown + LaTeX + syntax coloring)
+/// - User messages are right-aligned quiet pill bubbles (`Theme.Bubble.user`, zero neon stroke) with native Markdown copy
+/// - Top & bottom soft `Theme.Surface.canvas` gradient masks prevent scrolled content from bleeding behind status/tab bars
+/// - Single-contour `RoundedRectangle(cornerRadius: 22, style: .continuous)` Liquid Glass composer with icon-only wand,
+///   native Markdown paste (`MarkdownPasteTextView`), and in-place B-version dark-graphite dot-wave voice capsule
 struct SunnyChatView: View {
     @Environment(AppStore.self) private var store
 
     @State private var draft = ""
     @State private var optimizer = PromptOptimizer()
-    @State private var showVoiceSheet = false
+    @State private var isVoiceCapsuleOpen = false
+    @State private var copiedMessageId: String? = nil
     @State private var showPromptGeneratorSheet = false
     @State private var showSummarySheet = false
     @State private var sessionSummaryResult: UtilitySummarizeResultDTO?
@@ -19,106 +27,174 @@ struct SunnyChatView: View {
     @State private var scrollActionToken = UUID()
     @State private var pendingScrollTarget: (id: String, anchor: UnitPoint)?
 
+    private let composerShape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+
     private var latestAssistantMessageId: String? {
         store.messages.last(where: { $0.role == "assistant" })?.id ?? store.messages.last?.id
     }
 
+    private var composerMarqueeActivity: PersonaActivityState {
+        (store.isSunnyActivelyThinkingOrStreaming || optimizer.isOptimizing) ? .thinking : .idle
+    }
+
+    private var isComposerMarqueeActive: Bool {
+        store.marqueeOnSunnyThinking && composerMarqueeActivity.isMarqueeActive
+    }
+
+    private var showingVoiceCapsule: Bool {
+        isVoiceCapsuleOpen || store.showVoiceInputSheet
+    }
+
     var body: some View {
-        ZStack(alignment: .bottom) {
-            MaxminiPalette.canvasBackground.ignoresSafeArea()
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 20) {
+                    Color.clear
+                        .frame(height: 1)
+                        .id("__chat_top__")
 
-            VStack(spacing: 0) {
-                chatTopBar
-
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            Color.clear
-                                .frame(height: 1)
-                                .id("__chat_top__")
-
-                            ForEach(Array(store.messages.enumerated()), id: \.element.id) { index, msg in
-                                messageRow(msg, index: index)
-                                    .id(msg.id)
-                                    .onGeometryChange(for: CGFloat.self) { geo in
-                                        geo.size.height
-                                    } action: { newHeight in
-                                        if msg.id == latestAssistantMessageId {
-                                            latestAssistantHeight = newHeight
-                                        }
-                                    }
+                    ForEach(Array(store.messages.enumerated()), id: \.element.id) { index, msg in
+                        messageRow(msg, index: index)
+                            .id(msg.id)
+                            .onGeometryChange(for: CGFloat.self) { geo in
+                                geo.size.height
+                            } action: { newHeight in
+                                if msg.id == latestAssistantMessageId {
+                                    latestAssistantHeight = newHeight
+                                }
                             }
+                    }
 
-                            Color.clear
-                                .frame(height: 132)
-                                .id("__chat_bottom__")
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                    }
-                    .onScrollGeometryChange(for: SmartScrollMetrics.self) { geo in
-                        SmartScrollMetrics(
-                            offsetY: geo.contentOffset.y + geo.contentInsets.top,
-                            contentHeight: geo.contentSize.height,
-                            containerHeight: geo.containerSize.height
-                        )
-                    } action: { _, newMetrics in
-                        scrollMetrics = newMetrics
-                        if newMetrics.isNearBottom {
-                            autoFollowBottom = true
-                        } else if newMetrics.distanceFromBottom > 80 {
-                            autoFollowBottom = false
-                        }
-                    }
-                    .scrollEdgeEffectStyle(.soft, for: .top)
-                    .scrollEdgeEffectStyle(.soft, for: .bottom)
-                    .onChange(of: store.messages.count) { _, _ in
-                        guard autoFollowBottom else { return }
-                        withAnimation(.easeOut(duration: 0.22)) {
-                            proxy.scrollTo("__chat_bottom__", anchor: .bottom)
-                        }
-                    }
-                    .onChange(of: scrollActionToken) { _, _ in
-                        guard let target = pendingScrollTarget else { return }
-                        withAnimation(.easeInOut(duration: 0.28)) {
-                            proxy.scrollTo(target.id, anchor: target.anchor)
-                        }
-                    }
+                    Color.clear
+                        .frame(height: 16)
+                        .id("__chat_bottom__")
+                }
+                .padding(.horizontal, Theme.Spacing.gutter)
+                .padding(.top, 10)
+            }
+            .background(Theme.Surface.canvas.ignoresSafeArea())
+            .onScrollGeometryChange(for: SmartScrollMetrics.self) { geo in
+                SmartScrollMetrics(
+                    offsetY: geo.contentOffset.y + geo.contentInsets.top,
+                    contentHeight: geo.contentSize.height,
+                    containerHeight: geo.containerSize.height
+                )
+            } action: { _, newMetrics in
+                scrollMetrics = newMetrics
+                if newMetrics.isNearBottom {
+                    autoFollowBottom = true
+                } else if newMetrics.distanceFromBottom > 80 {
+                    autoFollowBottom = false
                 }
             }
-
-            VStack(spacing: 10) {
-                SmartScrollJumpButton(
-                    metrics: scrollMetrics,
-                    latestReplyOverflowsViewport: latestAssistantHeight > max(scrollMetrics.containerHeight * 0.65, 220),
-                    hasAssistantReply: latestAssistantMessageId != nil,
-                    onJumpToAnswerStart: {
-                        autoFollowBottom = false
-                        if let answerId = latestAssistantMessageId {
-                            pendingScrollTarget = (answerId, .top)
-                            scrollActionToken = UUID()
-                        }
-                    },
-                    onJumpToTop: {
-                        autoFollowBottom = false
-                        pendingScrollTarget = ("__chat_top__", .top)
-                        scrollActionToken = UUID()
-                    },
-                    onJumpToBottom: {
-                        autoFollowBottom = true
-                        pendingScrollTarget = ("__chat_bottom__", .bottom)
-                        scrollActionToken = UUID()
-                    }
-                )
-
-                floatingComposerBar
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            .onChange(of: store.messages.count) { _, _ in
+                guard autoFollowBottom else { return }
+                withAnimation(.easeOut(duration: 0.22)) {
+                    proxy.scrollTo("__chat_bottom__", anchor: .bottom)
+                }
+            }
+            .onChange(of: scrollActionToken) { _, _ in
+                guard let target = pendingScrollTarget else { return }
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    proxy.scrollTo(target.id, anchor: target.anchor)
+                }
             }
         }
-        .sheet(isPresented: $showVoiceSheet) {
-            VoiceInputSheet { text in
-                if draft.isEmpty { draft = text } else { draft += " " + text }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            chatTopBar
+                .background {
+                    LinearGradient(
+                        stops: [
+                            .init(color: Theme.Surface.canvas, location: 0.0),
+                            .init(color: Theme.Surface.canvas.opacity(0.95), location: 0.62),
+                            .init(color: Theme.Surface.canvas.opacity(0.0), location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+                }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 8) {
+                // Positioned cleanly at the top-right clear zone above the composer (never covers prose/code center)
+                HStack {
+                    Spacer(minLength: 0)
+                    SmartScrollJumpButton(
+                        metrics: scrollMetrics,
+                        latestReplyOverflowsViewport: latestAssistantHeight > max(scrollMetrics.containerHeight * 0.60, 220),
+                        hasAssistantReply: latestAssistantMessageId != nil,
+                        onJumpToAnswerStart: {
+                            autoFollowBottom = false
+                            if let answerId = latestAssistantMessageId {
+                                pendingScrollTarget = (answerId, .top)
+                                scrollActionToken = UUID()
+                            }
+                        },
+                        onJumpToTop: {
+                            autoFollowBottom = false
+                            pendingScrollTarget = ("__chat_top__", .top)
+                            scrollActionToken = UUID()
+                        },
+                        onJumpToBottom: {
+                            autoFollowBottom = true
+                            pendingScrollTarget = ("__chat_bottom__", .bottom)
+                            scrollActionToken = UUID()
+                        }
+                    )
+                }
+                .padding(.horizontal, Theme.Spacing.gutter)
+
+                if showingVoiceCapsule {
+                    VoiceDotWaveCapsuleView(
+                        onInsertText: { text in
+                            if draft.isEmpty { draft = text } else { draft += "\n" + text }
+                        },
+                        onSendText: { text in
+                            optimizer.clearUndo()
+                            Task { await store.sendMessageToSunny(text) }
+                        },
+                        onDismiss: {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                isVoiceCapsuleOpen = false
+                                store.showVoiceInputSheet = false
+                            }
+                        }
+                    )
+                    .padding(.horizontal, Theme.Spacing.gutter)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .bottom)))
+                } else {
+                    almaTwoRowComposerBar
+                        .transition(.opacity)
+                }
             }
-            .environment(store)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
+            .background {
+                LinearGradient(
+                    stops: [
+                        .init(color: Theme.Surface.canvas.opacity(0.0), location: 0.0),
+                        .init(color: Theme.Surface.canvas.opacity(0.88), location: 0.30),
+                        .init(color: Theme.Surface.canvas, location: 0.72),
+                        .init(color: Theme.Surface.canvas, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+            }
+        }
+        .onAppear {
+            if store.isUIAuditFixtureMode && store.auditPromptOptimizerPreview && draft.isEmpty {
+                let raw = "帮我把远程桌面放大镜和跑马灯开关都测一遍"
+                let rewritten = "目标：在 iOS 26 模拟器端到端验收 Maxmini 远程桌面放大镜、中文预编辑与两项独立跑马灯开关。\n要求：核对静止态零跑马灯常驻，并输出逐页高清截图对比报告。"
+                draft = rewritten
+                optimizer.setDemoUndoState(originalDraft: raw, optimizedDraft: rewritten)
+            }
         }
         .sheet(isPresented: $showPromptGeneratorSheet) {
             promptGeneratorSheet
@@ -128,196 +204,258 @@ struct SunnyChatView: View {
         }
     }
 
+    // MARK: - Alma-Style Floating Title Capsule Header
+
     private var chatTopBar: some View {
         GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button {
                     store.showStewardStatusCard = true
                 } label: {
-                    PersonaAvatarView(size: 30, activity: store.personaActivity)
+                    HStack(spacing: 9) {
+                        PersonaAvatarView(size: 26, activity: store.personaActivity)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(store.conversationTitle)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.Text.primary)
+                                .lineLimit(1)
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(store.routeKind == .disconnected ? Theme.Status.waiting : Theme.Status.done)
+                                    .frame(width: 5.5, height: 5.5)
+                                Text(store.routeKind.label)
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.Text.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .padding(.leading, 8)
+                    .padding(.trailing, 14)
+                    .padding(.vertical, 6)
                 }
                 .buttonStyle(.plain)
+                .maxminiFloatingCapsuleGlass(interactive: true)
+                .layoutPriority(1)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(store.conversationTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(MaxminiPalette.primaryText)
-                            .lineLimit(1)
-                        if store.utilityConfig.features.autoTitle {
-                            Button {
-                                Task { await store.regenerateConversationTitle() }
-                            } label: {
-                                Image(systemName: "sparkles")
-                                    .font(.caption)
-                                    .foregroundStyle(MaxminiPalette.iceBlue)
+                Spacer(minLength: 4)
+
+                Menu {
+                    if store.utilityConfig.features.autoTitle {
+                        Button {
+                            Task { await store.regenerateConversationTitle() }
+                        } label: {
+                            Label("Regenerate Title", systemImage: "sparkles")
+                        }
+                    }
+                    if store.utilityConfig.features.sessionSummary {
+                        Button {
+                            Task { await loadSessionSummary() }
+                        } label: {
+                            Label("Summarize Session", systemImage: "text.badge.checkmark")
+                        }
+                    }
+                    if store.utilityConfig.features.liveTranslate {
+                        Button {
+                            store.liveTranslateEnabled.toggle()
+                            if store.liveTranslateEnabled, let lastIdx = store.messages.indices.last {
+                                Task { await store.translateMessage(at: lastIdx) }
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Regenerate Title")
+                        } label: {
+                            Label(
+                                store.liveTranslateEnabled ? "Disable Live Translate" : "Live Translate (\(store.liveTranslateTargetLang))",
+                                systemImage: "globe"
+                            )
                         }
                     }
-                    Text(store.routeKind.label)
-                        .font(.caption2)
-                        .foregroundStyle(MaxminiPalette.secondaryText)
-                }
-
-                Spacer()
-
-                if store.utilityConfig.features.sessionSummary {
                     Button {
-                        Task { await loadSessionSummary() }
+                        store.showScreenPIP.toggle()
                     } label: {
-                        Image(systemName: "text.badge.checkmark")
-                            .font(.subheadline)
-                            .frame(width: 34, height: 34)
+                        Label(store.showScreenPIP ? "Hide Desktop PIP" : "Show Desktop PIP", systemImage: "pip")
                     }
-                    .buttonStyle(.glass)
-                    .accessibilityLabel("Summarize Session")
-                }
-
-                if store.utilityConfig.features.liveTranslate {
-                    Button {
-                        store.liveTranslateEnabled.toggle()
-                        if store.liveTranslateEnabled, let lastIdx = store.messages.indices.last {
-                            Task { await store.translateMessage(at: lastIdx) }
-                        }
-                    } label: {
-                        Image(systemName: "globe")
-                            .font(.subheadline)
-                            .foregroundStyle(store.liveTranslateEnabled ? MaxminiPalette.iceBlue : MaxminiPalette.primaryText)
-                            .frame(width: 34, height: 34)
-                    }
-                    .buttonStyle(.glass)
-                    .accessibilityLabel("Live Translate")
-                }
-
-                Button {
-                    store.showScreenPIP.toggle()
                 } label: {
-                    Image(systemName: store.showScreenPIP ? "pip.fill" : "pip")
-                        .font(.subheadline)
-                        .frame(width: 34, height: 34)
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.Text.primary)
+                        .frame(width: 36, height: 36)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.plain)
+                .maxminiFloatingGlass(in: Circle(), interactive: true)
+                .accessibilityLabel("Chat Options")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .maxminiFloatingGlass(cornerRadius: 22)
-            .padding(.horizontal, 12)
-            .padding(.top, 6)
+            .padding(.horizontal, Theme.Spacing.gutter)
+            .padding(.vertical, 6)
         }
     }
 
+    // MARK: - Alma-Style Flat Assistant Prose + Quiet Pill User Bubble
+
     @ViewBuilder
     private func messageRow(_ msg: ChatMessageItem, index: Int) -> some View {
-        let isUser = msg.role == "user"
-        VStack(alignment: isUser ? .trailing : .leading, spacing: 8) {
-            if !isUser {
-                HStack(spacing: 8) {
-                    PersonaAvatarView(size: 22, activity: msg.isStreaming ? .thinking : .idle, showRing: false)
+        if msg.role == "user" {
+            HStack(alignment: .bottom) {
+                Spacer(minLength: 48)
+                Text(msg.markdown)
+                    .font(.body)
+                    .lineSpacing(3)
+                    .foregroundStyle(Theme.Bubble.userText)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        Theme.Bubble.user,
+                        in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    )
+                    .contextMenu {
+                        Button {
+                            copyMarkdown(msg)
+                        } label: {
+                            Label("Copy Markdown", systemImage: "doc.on.doc")
+                        }
+                    }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                // Subtle assistant header with one-tap Markdown copy
+                HStack(spacing: 7) {
+                    PersonaAvatarView(size: 20, activity: msg.isStreaming ? .thinking : .idle, showRing: false)
                     Text(msg.stewardName)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(MaxminiPalette.secondaryText)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.Palette.foreground2)
                     if msg.isStreaming {
-                        SunnyOrbView(orbState: .composing, size: .px20, displaySize: 14)
+                        SunnyOrbView(orbState: .composing, size: .px20, displaySize: 13)
                     }
                     Spacer()
+                    Button {
+                        copyMarkdown(msg)
+                    } label: {
+                        Image(systemName: copiedMessageId == msg.id ? "checkmark" : "doc.on.doc")
+                            .font(.caption)
+                            .foregroundStyle(copiedMessageId == msg.id ? Theme.Status.done : Theme.Text.tertiary)
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Copy Markdown")
+
                     if store.utilityConfig.features.liveTranslate {
                         Button {
                             Task { await store.translateMessage(at: index) }
                         } label: {
                             Image(systemName: "translate")
-                                .font(.caption2)
-                                .foregroundStyle(MaxminiPalette.mutedText)
+                                .font(.caption)
+                                .foregroundStyle(Theme.Text.tertiary)
+                                .frame(width: 26, height: 26)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Translate Message")
                     }
                 }
 
-                if let thinking = msg.thinkingSummary, !thinking.isEmpty {
+                // Compact Alma-style ActivitySegment row
+                if (msg.thinkingSummary?.isEmpty == false) || (msg.toolGroupLabel?.isEmpty == false) {
                     DisclosureGroup {
-                        Text(thinking)
-                            .font(.caption)
-                            .foregroundStyle(MaxminiPalette.secondaryText)
-                            .padding(.top, 4)
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let thinking = msg.thinkingSummary, !thinking.isEmpty {
+                                Text(thinking)
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.Text.secondary)
+                            }
+                        }
+                        .padding(.top, 4)
                     } label: {
                         HStack(spacing: 6) {
-                            SunnyOrbView(orbState: .solving, size: .px20, displaySize: 13, paused: !msg.isStreaming)
-                            Text("Thinking")
+                            SunnyOrbView(
+                                orbState: msg.isStreaming ? .solving : .working,
+                                size: .px20,
+                                displaySize: 12,
+                                paused: !msg.isStreaming
+                            )
+                            Text(msg.toolGroupLabel ?? "Thinking")
                                 .font(.caption.weight(.medium))
-                                .foregroundStyle(MaxminiPalette.secondaryText)
+                                .foregroundStyle(Theme.Text.secondary)
+                                .lineLimit(1)
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(MaxminiPalette.innerRecessedSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .tint(Theme.Text.tertiary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(Theme.Surface.code, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
 
-                if let toolLabel = msg.toolGroupLabel, !toolLabel.isEmpty {
-                    HStack(spacing: 6) {
-                        SunnyOrbView(orbState: .working, size: .px20, displaySize: 13, paused: true)
-                        Text(toolLabel)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(MaxminiPalette.coolSilver)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(MaxminiPalette.innerRecessedSurface, in: Capsule())
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
+                // Flat full-width full-format Markdown directly on canvas
                 ProseFlowView(markdown: msg.markdown, isStreaming: msg.isStreaming)
+                    .contextMenu {
+                        Button {
+                            copyMarkdown(msg)
+                        } label: {
+                            Label("Copy Markdown", systemImage: "doc.on.doc")
+                        }
+                    }
 
                 if let translated = msg.translatedMarkdown, !translated.isEmpty {
-                    Divider().overlay(Color.white.opacity(0.08))
                     VStack(alignment: .leading, spacing: 4) {
-                        Label("Live Translation (\(store.liveTranslateTargetLang))", systemImage: "globe")
+                        Label("Translation (\(store.liveTranslateTargetLang))", systemImage: "globe")
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(MaxminiPalette.iceBlue)
+                            .foregroundStyle(Theme.Text.secondary)
                         Text(translated)
                             .font(.footnote)
-                            .foregroundStyle(MaxminiPalette.secondaryText)
+                            .foregroundStyle(Theme.Palette.foreground2)
                             .textSelection(.enabled)
                     }
+                    .padding(11)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.Surface.codeBlock, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Theme.Surface.codeEdge, lineWidth: 0.5)
+                    )
                 }
-            }
-            .padding(14)
-            .background(
-                isUser ? MaxminiPalette.iceBlue.opacity(0.22) : MaxminiPalette.cardSurface,
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(isUser ? MaxminiPalette.iceBlue.opacity(0.35) : MaxminiPalette.cardBorder, lineWidth: 1)
-            )
 
-            if !isUser && !msg.suggestions.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(msg.suggestions, id: \.self) { suggestion in
-                            Button {
-                                Task { await store.sendMessageToSunny(suggestion) }
-                            } label: {
-                                Text(suggestion)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(MaxminiPalette.coolSilver)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(MaxminiPalette.innerRecessedSurface, in: Capsule())
-                                    .overlay(Capsule().stroke(MaxminiPalette.iceBlue.opacity(0.3), lineWidth: 1))
+                if !msg.suggestions.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            ForEach(msg.suggestions, id: \.self) { suggestion in
+                                Button {
+                                    Task { await store.sendMessageToSunny(suggestion) }
+                                } label: {
+                                    Text(suggestion)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(Theme.Palette.foreground2)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 6)
+                                        .background(Theme.Personal.chip, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(Theme.Personal.chipEdge, lineWidth: 0.5))
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
+                    .padding(.top, 2)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
     }
 
-    private var floatingComposerBar: some View {
-        VStack(spacing: 8) {
+    private func copyMarkdown(_ msg: ChatMessageItem) {
+        UIPasteboard.general.string = msg.markdown
+        copiedMessageId = msg.id
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            if copiedMessageId == msg.id {
+                copiedMessageId = nil
+            }
+        }
+    }
+
+    // MARK: - Alma 2-Row AgentComposerCard (Unified 22pt Continuous Contour, Icon-Only Wand, Native MD Paste)
+
+    private var almaTwoRowComposerBar: some View {
+        let canSend = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        return VStack(spacing: 6) {
             if optimizer.canUndo {
                 HStack {
                     Button {
@@ -326,97 +464,149 @@ struct SunnyChatView: View {
                         }
                     } label: {
                         Label("Undo Prompt Optimization", systemImage: "arrow.uturn.backward")
-                            .font(.caption.weight(.semibold))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.Text.primary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .maxminiFloatingCapsuleGlass(interactive: true)
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("chat.optimizer.undo")
                     Spacer()
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, Theme.Spacing.gutter)
             }
 
             if let err = optimizer.errorMessage {
                 Text(err)
                     .font(.caption2)
-                    .foregroundStyle(MaxminiPalette.awaitingCoral)
-                    .padding(.horizontal, 16)
+                    .foregroundStyle(Theme.Status.failed)
+                    .padding(.horizontal, Theme.Spacing.gutter)
             }
 
-            GlassEffectContainer(spacing: 8) {
-                HStack(alignment: .bottom, spacing: 8) {
-                    if store.utilityConfig.features.promptOptimize || store.utilityConfig.features.promptGenerate {
-                        Menu {
-                            if store.utilityConfig.features.promptOptimize {
-                                Button {
-                                    triggerOptimize()
-                                } label: {
-                                    Label(
-                                        optimizer.isOptimizing ? "Cancel Optimizing" : "Optimize Current Draft",
-                                        systemImage: "wand.and.stars"
-                                    )
-                                }
-                                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !optimizer.isOptimizing)
+            GlassEffectContainer(spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
+                    // Row 1: Full-width auto-growing input supporting lossless HTML/RTF -> Markdown paste
+                    ZStack(alignment: .topLeading) {
+                        if draft.isEmpty {
+                            Text("Message Sunny…")
+                                .font(.body)
+                                .foregroundStyle(Theme.Text.tertiary)
+                                .padding(.horizontal, 6)
+                                .padding(.top, 6)
+                                .allowsHitTesting(false)
+                        }
+                        MarkdownPasteTextView(
+                            text: $draft,
+                            placeholder: "Message Sunny…",
+                            minLines: 1,
+                            maxLines: 5,
+                            onTextChange: { newValue in
+                                StreamPacer.noteTyping()
+                                optimizer.syncDraft(newValue)
                             }
-                            if store.utilityConfig.features.promptGenerate {
-                                Button {
-                                    showPromptGeneratorSheet = true
-                                } label: {
-                                    Label("Generate Structured Prompt…", systemImage: "sparkles.rectangle.stack")
+                        )
+                    }
+                    .padding(.horizontal, 2)
+
+                    // Row 2: Clean monochrome icon-only tools on left, single filled graphite send on right
+                    HStack(spacing: 4) {
+                        if store.utilityConfig.features.promptOptimize || store.utilityConfig.features.promptGenerate {
+                            Menu {
+                                if store.utilityConfig.features.promptOptimize {
+                                    Button {
+                                        triggerOptimize()
+                                    } label: {
+                                        Label(
+                                            optimizer.isOptimizing ? "Cancel Optimizing" : "Optimize Current Draft",
+                                            systemImage: "wand.and.stars"
+                                        )
+                                    }
+                                    .disabled(!canSend && !optimizer.isOptimizing)
                                 }
+                                if store.utilityConfig.features.promptGenerate {
+                                    Button {
+                                        showPromptGeneratorSheet = true
+                                    } label: {
+                                        Label("Generate Structured Prompt…", systemImage: "sparkles.rectangle.stack")
+                                    }
+                                }
+                            } label: {
+                                Group {
+                                    if optimizer.isOptimizing {
+                                        ProgressView().controlSize(.small)
+                                    } else {
+                                        Image(systemName: "wand.and.stars")
+                                            .font(.system(size: 15, weight: .medium))
+                                    }
+                                }
+                                .foregroundStyle(Theme.Palette.control)
+                                .frame(width: 32, height: 32)
+                                .contentShape(Circle())
+                            }
+                            .accessibilityLabel("Optimize Prompt")
+                            .accessibilityIdentifier("chat.composer.optimize")
+                        }
+
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                isVoiceCapsuleOpen = true
                             }
                         } label: {
-                            Group {
-                                if optimizer.isOptimizing {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                } else {
-                                    Image(systemName: "wand.and.stars")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(MaxminiPalette.iceBlue)
-                                }
+                            Image(systemName: "mic")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(Theme.Palette.control)
+                                .frame(width: 32, height: 32)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Voice Dictation")
+                        .accessibilityIdentifier("chat.composer.mic")
+
+                        Spacer()
+
+                        if store.isSunnyActivelyThinkingOrStreaming {
+                            HStack(spacing: 5) {
+                                SunnyOrbView(orbState: .solving, size: .px20, displaySize: 13)
+                                Text("Thinking…")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.Text.secondary)
                             }
-                            .frame(width: 34, height: 34)
-                        }
-                        .buttonStyle(.glass)
-                    }
-
-                    TextField("Message Sunny…", text: $draft, axis: .vertical)
-                        .lineLimit(1...5)
-                        .foregroundStyle(MaxminiPalette.primaryText)
-                        .padding(.vertical, 8)
-                        .onChange(of: draft) { _, newValue in
-                            StreamPacer.noteTyping()
-                            optimizer.syncDraft(newValue)
+                            .padding(.trailing, 4)
                         }
 
-                    Button {
-                        showVoiceSheet = true
-                    } label: {
-                        Image(systemName: "mic.fill")
-                            .font(.subheadline)
-                            .frame(width: 34, height: 34)
+                        Button {
+                            let toSend = draft
+                            draft = ""
+                            optimizer.clearUndo()
+                            Task { await store.sendMessageToSunny(toSend) }
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(canSend ? Theme.Palette.primaryForeground : Theme.Text.tertiary)
+                                .frame(width: 34, height: 34)
+                                .background(
+                                    canSend ? Theme.Palette.primary : Theme.Palette.muted,
+                                    in: Circle()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canSend)
+                        .accessibilityIdentifier("chat.composer.send")
                     }
-                    .buttonStyle(.glass)
-
-                    Button {
-                        let toSend = draft
-                        draft = ""
-                        optimizer.clearUndo()
-                        Task { await store.sendMessageToSunny(toSend) }
-                    } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.subheadline.weight(.bold))
-                            .frame(width: 34, height: 34)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .tint(MaxminiPalette.iceBlue)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .maxminiFloatingGlass(cornerRadius: 24)
-                .maxminiMarqueeGlow(activity: store.personaActivity, cornerRadius: 24)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
+                .maxminiFloatingGlass(in: composerShape)
+                .maxminiMarqueeGlow(
+                    activity: composerMarqueeActivity,
+                    isEnabled: store.marqueeOnSunnyThinking,
+                    cornerRadius: 22
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("chat.composer.container")
+                .accessibilityValue(isComposerMarqueeActive ? "marquee:active" : "marquee:idle")
+                .padding(.horizontal, Theme.Spacing.gutter)
             }
         }
     }
@@ -441,12 +631,12 @@ struct SunnyChatView: View {
     private func loadSessionSummary() async {
         showSummarySheet = true
         let pairs = store.messages.map { (role: $0.role, content: $0.markdown) }
-        if store.routeKind == .disconnected {
+        if store.routeKind == .disconnected || store.isUIAuditFixtureMode {
             sessionSummaryResult = UtilitySummarizeResultDTO(
-                summary: "Offline preview summary for \(pairs.count) messages.",
+                summary: "Summary for \(pairs.count) messages in current Sunny session.",
                 bullets: pairs.suffix(3).map { "\($0.role): \(String($0.content.prefix(70)))" },
-                suggestedNextSteps: ["Pair Windows 11 host", "Verify Utility Model settings"],
-                estimatedTokensSaved: 120,
+                suggestedNextSteps: ["核验 iOS 26 模拟器真机截图", "打开远程桌面控制"],
+                estimatedTokensSaved: 180,
                 source: "local-fallback"
             )
             return
@@ -503,7 +693,7 @@ struct SunnyChatView: View {
         guard !goal.isEmpty else { return }
         isGeneratingPrompt = true
         defer { isGeneratingPrompt = false }
-        if store.routeKind == .disconnected {
+        if store.routeKind == .disconnected || store.isUIAuditFixtureMode {
             draft = "【\(promptKind.uppercased())】\n核心目标：\(goal)\n验收标准：给出可验证结果与关键文件路径。"
             showPromptGeneratorSheet = false
             return
@@ -536,20 +726,21 @@ struct SunnyChatView: View {
                         Section("Suggested Next Steps") {
                             ForEach(res.suggestedNextSteps, id: \.self) { step in
                                 Button(step) {
+                                    draft = step
                                     showSummarySheet = false
-                                    Task { await store.sendMessageToSunny(step) }
                                 }
+                                .font(.caption)
                             }
                         }
                     }
                 } else {
-                    ProgressView("Summarizing conversation…")
+                    ProgressView("Generating summary…")
                 }
             }
-            .navigationTitle("Session Summary & Compact")
+            .navigationTitle("Session Summary")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { showSummarySheet = false }
                 }
             }
@@ -558,6 +749,7 @@ struct SunnyChatView: View {
     }
 }
 
+/// Clean Alma-styled Questionnaire Sheet for `ask_user` interactive decisions.
 struct QuestionnaireWaveSheet: View {
     let questionnaire: PendingQuestionnaireDTO
     let onSubmit: ([QuestionnaireReplyAnswerDTO]) -> Void
@@ -569,7 +761,7 @@ struct QuestionnaireWaveSheet: View {
         NavigationStack {
             List {
                 ForEach(questionnaire.steps) { step in
-                    Section(step.question) {
+                    Section {
                         ForEach(step.options) { opt in
                             let selected = selections[step.id]?.contains(opt.id) ?? false
                             Button {
@@ -581,39 +773,57 @@ struct QuestionnaireWaveSheet: View {
                                 }
                                 selections[step.id] = set
                             } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
+                                HStack(alignment: .top, spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 4) {
                                         HStack(spacing: 6) {
                                             Text(opt.label)
-                                                .foregroundStyle(MaxminiPalette.primaryText)
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(Theme.Text.primary)
                                             if opt.recommended == true {
                                                 Text("Recommended")
-                                                    .font(.caption2.weight(.semibold))
-                                                    .foregroundStyle(MaxminiPalette.iceBlue)
+                                                    .font(.caption2.weight(.medium))
+                                                    .foregroundStyle(Theme.Palette.foreground2)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Theme.Palette.muted, in: Capsule())
                                             }
                                         }
                                         if let desc = opt.description {
                                             Text(desc)
                                                 .font(.caption)
-                                                .foregroundStyle(.secondary)
+                                                .foregroundStyle(Theme.Text.secondary)
+                                                .fixedSize(horizontal: false, vertical: true)
                                         }
                                     }
-                                    Spacer()
-                                    if selected {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(MaxminiPalette.iceBlue)
-                                    }
+                                    Spacer(minLength: 8)
+                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 18))
+                                        .foregroundStyle(selected ? Theme.Palette.primary : Theme.Text.tertiary)
+                                        .padding(.top, 2)
                                 }
+                                .contentShape(Rectangle())
+                                .padding(.vertical, 3)
                             }
+                            .buttonStyle(.plain)
                         }
 
                         TextField("Optional note…", text: Binding(
                             get: { freeTexts[step.id] ?? "" },
                             set: { freeTexts[step.id] = $0 }
                         ))
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.Text.primary)
+                    } header: {
+                        Text(step.question)
+                            .textCase(nil)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Theme.Palette.foreground2)
                     }
+                    .listRowBackground(Theme.Surface.cell)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.Surface.grouped)
             .navigationTitle(questionnaire.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -628,6 +838,9 @@ struct QuestionnaireWaveSheet: View {
                         }
                         onSubmit(answers)
                     }
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Theme.Text.primary)
+                    .accessibilityIdentifier("questionnaire.submit")
                 }
             }
         }

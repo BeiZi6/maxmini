@@ -10,9 +10,35 @@ enum AppTab: Hashable {
     case desktop
 }
 
+enum AppAppearanceMode: String, CaseIterable, Sendable {
+    case dark
+    case light
+    case system
+
+    var label: String {
+        switch self {
+        case .dark: return "Dark"
+        case .light: return "Light"
+        case .system: return "System"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .dark: return .dark
+        case .light: return .light
+        case .system: return nil
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class AppStore {
+    static let marqueeSunnyThinkingKey = "maxmini.effects.marqueeSunnyThinking"
+    static let marqueeVoiceListeningKey = "maxmini.effects.marqueeVoiceListening"
+    static let appearanceModeKey = "maxmini.appearance.mode"
+
     let client = MaxminiClient()
 
     var selectedTab: AppTab = .workbench
@@ -27,6 +53,34 @@ final class AppStore {
     var activeModels: [String] = ["gemini-4-neon", "gemini-4-carbon"]
     var fallbackChannels: [String] = ["wechat_fallback"]
     var personaActivity: PersonaActivityState = .idle
+
+    // Independent persisted MarqueeGlow switches & appearance mode
+    var marqueeOnSunnyThinking: Bool = AppStore.readBoolDefault(AppStore.marqueeSunnyThinkingKey, defaultValue: true) {
+        didSet {
+            UserDefaults.standard.set(marqueeOnSunnyThinking, forKey: AppStore.marqueeSunnyThinkingKey)
+        }
+    }
+    var marqueeOnVoiceListening: Bool = AppStore.readBoolDefault(AppStore.marqueeVoiceListeningKey, defaultValue: true) {
+        didSet {
+            UserDefaults.standard.set(marqueeOnVoiceListening, forKey: AppStore.marqueeVoiceListeningKey)
+        }
+    }
+    var appearanceMode: AppAppearanceMode = AppAppearanceMode(
+        rawValue: UserDefaults.standard.string(forKey: AppStore.appearanceModeKey) ?? AppAppearanceMode.dark.rawValue
+    ) ?? .dark {
+        didSet {
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: AppStore.appearanceModeKey)
+        }
+    }
+
+    var resolvedColorScheme: ColorScheme? {
+        appearanceMode.colorScheme
+    }
+
+    /// True strictly during transient active Sunny thinking or assistant streaming output.
+    var isSunnyActivelyThinkingOrStreaming: Bool {
+        personaActivity == .thinking || personaActivity == .executing || messages.contains(where: { $0.isStreaming })
+    }
 
     var workbench: WorkbenchSnapshotDTO = AppStore.previewWorkbench
     var workingState: [WorkingStateItemDTO] = AppStore.previewWorkingState
@@ -72,7 +126,7 @@ final class AppStore {
         pendingDesktopTargetHint = targetHint
         showScreenPIP = false
         selectedTab = .desktop
-        if !screenController.isConnected && routeKind != .disconnected {
+        if !screenController.isConnected && routeKind != .disconnected && !isUIAuditFixtureMode {
             screenController.connect(store: self)
         } else if let targetHint {
             screenController.selectWindowMatching(hint: targetHint)
@@ -84,14 +138,35 @@ final class AppStore {
     var showStewardStatusCard: Bool = false
     var showSettingsSheet: Bool = false
     var showPairingSheet: Bool = false
+    var showVoiceInputSheet: Bool = false
     var activeApprovalSheet: PendingPermissionDTO?
     var activeQuestionnaireSheet: PendingQuestionnaireDTO?
+
+    // UI Audit Fixture-only state (strictly inactive in normal production launches)
+    var isUIAuditFixtureMode: Bool = false
+    var auditSimulatedLanHosts: [DiscoveredLanHost] = []
+    var auditInitialShortCode: String = ""
+    var auditExpandManualPairing: Bool = false
+    var auditPromptOptimizerPreview: Bool = false
+    var auditVoiceListeningActive: Bool = false
+    var auditDesktopMagnifierDemo: Bool = false
+    var auditDesktopIMEDemo: Bool = false
 
     private var cursorSeq: Int = 0
     private var eventsTask: Task<Void, Never>?
 
+    private static func readBoolDefault(_ key: String, defaultValue: Bool) -> Bool {
+        if UserDefaults.standard.object(forKey: key) == nil {
+            return defaultValue
+        }
+        return UserDefaults.standard.bool(forKey: key)
+    }
+
     init() {
         loadSavedConnection()
+        if ProcessInfo.processInfo.arguments.contains("--ui-audit-fixture") {
+            UIAuditFixture.apply(to: self, arguments: ProcessInfo.processInfo.arguments)
+        }
     }
 
     private func loadSavedConnection() {
@@ -218,16 +293,48 @@ final class AppStore {
         }
     }
 
+    func connectPlainRelay(relayOrigin: String, hostDeviceId: String, secretOrToken: String) async -> (ok: Bool, errorMessage: String?) {
+        let normalizedOrigin = MaxminiPairingLink.normalizeRelayOrigin(relayOrigin)
+        let cleanHostId = hostDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSecret = secretOrToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedOrigin.isEmpty, !cleanHostId.isEmpty, !cleanSecret.isEmpty else {
+            return (false, "请填写完整的中继地址、宿主机 ID 与配对密钥/令牌。")
+        }
+        let link = MaxminiPairingLink(
+            primaryRelayOrigin: normalizedOrigin,
+            backupRelayOrigin: pairingLink?.backupRelayOrigin,
+            hostDeviceId: cleanHostId,
+            pairingSecretB64Url: cleanSecret,
+            lanAddress: pairingLink?.lanAddress ?? (lanHostInput.isEmpty ? nil : lanHostInput),
+            tailscaleAddress: pairingLink?.tailscaleAddress,
+            shortCode: pairingLink?.shortCode
+        )
+        pairingLink = link
+        UserDefaults.standard.set(link.toConnectURI(), forKey: "maxmini.pairingLink")
+        await connectAndSync()
+        if routeKind != .disconnected {
+            return (true, nil)
+        }
+        return (false, lastErrorBanner ?? "无法连通裸 IP 中继或设备校验未通过。")
+    }
+
     func connectAndSync() async {
         personaActivity = .thinking
+        lastErrorBanner = nil
         UserDefaults.standard.set(lanHostInput, forKey: "maxmini.lanHostURL")
         let url = URL(string: lanHostInput.trimmingCharacters(in: .whitespacesAndNewlines))
-        await client.configure(lanURL: url, pairing: pairingLink)
+        let deviceName = UIDevice.current.name
+        await client.configure(lanURL: url, pairing: pairingLink, clientName: deviceName)
         let route = await client.probeAndConnect()
         routeKind = route
 
         guard route != .disconnected else {
-            personaActivity = .idle
+            if let authErr = await client.latestAuthError() {
+                lastErrorBanner = authErr
+                personaActivity = .attention
+            } else {
+                personaActivity = .idle
+            }
             return
         }
 
@@ -283,8 +390,17 @@ final class AppStore {
 
     private func startEventLoop() {
         eventsTask?.cancel()
+        let currentRoute = routeKind
         eventsTask = Task { [weak self] in
             guard let self else { return }
+            if currentRoute == .primaryVPSRelay || currentRoute == .backupWorkersRelay {
+                let stream = await self.client.openRelayEventsStream(afterSeq: self.cursorSeq)
+                for await raw in stream {
+                    guard !Task.isCancelled else { break }
+                    await self.processEventFrame(raw)
+                }
+                return
+            }
             guard let ws = await self.client.openEventsWebSocket(afterSeq: self.cursorSeq) else { return }
             while !Task.isCancelled {
                 do {

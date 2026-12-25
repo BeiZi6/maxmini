@@ -5,6 +5,7 @@ node_modules/
 # Build artifacts
 dist/
 dist-release/
+dist-ipa/
 build/
 *.tsbuildinfo
 *.ipa
@@ -20,6 +21,9 @@ apps/maxmini-desktop/*.zip
 *.sqlite-shm
 .maxmini-data/
 .tmp/
+.ui-audit-final/
+.ui-audit-round*/
+ui-audit-screenshots/
 
 # Python temporary environments
 .venv*/

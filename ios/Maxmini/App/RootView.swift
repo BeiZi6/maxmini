@@ -8,40 +8,46 @@ struct RootView: View {
 
         ZStack(alignment: .bottomTrailing) {
             TabView(selection: $app.selectedTab) {
-                Tab("My items", systemImage: "square.stack.3d.up.fill", value: AppTab.workbench) {
+                Tab("My items", systemImage: "square.stack.3d.up", value: AppTab.workbench) {
                     WorkbenchView()
                 }
-                Tab("Sunny", systemImage: "sparkles", value: AppTab.sunny) {
+                Tab(value: AppTab.sunny) {
                     SunnyChatView()
+                } label: {
+                    Label {
+                        Text("Sunny")
+                    } icon: {
+                        Image(uiImage: SunnyTabIcon.tabBarImage)
+                            .renderingMode(.template)
+                    }
                 }
-                Tab("Workspace", systemImage: "folder.badge.gearshape", value: AppTab.workspace) {
+                Tab("Workspace", systemImage: "folder", value: AppTab.workspace) {
                     WorkspaceHubView()
                 }
-                Tab("Desktop", systemImage: "macwindow.on.rectangle", value: AppTab.desktop) {
+                Tab("Desktop", systemImage: "macwindow", value: AppTab.desktop) {
                     RemoteDesktopView()
                 }
             }
-            .tabBarMinimizeBehavior(.onScrollDown)
-            .tint(MaxminiPalette.iceBlue)
+            .tint(Theme.Palette.primary)
 
             if case .upgradeRequired(let minProto, let hostVer) = store.compatibilityStatus {
                 VStack {
                     HStack(spacing: 10) {
-                        Image(systemName: "arrow.down.app.fill")
-                            .foregroundStyle(MaxminiPalette.awaitingCoral)
+                        Image(systemName: "arrow.down.app")
+                            .foregroundStyle(Theme.Status.waiting)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Host v\(hostVer) requires protocol v\(minProto)")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(MaxminiPalette.primaryText)
-                            Text("Please update Maxmini .ipa in SideStore to unlock breaking changes.")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Theme.Text.primary)
+                            Text("Update Maxmini in SideStore to unlock breaking changes.")
                                 .font(.caption2)
-                                .foregroundStyle(MaxminiPalette.secondaryText)
+                                .foregroundStyle(Theme.Text.secondary)
                         }
                         Spacer()
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .maxminiFloatingGlass(cornerRadius: 16, tint: MaxminiPalette.awaitingCoral)
+                    .maxminiFloatingGlass(cornerRadius: 16)
                     .padding(.horizontal, 14)
                     .padding(.top, 56)
                     Spacer()
@@ -71,13 +77,13 @@ struct RootView: View {
             StewardStatusWaveCard(
                 connectionLabel: store.routeKind.label,
                 activeModels: store.activeModels,
-                utilityModelSummary: "\(store.utilityConfig.provider)/\(store.utilityConfig.model) (\(store.utilityConfig.effectiveMode ?? "local-fallback"))",
+                utilityModelSummary: "\(store.utilityConfig.provider)/\(store.utilityConfig.model)",
                 workingState: store.workingState,
                 wechatFallbackReady: store.fallbackChannels.contains(where: { $0.localizedCaseInsensitiveContains("wechat") }),
                 onClose: { store.showStewardStatusCard = false }
             )
             .padding(20)
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.medium])
             .presentationBackground(.clear)
         }
         .sheet(isPresented: $app.showSettingsSheet) {
@@ -88,12 +94,17 @@ struct RootView: View {
             PairingView()
                 .environment(store)
         }
-        .sheet(item: $app.activeApprovalSheet) { req in
-            ApprovalWaveCard(request: req) { decision in
-                Task { await store.decidePermission(req, decision: decision) }
+        .sheet(item: $app.activeApprovalSheet) {
+            req in
+            VStack {
+                Spacer(minLength: 0)
+                ApprovalWaveCard(request: req) { decision in
+                    Task { await store.decidePermission(req, decision: decision) }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 20)
             }
-            .padding(20)
-            .presentationDetents([.medium])
+            .presentationDetents([.fraction(0.42), .medium])
             .presentationBackground(.clear)
         }
         .sheet(item: $app.activeQuestionnaireSheet) { q in

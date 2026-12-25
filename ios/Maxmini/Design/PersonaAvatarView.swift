@@ -10,11 +10,13 @@ enum PersonaActivityState: String, Sendable, CaseIterable {
     case completed
     case attention
 
+    /// Only transient active moments may ever illuminate a MarqueeGlow.
+    /// Idle/browsing/completed/awaiting states strictly return false.
     var isMarqueeActive: Bool {
         switch self {
-        case .listening, .thinking, .executing, .awaiting, .attention:
+        case .listening, .thinking, .executing:
             return true
-        case .idle, .completed:
+        case .idle, .completed, .awaiting, .attention:
             return false
         }
     }
@@ -33,7 +35,7 @@ enum PersonaActivityState: String, Sendable, CaseIterable {
 }
 
 /// Renders Sunny's primary silver-haired, blue-eyed portrait from Assets.xcassets
-/// (PersonaPrimaryAvatar), supporting zero-code hot swapping via asset catalog.
+/// (PersonaPrimaryAvatar), with a crisp 0.5pt Alma hairline ring.
 struct PersonaAvatarView: View {
     var size: CGFloat = 32
     var activity: PersonaActivityState = .idle
@@ -41,10 +43,10 @@ struct PersonaAvatarView: View {
 
     private var ringColor: Color {
         switch activity {
-        case .listening: return MaxminiPalette.listeningGreen
-        case .awaiting, .attention: return MaxminiPalette.awaitingGold
-        case .thinking, .executing: return MaxminiPalette.iceBlue
-        case .idle, .completed: return Color.white.opacity(0.18)
+        case .listening: return Theme.Status.done
+        case .awaiting, .attention: return Theme.Status.waiting
+        case .thinking, .executing: return Theme.Palette.primary
+        case .idle, .completed: return Theme.Personal.glassEdge
         }
     }
 
@@ -57,7 +59,7 @@ struct PersonaAvatarView: View {
             .overlay {
                 if showRing {
                     Circle()
-                        .strokeBorder(ringColor, lineWidth: activity.isMarqueeActive ? 1.8 : 1.0)
+                        .strokeBorder(ringColor, lineWidth: activity.isMarqueeActive ? 1.25 : 0.5)
                 }
             }
             .accessibilityLabel("Sunny")

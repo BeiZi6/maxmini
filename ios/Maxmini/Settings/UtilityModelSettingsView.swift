@@ -1,9 +1,6 @@
 import SwiftUI
 
-/// Independent Utility / Helper Model Settings Panel.
-/// Decoupled from Sunny's primary reasoning/task model. Never accepts raw API keys
-/// (only environment variable names injected on the Windows 11 host), and exposes
-/// feature-level switches for every Alma utility model capability.
+/// Independent Utility / Helper Model Settings Panel (Alma monochrome grouped list styling).
 struct UtilityModelSettingsView: View {
     @Environment(AppStore.self) private var store
 
@@ -21,9 +18,7 @@ struct UtilityModelSettingsView: View {
         Form {
             Section {
                 Picker("Provider", selection: $draft.provider) {
-                    ForEach(providers, id: \.self) { p in
-                        Text(p).tag(p)
-                    }
+                    ForEach(providers, id: \.self) { p in Text(p).tag(p) }
                 }
                 TextField("Model ID (e.g. gpt-4o-mini)", text: $draft.model)
                     .textInputAutocapitalization(.never)
@@ -37,22 +32,22 @@ struct UtilityModelSettingsView: View {
                     .autocorrectionDisabled()
                     .font(.footnote.monospaced())
                 Picker("Thinking Effort", selection: $draft.thinkingMode) {
-                    ForEach(thinkingModes, id: \.self) { m in
-                        Text(m).tag(m)
-                    }
+                    ForEach(thinkingModes, id: \.self) { m in Text(m).tag(m) }
                 }
                 LabeledContent("Active Mode") {
                     Text(draft.effectiveMode ?? "local-fallback")
-                        .foregroundStyle(draft.effectiveMode == "remote-model" ? MaxminiPalette.listeningGreen : MaxminiPalette.iceBlue)
+                        .foregroundStyle(draft.effectiveMode == "remote-model" ? Theme.Status.done : Theme.Text.secondary)
                 }
             } header: {
                 Text("Utility / Helper Model")
             } footer: {
-                Text("Decoupled from Sunny's primary model. Secrets are read strictly from host environment variables; offline or missing-key runs cleanly fall back to local rules.")
+                Text("Decoupled from Sunny's primary model. Secrets are read strictly from host environment variables.")
             }
+            .listRowBackground(Theme.Surface.cell)
 
             Section("Live Translation Model Override") {
                 Toggle("Use Dedicated Translation Model", isOn: $draft.translationOverride.enabled)
+                    .tint(Theme.Status.done)
                 if draft.translationOverride.enabled {
                     Picker("Provider", selection: $draft.translationOverride.provider) {
                         ForEach(providers, id: \.self) { p in Text(p).tag(p) }
@@ -70,19 +65,21 @@ struct UtilityModelSettingsView: View {
                         .font(.footnote.monospaced())
                 }
             }
+            .listRowBackground(Theme.Surface.cell)
 
-            Section("Utility Capabilities (All Alma Features)") {
-                Toggle("Auto-Generate & Regenerate Titles", isOn: $draft.features.autoTitle)
-                Toggle("Composer Prompt Optimization + Undo", isOn: $draft.features.promptOptimize)
-                Toggle("Structured Prompt Generation", isOn: $draft.features.promptGenerate)
-                Toggle("Post-Turn Quick Reply Suggestions", isOn: $draft.features.quickSuggestions)
-                Toggle("Session Summary & Context Compaction", isOn: $draft.features.sessionSummary)
-                Toggle("Voice Dictation Transcript Polish", isOn: $draft.features.dictationPolish)
-                Toggle("Live Markdown Block Translation", isOn: $draft.features.liveTranslate)
-                Toggle("Tool-Call Group Concise Summary", isOn: $draft.features.toolGroupSummary)
-                Toggle("Git Commit Message & Branch Slug", isOn: $draft.features.gitCommitAndSlug)
-                Toggle("Memory / Skill Extract & Bash Risk", isOn: $draft.features.memoryAndSkillExtract)
+            Section("Utility Capabilities (10 Features)") {
+                Toggle("Auto-Generate & Regenerate Titles", isOn: $draft.features.autoTitle).tint(Theme.Status.done)
+                Toggle("Composer Prompt Optimization + Undo", isOn: $draft.features.promptOptimize).tint(Theme.Status.done)
+                Toggle("Structured Prompt Generation", isOn: $draft.features.promptGenerate).tint(Theme.Status.done)
+                Toggle("Post-Turn Quick Reply Suggestions", isOn: $draft.features.quickSuggestions).tint(Theme.Status.done)
+                Toggle("Session Summary & Context Compaction", isOn: $draft.features.sessionSummary).tint(Theme.Status.done)
+                Toggle("Voice Dictation Transcript Polish", isOn: $draft.features.dictationPolish).tint(Theme.Status.done)
+                Toggle("Live Markdown Block Translation", isOn: $draft.features.liveTranslate).tint(Theme.Status.done)
+                Toggle("Tool-Call Group Concise Summary", isOn: $draft.features.toolGroupSummary).tint(Theme.Status.done)
+                Toggle("Git Commit Message & Branch Slug", isOn: $draft.features.gitCommitAndSlug).tint(Theme.Status.done)
+                Toggle("Memory / Skill Extract & Bash Risk", isOn: $draft.features.memoryAndSkillExtract).tint(Theme.Status.done)
             }
+            .listRowBackground(Theme.Surface.cell)
 
             Section {
                 Button {
@@ -90,10 +87,11 @@ struct UtilityModelSettingsView: View {
                 } label: {
                     HStack {
                         Spacer()
-                        if isSaving { ProgressView() } else { Text("Save Utility Model Config") }
+                        if isSaving { ProgressView() } else { Text("Save Utility Model Config").fontWeight(.semibold) }
                         Spacer()
                     }
                 }
+                .foregroundStyle(Theme.Text.primary)
                 .disabled(isSaving)
 
                 Button {
@@ -105,15 +103,19 @@ struct UtilityModelSettingsView: View {
                         Spacer()
                     }
                 }
+                .foregroundStyle(Theme.Text.secondary)
                 .disabled(isTesting)
 
                 if let statusBanner {
                     Text(statusBanner)
                         .font(.caption)
-                        .foregroundStyle(MaxminiPalette.iceBlue)
+                        .foregroundStyle(Theme.Text.secondary)
                 }
             }
+            .listRowBackground(Theme.Surface.cell)
         }
+        .scrollContentBackground(.hidden)
+        .background(Theme.Surface.grouped)
         .navigationTitle("Utility Model")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -131,14 +133,14 @@ struct UtilityModelSettingsView: View {
         store.utilityConfig = draft
 
         guard store.routeKind != .disconnected else {
-            statusBanner = "Saved locally (offline preview). Connect host to persist to maxmini-host.sqlite."
+            statusBanner = "Saved locally (offline preview)."
             return
         }
         do {
             let updated = try await store.client.updateUtilityConfig(draft)
             store.utilityConfig = updated
             draft = updated
-            statusBanner = "Saved to host (effectiveMode: \(updated.effectiveMode ?? "local-fallback"))."
+            statusBanner = "Saved to host (\(updated.effectiveMode ?? "local-fallback"))."
         } catch {
             statusBanner = "Save failed: \(error.localizedDescription)"
         }

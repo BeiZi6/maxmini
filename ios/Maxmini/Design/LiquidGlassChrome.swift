@@ -1,28 +1,62 @@
 import SwiftUI
+import UIKit
 
-/// Maxmini iOS 26.0+ Semantic Surface & Liquid Glass System.
-/// Strict Rule: Liquid Glass is reserved exclusively for floating Chrome (top bars, composer,
-/// floating buttons, PIP). Scrolling list cards use opaque semantic surfaces for locked 120Hz.
+/// Maxmini Semantic Surface & iOS 26 Liquid Glass Chrome System.
+/// Directly backed by Alma's monochrome `Theme` tokens (MIT).
 enum MaxminiPalette {
-    static let canvasBackground = Color(red: 0.067, green: 0.067, blue: 0.075)      // #111113
-    static let cardSurface = Color(red: 0.114, green: 0.114, blue: 0.125)           // #1D1D20
-    static let innerRecessedSurface = Color(red: 0.082, green: 0.082, blue: 0.090)  // #151517
-    static let footerBarSurface = Color(red: 0.094, green: 0.094, blue: 0.104)      // #18181B
-    static let cardBorder = Color.white.opacity(0.07)
-    static let treeTrunkLine = Color.white.opacity(0.16)
-    static let primaryText = Color.white.opacity(0.94)
-    static let secondaryText = Color.white.opacity(0.60)
-    static let mutedText = Color.white.opacity(0.42)
+    static let canvasBackground = Theme.Surface.background
+    static let groupedBackground = Theme.Surface.grouped
+    static let cardSurface = Theme.Personal.glass
+    static let innerRecessedSurface = Theme.Personal.well
+    static let footerBarSurface = Theme.Personal.well
+    static let cardBorder = Theme.Personal.glassEdge
+    static let treeTrunkLine = Theme.Palette.border
+    static let primaryText = Theme.Text.primary
+    static let secondaryText = Theme.Palette.foreground2
+    static let mutedText = Theme.Text.secondary
+    static let subtleChipText = Theme.Palette.foreground2
+    static let codeBlockBackground = Theme.Surface.codeBlock
+    static let codeBlockText = Theme.Text.primary
+    static let userBubbleFill = Theme.Bubble.user
+    static let userBubbleStroke = Color.clear
 
-    static let iceBlue = Color(red: 0.220, green: 0.741, blue: 0.973)     // #38BDF8
-    static let auroraIndigo = Color(red: 0.506, green: 0.549, blue: 0.973)// #818CF8
-    static let coolSilver = Color(red: 0.878, green: 0.949, blue: 0.996)  // #E0F2FE
-    static let listeningGreen = Color(red: 0.204, green: 0.827, blue: 0.600)
-    static let listeningCyan = Color(red: 0.133, green: 0.827, blue: 0.933)
-    static let awaitingGold = Color(red: 0.984, green: 0.749, blue: 0.141)
-    static let awaitingCoral = Color(red: 0.984, green: 0.573, blue: 0.235)
+    // Quiet monochrome primary & muted semantic accents (zero neon saturation)
+    static let iceBlue = Theme.Palette.primary
+    static let auroraIndigo = Theme.Status.merged
+    static let coolSilver = Theme.Palette.primary
+    static let listeningGreen = Theme.Status.done
+    static let listeningCyan = Theme.Status.done
+    static let awaitingGold = Theme.Status.waiting
+    static let awaitingCoral = Theme.Status.failed
+
+    // Refined low-saturation marquee shader tints (used strictly during transient active states)
+    static let marqueeSilver = Theme.dyn(0x686b75, 0xc8ccd6)
+    static let marqueeMist = Theme.dyn(0x8892a8, 0x9aa6bf)
+    static let marqueeHighlight = Theme.dyn(0x45474e, 0xeef1f7)
+    static let marqueeVoicePrimary = Theme.Status.done
+    static let marqueeVoiceSecondary = Theme.dyn(0x6d998a, 0x94bfa9)
 }
 
+/// Alma's signature hairline card material: solid card surface + 0.5pt hairline, zero drop shadow.
+struct AlmaCardModifier<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let fill: Color
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                shape
+                    .fill(fill)
+                    .overlay { shape.strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5) }
+            }
+            .clipShape(shape)
+            .contentShape(shape)
+    }
+}
+
+/// Unified single-contour iOS 26 Liquid Glass surface modifier.
+/// Strictly shares one shape for clipping, hit-testing, and `.glassEffect` (no stacked inner
+/// `.background(shape.fill(...))` layer that causes double-corner artifacts on continuous curves).
 struct FloatingGlassSurfaceModifier<S: Shape>: ViewModifier {
     let shape: S
     let interactive: Bool
@@ -34,24 +68,25 @@ struct FloatingGlassSurfaceModifier<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         if reduceTransparency {
             content
-                .background(
+                .background {
                     shape
-                        .fill(Color(.secondarySystemGroupedBackground))
-                        .overlay(shape.stroke(Color.primary.opacity(0.14), lineWidth: 1))
-                )
+                        .fill(Theme.Personal.glass)
+                        .overlay(shape.stroke(Theme.Personal.glassEdge, lineWidth: 0.5))
+                }
+                .clipShape(shape)
+                .contentShape(shape)
         } else {
-            let scrim = colorScheme == .dark ? Color.black.opacity(0.20) : Color.white.opacity(0.08)
             content
-                .background(shape.fill(scrim))
+                .clipShape(shape)
+                .contentShape(shape)
                 .glassEffect(resolvedGlass, in: shape)
         }
     }
 
     private var resolvedGlass: Glass {
         var glass: Glass = .regular
-        if let tint {
-            glass = glass.tint(tint)
-        }
+        let effectiveTint = tint ?? (colorScheme == .dark ? Color.black.opacity(0.10) : Color.white.opacity(0.22))
+        glass = glass.tint(effectiveTint)
         if interactive {
             glass = glass.interactive()
         }
@@ -60,14 +95,18 @@ struct FloatingGlassSurfaceModifier<S: Shape>: ViewModifier {
 }
 
 extension View {
+    func almaCard<S: InsettableShape>(_ shape: S, fill: Color = Theme.Personal.glass) -> some View {
+        modifier(AlmaCardModifier(shape: shape, fill: fill))
+    }
+
     func maxminiFloatingGlass(
-        cornerRadius: CGFloat = 24,
+        cornerRadius: CGFloat = 22,
         interactive: Bool = false,
         tint: Color? = nil
     ) -> some View {
         modifier(
             FloatingGlassSurfaceModifier(
-                shape: ConcentricRectangle(corners: .concentric(minimum: .fixed(cornerRadius)), isUniform: true),
+                shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
                 interactive: interactive,
                 tint: tint
             )

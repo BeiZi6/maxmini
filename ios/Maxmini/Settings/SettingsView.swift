@@ -1,5 +1,7 @@
 import SwiftUI
 
+/// Settings modeled directly on Alma's `SettingsView.swift` & `SettingsGrid.swift` (MIT):
+/// `Theme.Surface.grouped` canvas, `Theme.Surface.cell` rows, quiet graphite accent & muted status dots.
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -16,68 +18,103 @@ struct SettingsView: View {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.2.5"
     }
 
+    private var enabledUtilityFeatureCount: Int {
+        let f = store.utilityConfig.features
+        return [f.autoTitle, f.promptOptimize, f.promptGenerate, f.quickSuggestions,
+                f.sessionSummary, f.dictationPolish, f.liveTranslate, f.toolGroupSummary,
+                f.gitCommitAndSlug, f.memoryAndSkillExtract].filter { $0 }.count
+    }
+
     var body: some View {
+        @Bindable var app = store
+
         NavigationStack {
             List {
                 Section {
                     HStack(spacing: 14) {
-                        PersonaAvatarView(size: 52, activity: store.personaActivity)
-                        VStack(alignment: .leading, spacing: 4) {
+                        PersonaAvatarView(size: 50, activity: store.personaActivity)
+                        VStack(alignment: .leading, spacing: 3) {
                             Text("Maxmini · Sunny")
                                 .font(.headline)
-                            Text(store.routeKind.label)
-                                .font(.caption)
-                                .foregroundStyle(MaxminiPalette.iceBlue)
-                            Text("iOS 26.0+ SideStore 1-App-ID Edition")
+                                .foregroundStyle(Theme.Text.primary)
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(store.routeKind == .disconnected ? Theme.Status.waiting : Theme.Status.done)
+                                    .frame(width: 6.5, height: 6.5)
+                                Text(store.routeKind.label)
+                                    .font(.footnote)
+                                    .foregroundStyle(Theme.Palette.foreground2)
+                            }
+                            Text("iOS 26.0+ · SideStore 1-App-ID")
                                 .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Theme.Text.secondary)
                         }
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 3)
                 }
+                .listRowBackground(Theme.Surface.cell)
+
+                Section {
+                    Picker("Appearance", selection: $app.appearanceMode) {
+                        ForEach(AppAppearanceMode.allCases, id: \.self) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settings.picker.appearance")
+
+                    Toggle(isOn: $app.marqueeOnSunnyThinking) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Sunny 思考与流式输出跑马灯")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Theme.Text.primary)
+                            Text("仅在 Sunny 思考、流式生成或 AI 改写提示词时柔和亮起")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.Text.secondary)
+                        }
+                    }
+                    .tint(Theme.Status.done)
+                    .accessibilityIdentifier("settings.toggle.marqueeSunnyThinking")
+
+                    Toggle(isOn: $app.marqueeOnVoiceListening) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("语音聆听跑马灯")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Theme.Text.primary)
+                            Text("仅在麦克风听写录音瞬间亮起，关闭后仅保留麦克风态")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.Text.secondary)
+                        }
+                    }
+                    .tint(Theme.Status.done)
+                    .accessibilityIdentifier("settings.toggle.marqueeVoiceListening")
+                } header: {
+                    Text("外观与动效 · Appearance & Effects")
+                } footer: {
+                    Text("静止与浏览页面时跑马灯始终彻底隐藏（零常驻光效、零着色器耗电），活跃瞬间结束后立即平滑淡出。")
+                }
+                .listRowBackground(Theme.Surface.cell)
 
                 Section("Models & Intelligence") {
                     NavigationLink {
                         UtilityModelSettingsView()
                             .environment(store)
                     } label: {
-                        LabeledContent("Utility Model") {
+                        LabeledContent("Utility Model (\(enabledUtilityFeatureCount)/10)") {
                             Text(store.utilityConfig.model)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(.footnote.monospaced())
+                                .foregroundStyle(Theme.Text.secondary)
                         }
                     }
-                }
+                    .accessibilityIdentifier("settings.nav.utilityModel")
 
-                Section("AI Agent 一键配置（推荐）") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("把完整配置指令交给电脑上的 Claude Code / Codex / Cursor / MiniMax Code，全自动完成宿主机安装与自检，无需手动填复杂参数。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        HStack(spacing: 10) {
-                            Button {
-                                store.copyAgentSetupPrompt()
-                                store.showPairingSheet = true
-                                dismiss()
-                            } label: {
-                                Label("复制 Prompt 并进入配对", systemImage: "doc.on.doc.fill")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(MaxminiPalette.iceBlue)
-
-                            Button {
-                                dismiss()
-                                store.showPairingSheet = true
-                            } label: {
-                                Text("手动配置")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .buttonStyle(.bordered)
-                        }
+                    LabeledContent("Active Mode") {
+                        Text(store.utilityConfig.effectiveMode ?? "local-fallback")
+                            .font(.footnote.monospaced())
+                            .foregroundStyle(Theme.Text.secondary)
                     }
-                    .padding(.vertical, 4)
                 }
+                .listRowBackground(Theme.Surface.cell)
 
                 Section("Host Capabilities & Decoupled Updates") {
                     NavigationLink {
@@ -85,16 +122,17 @@ struct SettingsView: View {
                             .environment(store)
                     } label: {
                         LabeledContent("Dynamic Host Modules") {
-                            Text("\(store.dynamicModules.count) modules · Host v\(store.hostVersion)")
-                                .font(.caption)
-                                .foregroundStyle(MaxminiPalette.iceBlue)
+                            Text("\(store.dynamicModules.count) modules · v\(store.hostVersion)")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.Text.secondary)
                         }
                     }
+                    .accessibilityIdentifier("settings.nav.dynamicModules")
 
                     LabeledContent("Release Tracks") {
                         Text("\(store.releaseTracks.hostTrack) / \(store.releaseTracks.iosTrack)")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(Theme.Text.secondary)
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
@@ -143,13 +181,15 @@ struct SettingsView: View {
                     }
                     .padding(.vertical, 4)
                 }
+                .listRowBackground(Theme.Surface.cell)
 
                 Section("Connection & Fallback Channels") {
                     Button {
                         dismiss()
                         store.showPairingSheet = true
                     } label: {
-                        Label("Orbital Handshake (LAN Orbs / QR / 6-Digit Code)", systemImage: "sparkles.tv")
+                        Label("Pair Host (LAN Orbs / QR / 6-Digit Code)", systemImage: "qrcode.viewfinder")
+                            .foregroundStyle(Theme.Text.primary)
                     }
 
                     NavigationLink {
@@ -157,26 +197,36 @@ struct SettingsView: View {
                             .environment(store)
                     } label: {
                         LabeledContent("Dual-Relay & WeChat Fallback") {
-                            Text(store.routeKind == .disconnected ? "Standby" : "Online")
-                                .font(.caption)
-                                .foregroundStyle(store.routeKind == .disconnected ? MaxminiPalette.awaitingGold : MaxminiPalette.listeningGreen)
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(Theme.Status.done)
+                                    .frame(width: 6, height: 6)
+                                Text(store.routeKind == .disconnected ? "WeChat Standby" : "Dual-Path")
+                                    .font(.footnote)
+                                    .foregroundStyle(Theme.Text.secondary)
+                            }
                         }
                     }
                 }
+                .listRowBackground(Theme.Surface.cell)
 
-                Section("About & Compliance") {
-                    NavigationLink("Open Source Notices") {
+                Section("Legal & Open Source") {
+                    NavigationLink("Open Source Notices & Licenses") {
                         OpenSourceNoticesView()
                     }
-                    LabeledContent("Bundle Identifier", value: "app.maxmini")
-                    LabeledContent("Entitlements", value: "Empty (SideStore Free ID)")
                 }
+                .listRowBackground(Theme.Surface.cell)
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.Surface.grouped)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Theme.Text.primary)
+                        .accessibilityIdentifier("settings.done")
                 }
             }
         }
@@ -238,40 +288,43 @@ struct ChannelStatusView: View {
                 LabeledContent("LAN Direct") {
                     Text(store.routeKind == .lanDirect ? "Active" : store.lanHostInput)
                         .font(.caption.monospaced())
-                        .foregroundStyle(store.routeKind == .lanDirect ? MaxminiPalette.listeningGreen : .secondary)
+                        .foregroundStyle(store.routeKind == .lanDirect ? Theme.Status.done : Theme.Text.secondary)
                 }
                 LabeledContent("Primary VPS Relay") {
                     Text(store.pairingLink?.primaryRelayOrigin ?? "Not paired")
                         .font(.caption2.monospaced())
-                        .foregroundStyle(store.routeKind == .primaryVPSRelay ? MaxminiPalette.listeningGreen : .secondary)
+                        .foregroundStyle(store.routeKind == .primaryVPSRelay ? Theme.Status.done : Theme.Text.secondary)
                 }
                 LabeledContent("Backup Workers Relay") {
                     Text(store.pairingLink?.backupRelayOrigin ?? "Not configured")
                         .font(.caption2.monospaced())
-                        .foregroundStyle(store.routeKind == .backupWorkersRelay ? MaxminiPalette.listeningGreen : .secondary)
+                        .foregroundStyle(store.routeKind == .backupWorkersRelay ? Theme.Status.done : Theme.Text.secondary)
                 }
             }
+            .listRowBackground(Theme.Surface.cell)
 
-            Section {
+            Section("Parallel Backup Channel") {
                 HStack(spacing: 10) {
-                    Image(systemName: "message.badge.waveform.fill")
-                        .foregroundStyle(MaxminiPalette.listeningGreen)
+                    Image(systemName: "message")
+                        .foregroundStyle(Theme.Status.done)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("WeChat Parallel Fallback")
                             .font(.subheadline.weight(.semibold))
-                        Text("Remains available as a parallel backup channel to operate Sunny whenever both LAN and cloud relays are unreachable, with per-channel dedup and FIFO ordering.")
+                        Text("Remains available as a parallel backup channel to operate Sunny whenever both LAN and cloud relays are unreachable.")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Theme.Text.secondary)
                     }
                 }
                 LabeledContent("Registered Fallback Outlets") {
                     Text(store.fallbackChannels.isEmpty ? "wechat_fallback" : store.fallbackChannels.joined(separator: ", "))
                         .font(.caption.monospaced())
+                        .foregroundStyle(Theme.Text.secondary)
                 }
-            } header: {
-                Text("Parallel Backup Channel")
             }
+            .listRowBackground(Theme.Surface.cell)
         }
+        .scrollContentBackground(.hidden)
+        .background(Theme.Surface.grouped)
         .navigationTitle("Channels & Relays")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -284,28 +337,31 @@ struct OpenSourceNoticesView: View {
                 Text("License: MIT License (Harness, Bunny Coordinator, local-runtime-v2) & Apache-2.0 (sandbox-runtime).")
                     .font(.caption)
             }
+            .listRowBackground(Theme.Surface.cell)
             Section("yetone/alma & yetone/alma-relay") {
-                Text("License: MIT License. Clean-room adapted iOS client architecture, StreamPacer/ProseFlow, PromptOptimizer, Utility Model mapping, and zero-knowledge relay design. Original branding, anime assets, and non-MIT optional dependencies are strictly excluded.")
+                Text("License: MIT License (Copyright © 2025-2026 yetone). iOS native monochrome design system (Theme.swift, PersonalGlass, AgentComposerCard, ApprovalCard, StreamPacer/ProseFlow, Utility Model suite) and zero-knowledge relay design. Original branding and mascot assets are excluded.")
                     .font(.caption)
             }
-            Section("Jakubantalik/Libraries.dev — ThinkingOrbsKit") {
-                Text("License: MIT License (Copyright © 2026 Jakub Antalik). Nine-state dot-matrix Canvas thinking orb animations.")
+            .listRowBackground(Theme.Surface.cell)
+            Section("Jakubantalik/Libraries.dev — ThinkingOrbsKit & DistortionWavesKit") {
+                Text("License: MIT License (Copyright © 2026 Jakub Antalik). Dot-matrix Canvas thinking orbs and Metal refraction wave card transitions.")
                     .font(.caption)
             }
-            Section("Jakubantalik/Libraries.dev — DistortionWavesKit") {
-                Text("License: MIT License (Copyright © 2026 Jakub Antalik). Metal refraction distortion wave card transitions.")
-                    .font(.caption)
-            }
+            .listRowBackground(Theme.Surface.cell)
             Section("github.com/egoist/mygo (v0.7.4)") {
                 Text("License: MIT License. Pure-Go zero-CGO Direct3D 11 native GPU desktop UI framework powering Maxmini.exe with zero WebView2 processes.")
                     .font(.caption)
             }
+            .listRowBackground(Theme.Surface.cell)
             Section("Clean-Room & Zero Copyleft Policy") {
                 Text("Maxmini contains zero proprietary non-commercial code and zero AGPL/EPL dependencies. All frame-epoch geometry guards (epochId) and InputAckLane protocols are independently authored.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.Text.secondary)
             }
+            .listRowBackground(Theme.Surface.cell)
         }
+        .scrollContentBackground(.hidden)
+        .background(Theme.Surface.grouped)
         .navigationTitle("Open Source Notices")
         .navigationBarTitleDisplayMode(.inline)
     }
