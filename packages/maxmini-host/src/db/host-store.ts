@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { DeliveryLedgerStatus } from "../../../../protocol/types.js";
+import type { DeliveryLedgerStatus, UtilityModelConfig } from "../../../../protocol/types.js";
 
 export interface DeliveryLedgerRow {
   deliveryKey: string;
@@ -81,6 +81,12 @@ export class MaxminiHostStore {
       CREATE TABLE IF NOT EXISTS maxmini_space_ui_ext (
         space_id TEXT PRIMARY KEY,
         ui_color TEXT,
+        updated_at_ms INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS maxmini_utility_model_config (
+        id TEXT PRIMARY KEY,
+        config_json TEXT NOT NULL,
         updated_at_ms INTEGER NOT NULL
       );
     `);
@@ -248,6 +254,23 @@ export class MaxminiHostStore {
       .prepare(`SELECT ui_color FROM maxmini_space_ui_ext WHERE space_id = ?`)
       .get(spaceId) as { ui_color: string | null } | undefined;
     return row?.ui_color ?? null;
+  }
+
+  getUtilityModelConfig(): UtilityModelConfig | null {
+    const row = this.db
+      .prepare(`SELECT config_json FROM maxmini_utility_model_config WHERE id = 'default'`)
+      .get() as { config_json: string } | undefined;
+    if (!row) return null;
+    return JSON.parse(String(row.config_json)) as UtilityModelConfig;
+  }
+
+  saveUtilityModelConfig(config: UtilityModelConfig): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO maxmini_utility_model_config (id, config_json, updated_at_ms)
+         VALUES ('default', ?, ?)`
+      )
+      .run(JSON.stringify(config), config.updatedAtMs);
   }
 
   close(): void {

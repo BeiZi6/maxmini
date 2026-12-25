@@ -24,6 +24,11 @@ import {
 import type { MaxminiHostStore } from "./db/host-store.js";
 import type { MaxminiRealtimeOutlet, OutboundChannelAdapter, OutboundMessageEnvelope } from "./realtime-outlet.js";
 import { LocalBunnyRuntimeBridge, SpaceContextConflictError } from "./runtime-bridge.js";
+import {
+  UtilityConfigValidationError,
+  UtilityFeatureDisabledError,
+  UtilityModelService,
+} from "./utility-model-service.js";
 import { WorkbenchProjector } from "./workbench-projector.js";
 
 const RING_BUFFER_CAPACITY = 4096;
@@ -35,6 +40,7 @@ export interface MaxminiHostServerOptions {
   hostStore: MaxminiHostStore;
   projector: WorkbenchProjector;
   outlet: MaxminiRealtimeOutlet;
+  utilityModel?: UtilityModelService;
   workspaceRoot?: string;
 }
 
@@ -43,6 +49,7 @@ export class MaxminiHostServer {
   readonly hostStore: MaxminiHostStore;
   readonly projector: WorkbenchProjector;
   readonly outlet: MaxminiRealtimeOutlet;
+  readonly utilityModel: UtilityModelService;
 
   private readonly hostBind: string;
   private readonly portBind: number;
@@ -71,6 +78,7 @@ export class MaxminiHostServer {
     this.hostStore = options.hostStore;
     this.projector = options.projector;
     this.outlet = options.outlet;
+    this.utilityModel = options.utilityModel ?? new UtilityModelService({ hostStore: options.hostStore });
     this.workspaceRoot = options.workspaceRoot ?? process.cwd();
 
     this.server = http.createServer((req, res) => {
@@ -344,9 +352,23 @@ export class MaxminiHostServer {
             artifacts: "/api/v1/bunny/artifacts",
             files: "/api/v1/host/files",
             terminal: "/api/v1/host/terminal/sessions",
+            utilityConfig: "/api/v1/utility/config",
+            utilityTest: "/api/v1/utility/test",
+            utilityTitle: "/api/v1/utility/title",
+            utilityPromptOptimize: "/api/v1/utility/prompt/optimize",
+            utilityPromptGenerate: "/api/v1/utility/prompt/generate",
+            utilitySuggestions: "/api/v1/utility/suggestions",
+            utilitySummarize: "/api/v1/utility/summarize",
+            utilityDictationPolish: "/api/v1/utility/dictation/polish",
+            utilityTranslate: "/api/v1/utility/translate",
+            utilityToolGroupSummary: "/api/v1/utility/tool-group-summary",
+            utilityGitCommit: "/api/v1/utility/git-commit",
+            utilitySlug: "/api/v1/utility/slug",
+            utilityExtract: "/api/v1/utility/extract",
             eventsWs: "/ws/bunny/events",
             screenWs: "/ws/screen",
           },
+          utilityModel: this.utilityModel.getConfigView(),
         });
         return;
       }
@@ -374,10 +396,186 @@ export class MaxminiHostServer {
           mainSessionId: this.bridge.mainSessionId,
           permissionMode: this.bridge.permissionMode,
           activeModels: this.bridge.activeModels,
+          utilityModel: this.utilityModel.getConfigView(),
           workbench: this.projector.snapshot(this.seq),
           pendingPermissions: this.bridge.listPendingPermissions(),
           pendingQuestionnaires: this.bridge.listPendingQuestionnaires(),
           cursorSeq: this.seq,
+        });
+        return;
+      }
+
+      // Utility / Helper Model Routes (Alma full utility capability mapping)
+      if (method === "GET" && pathname === "/api/v1/utility/config") {
+        this.sendJson(res, 200, this.utilityModel.getConfigView());
+        return;
+      }
+
+      if (method === "PUT" && pathname === "/api/v1/utility/config") {
+        const body = await this.readJsonBody(req);
+        const updated = this.utilityModel.updateConfig(body as Record<string, unknown>);
+        this.publishEvent("bunny.utility.config_updated", { config: updated });
+        this.sendJson(res, 200, updated);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/utility/test") {
+        const result = await this.utilityModel.testConnection();
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/utility/title") {
+        const body = await this.readJsonBody(req);
+        const messages = Array.isArray(body.messages)
+          ? (body.messages as Array<{ role: "user" | "assistant"; content: string }>)
+          : [];
+        const result = await this.utilityModel.generateTitle({
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+          spaceId: typeof body.spaceId === "string" ? body.spaceId : undefined,
+          messages,
+          maxLength: typeof body.maxLength === "number" ? body.maxLength : undefined,
+          language: typeof body.language === "string" ? body.language : undefined,
+          customInstructions: typeof body.customInstructions === "string" ? body.customInstructions : undefined,
+        });
+        if (result.sessionId || result.spaceId) {
+          this.publishEvent("bunny.thread.title_updated", {
+            sessionId: result.sessionId ?? null,
+            spaceId: result.spaceId ?? null,
+            title: result.title,
+            source: result.source,
+          });
+        }
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/utility/prompt/optimize") {
+        const body = await this.readJsonBody(req);
+        const result = await this.utilityModel.optimizePrompt({
+          draft: typeof body.draft === "string" ? body.draft : "",
+          mode: (body.mode as "chat" | "task" | "remote" | undefined) ?? "chat",
+          language: typeof body.language === "string" ? body.language : undefined,
+          contextSummary: typeof body.contextSummary === "string" ? body.contextSummary : undefined,
+        });
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/utility/prompt/generate") {
+        const body = await this.readJsonBody(req);
+        const result = await this.utilityModel.generatePrompt({
+          goal: typeof body.goal === "string" ? body.goal : "",
+          kind: (body.kind as "task" | "code" | "research" | "image" | undefined) ?? "task",
+          constraints: Array.isArray(body.constraints) ? body.constraints.map(String) : undefined,
+          audience: typeof body.audience === "string" ? body.audience : undefined,
+          language: typeof body.language === "string" ? body.language : undefined,
+        });
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/utility/suggestions") {
+        const body = await this.readJsonBody(req);
+        const result = await this.utilityModel.generateSuggestions({
+          assistantMessage: typeof body.assistantMessage === "string" ? body.assistantMessage : "",
+          recentUserMessage: typeof body.recentUserMessage === "string" ? body.recentUserMessage : undefined,
+          maxSuggestions: typeof body.maxSuggestions === "number" ? body.maxSuggestions : undefined,
+        });
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/utility/summarize") {
+        const body = await this.readJsonBody(req);
+        const result = await this.utilityModel.summarizeSession({
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+          messages: Array.isArray(body.messages)
+            ? (body.messages as Array<{ role: "user" | "assistant"; content: string }>)
+            : [],
+          mode: (body.mode as "progress" | "compact" | "daily" | undefined) ?? "progress",
+          maxBullets: typeof body.maxBullets === "number" ? body.maxBullets : undefined,
+        });
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/utility/dictation/polish") {
+        const body = await this.readJsonBody(req);
+        const result = await this.utilityModel.polishDictation({
+          transcript: typeof body.transcript === "string" ? body.transcript : "",
+          language: typeof body.language === "string" ? body.language : undefined,
+          contextHint: typeof body.contextHint === "string" ? body.contextHint : undefined,
+        });
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/utility/translate") {
+        const body = await this.readJsonBody(req);
+        const result = await this.utilityModel.liveTranslate({
+          blocks: Array.isArray(body.blocks) ? body.blocks.map(String) : [],
+          targetLanguage: typeof body.targetLanguage === "string" ? body.targetLanguage : "zh-CN",
+          sourceLanguage: typeof body.sourceLanguage === "string" ? body.sourceLanguage : undefined,
+        });
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/utility/tool-group-summary") {
+        const body = await this.readJsonBody(req);
+        const result = await this.utilityModel.summarizeToolGroup({
+          tools: Array.isArray(body.tools)
+            ? (body.tools as Array<{ name: string; target?: string; status?: "running" | "done" | "error" }>)
+            : [],
+          language: typeof body.language === "string" ? body.language : undefined,
+        });
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/utility/git-commit") {
+        const body = await this.readJsonBody(req);
+        const result = await this.utilityModel.generateGitCommit({
+          diffSummary: typeof body.diffSummary === "string" ? body.diffSummary : "",
+          files: Array.isArray(body.files) ? body.files.map(String) : undefined,
+          language: body.language as "en" | "zh" | "zh-TW" | "ja" | "ko" | undefined,
+          conventional: typeof body.conventional === "boolean" ? body.conventional : true,
+        });
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/utility/slug") {
+        const body = await this.readJsonBody(req);
+        const result = await this.utilityModel.generateSlugAndGoal({
+          text: typeof body.text === "string" ? body.text : "",
+          prefix: typeof body.prefix === "string" ? body.prefix : undefined,
+        });
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/utility/extract") {
+        const body = await this.readJsonBody(req);
+        const result = await this.utilityModel.extractMemoryAndSkills({
+          messages: Array.isArray(body.messages)
+            ? (body.messages as Array<{ role: "user" | "assistant"; content: string }>)
+            : [],
+          bashCommand: typeof body.bashCommand === "string" ? body.bashCommand : undefined,
+        });
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/host/terminal/sessions") {
+        const body = await this.readJsonBody(req);
+        const cwd = typeof body.cwd === "string" && body.cwd.trim() ? body.cwd : this.workspaceRoot;
+        this.sendJson(res, 201, {
+          sessionId: `term_${Date.now().toString(36)}`,
+          shell: process.platform === "win32" ? "pwsh" : "zsh",
+          cwd,
+          status: "ready",
         });
         return;
       }
@@ -506,6 +704,7 @@ export class MaxminiHostServer {
             this.sendJson(res, 200, { ...cached, deduplicated: true });
             return;
           }
+          const existingCount = this.bridge.listMessages(sessionId).length;
           const result = this.bridge.enqueueUserMessage({
             sessionId,
             clientMsgId,
@@ -513,7 +712,30 @@ export class MaxminiHostServer {
             spaceId: typeof body.spaceId === "string" ? body.spaceId : undefined,
             attachments: Array.isArray(body.attachments) ? (body.attachments as Array<{ name: string }>) : undefined,
           });
-          const responsePayload = { accepted: true, deduplicated: false, ...result };
+          let suggestedTitle: string | null = null;
+          if (
+            existingCount === 0 &&
+            body.autoGenerateTitle !== false &&
+            this.utilityModel.getConfig().features.autoTitle
+          ) {
+            try {
+              const titleRes = await this.utilityModel.generateTitle({
+                sessionId,
+                spaceId: typeof body.spaceId === "string" ? body.spaceId : undefined,
+                messages: [{ role: "user", content: text }],
+              });
+              suggestedTitle = titleRes.title;
+              this.publishEvent("bunny.thread.title_updated", {
+                sessionId,
+                spaceId: typeof body.spaceId === "string" ? body.spaceId : null,
+                title: titleRes.title,
+                source: titleRes.source,
+              });
+            } catch {
+              // Non-blocking auto-title
+            }
+          }
+          const responsePayload = { accepted: true, deduplicated: false, suggestedTitle, ...result };
           this.hostStore.saveClientMessageIdempotency(clientMsgId, sessionId, responsePayload);
           this.sendJson(res, 202, responsePayload);
           return;
@@ -583,6 +805,21 @@ export class MaxminiHostServer {
           error: "space_context_conflict",
           expectedRevision: err.expectedRevision,
           actualRevision: err.actualRevision,
+        });
+        return;
+      }
+      if (err instanceof UtilityFeatureDisabledError) {
+        this.sendJson(res, 409, {
+          error: "utility_feature_disabled",
+          feature: err.feature,
+          message: err.message,
+        });
+        return;
+      }
+      if (err instanceof UtilityConfigValidationError) {
+        this.sendJson(res, 400, {
+          error: "utility_validation_error",
+          message: err.message,
         });
         return;
       }

@@ -24,6 +24,7 @@ export * from "./e2e-crypto.js";
 export * from "./relay-agent.js";
 export * from "./http-ws-router.js";
 export * from "./screen-supervisor.js";
+export * from "./utility-model-service.js";
 
 function parseArg(flag: string): string | undefined {
   const idx = process.argv.indexOf(flag);

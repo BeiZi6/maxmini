@@ -1,91 +1,331 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://maxmini.local/protocol/bunny-api.schema.json",
-  "title": "Maxmini Host Bunny & Direct Sunny API Contract",
-  "version": "1.0.0",
-  "description": "Shared cross-platform REST and WebSocket protocol between maxmini-host and Maxmini iOS 26.0+ client. User-facing steward display name is always Sunny; internal runtime identifier remains bunny for upstream minimax-code compatibility.",
-  "conventions": {
-    "stewardDisplayName": "Sunny",
-    "internalRuntimeAgentName": "bunny",
-    "turnCompletionField": "endTurn",
-    "primaryAvatarSpec": {
-      "sourceBytes": 213556,
-      "sourceDimensions": "1166x1167",
-      "avatarOutput": "512x512",
-      "appIconOutput": "1024x1024 (opaque RGB, no alpha)"
+  "$id": "https://maxmini.app/schemas/bunny-api.v1.json",
+  "title": "Maxmini Host Direct Sunny / Bunny REST, Utility Model & WS Protocol v1.3",
+  "type": "object",
+  "properties": {
+    "endpoints": {
+      "type": "array",
+      "const": [
+        "GET /healthz",
+        "GET /api/v1/bunny/bootstrap",
+        "GET /api/v1/bunny/workbench",
+        "POST /api/v1/bunny/messages",
+        "GET /api/v1/bunny/spaces",
+        "GET /api/v1/bunny/spaces/:id/context",
+        "PUT /api/v1/bunny/spaces/:id/context",
+        "GET /api/v1/bunny/working-state",
+        "POST /api/v1/bunny/working-state",
+        "POST /api/v1/bunny/permissions/reply",
+        "POST /api/v1/bunny/questionnaires/:requestId/reply",
+        "POST /api/v1/bunny/questionnaires/:requestId/dismiss",
+        "GET /api/v1/bunny/artifacts",
+        "GET /api/v1/bunny/artifacts/:id/content",
+        "GET /api/v1/host/routes",
+        "GET /api/v1/host/files",
+        "POST /api/v1/host/terminal/sessions",
+        "GET /api/v1/utility/config",
+        "PUT /api/v1/utility/config",
+        "POST /api/v1/utility/test",
+        "POST /api/v1/utility/title",
+        "POST /api/v1/utility/prompt/optimize",
+        "POST /api/v1/utility/prompt/generate",
+        "POST /api/v1/utility/suggestions",
+        "POST /api/v1/utility/summarize",
+        "POST /api/v1/utility/dictation/polish",
+        "POST /api/v1/utility/translate",
+        "POST /api/v1/utility/tool-group-summary",
+        "POST /api/v1/utility/git-commit",
+        "POST /api/v1/utility/slug",
+        "POST /api/v1/utility/extract",
+        "WS /ws/bunny/events",
+        "WS /ws/screen"
+      ]
     },
-    "iosDesignGuardrails": {
-      "approvalCardDistortionWave": "Card body entering DistortionWave must remain opaque; interactive .buttonStyle(.glassProminent) and .glass buttons live only in an outer .overlay outside DistortionWave (no nested .glassEffect or UIKit views inside DistortionWave).",
-      "thermalStateComparison": "ProcessInfo.ThermalState is not Comparable; compare via .rawValue >= ProcessInfo.ThermalState.serious.rawValue or switch."
+    "nativeFeatureMap": {
+      "type": "array",
+      "description": "Authoritative mapping of direct native Sunny controls, Alma-equivalent iOS screens, and utility model entry points",
+      "const": [
+        {
+          "feature": "Workbench Space & Task Tree",
+          "iosScreen": "WorkbenchView",
+          "endpoints": [
+            "GET /api/v1/bunny/bootstrap",
+            "GET /api/v1/bunny/workbench",
+            "WS /ws/bunny/events"
+          ]
+        },
+        {
+          "feature": "Direct Sunny Conversation + Auto-Title + Prompt Assist + Live Translate",
+          "iosScreen": "SunnyChatView",
+          "endpoints": [
+            "POST /api/v1/bunny/messages",
+            "POST /api/v1/utility/title",
+            "POST /api/v1/utility/prompt/optimize",
+            "POST /api/v1/utility/prompt/generate",
+            "POST /api/v1/utility/suggestions",
+            "POST /api/v1/utility/summarize",
+            "POST /api/v1/utility/dictation/polish",
+            "POST /api/v1/utility/translate",
+            "POST /api/v1/utility/tool-group-summary",
+            "WS /ws/bunny/events"
+          ]
+        },
+        {
+          "feature": "Native Permission Approval & ask_user Cards",
+          "iosScreen": "ApprovalCardSheet & QuestionCardSheet",
+          "endpoints": [
+            "POST /api/v1/bunny/permissions/reply",
+            "POST /api/v1/bunny/questionnaires/:requestId/reply"
+          ]
+        },
+        {
+          "feature": "Deliverables, Workspace Files, Git AI & Memory Extract",
+          "iosScreen": "WorkspaceHubView",
+          "endpoints": [
+            "GET /api/v1/bunny/artifacts",
+            "GET /api/v1/bunny/artifacts/:id/content",
+            "GET /api/v1/host/files",
+            "POST /api/v1/utility/git-commit",
+            "POST /api/v1/utility/slug",
+            "POST /api/v1/utility/extract"
+          ]
+        },
+        {
+          "feature": "Utility / Helper Model Settings",
+          "iosScreen": "UtilityModelSettingsView",
+          "endpoints": [
+            "GET /api/v1/utility/config",
+            "PUT /api/v1/utility/config",
+            "POST /api/v1/utility/test"
+          ]
+        },
+        {
+          "feature": "Host Terminal & Dual-Relay / WeChat Fallback Routing",
+          "iosScreen": "HostTerminalView & ChannelStatusView",
+          "endpoints": [
+            "GET /api/v1/host/routes",
+            "POST /api/v1/host/terminal/sessions"
+          ]
+        },
+        {
+          "feature": "Low-Latency Remote Desktop & Screen PIP",
+          "iosScreen": "RemoteDesktopView & ScreenPIPCard",
+          "endpoints": [
+            "WS /ws/screen"
+          ]
+        }
+      ]
     }
-  },
-  "mobileFeatureRouteMapping": {
-    "description": "1-to-1 mapping from mobile chat/workspace capabilities to native Maxmini direct-to-Sunny endpoints (zero WeChat dependency on primary path; WeChat retained as parallel HA fallback).",
-    "routes": [
-      {
-        "feature": "Workbench & Session Hierarchy (replaces flat threads list)",
-        "iosScreen": "MaxminiWorkbenchView (In progress cards + ActiveTaskTreeWell + Ended fold + No recent activity)",
-        "endpoints": ["GET /api/v1/bunny/bootstrap", "GET /api/v1/bunny/workbench", "WS /ws/bunny/events"]
-      },
-      {
-        "feature": "Direct Sunny Conversation & Streaming Replies",
-        "iosScreen": "SunnyChatView (ProseFlow fade + ThinkingOrbsKit + 120Hz MarqueeGlow)",
-        "endpoints": ["GET /api/v1/bunny/sessions/:sessionId/messages", "POST /api/v1/bunny/sessions/:sessionId/messages", "WS /ws/bunny/events"]
-      },
-      {
-        "feature": "Native Permission Approvals & Interactive ask_user Questionnaires",
-        "iosScreen": "ApprovalGlassSheet & QuestionCardView (opaque DistortionWave body + outer .overlay glass buttons)",
-        "endpoints": ["POST /api/v1/bunny/permissions/reply", "POST /api/v1/bunny/questionnaires/:requestId/reply", "POST /api/v1/bunny/questionnaires/:requestId/dismiss"]
-      },
-      {
-        "feature": "Spaces, Bilingual context.md & Working-State Ledger",
-        "iosScreen": "SpaceDetailView & WorkingStateDrawer",
-        "endpoints": ["GET /api/v1/bunny/spaces", "POST /api/v1/bunny/spaces", "PATCH /api/v1/bunny/spaces/:spaceId", "GET /api/v1/bunny/spaces/:spaceId/context", "PUT /api/v1/bunny/spaces/:spaceId/context", "GET /api/v1/bunny/working-state", "DELETE /api/v1/bunny/working-state/:entryId"]
-      },
-      {
-        "feature": "Sub-task Assignments & Stop Control",
-        "iosScreen": "AssignmentDetailView",
-        "endpoints": ["GET /api/v1/bunny/assignments", "GET /api/v1/bunny/assignments/:sessionId", "POST /api/v1/bunny/assignments/:sessionId/stop"]
-      },
-      {
-        "feature": "Deliverables, Workspace Files & Preview",
-        "iosScreen": "DeliverablesBrowserView & WorkspaceFileView",
-        "endpoints": ["GET /api/v1/bunny/artifacts", "GET /api/v1/bunny/artifacts/:id/content", "GET /api/v1/host/files"]
-      },
-      {
-        "feature": "Host Terminal & Workspace Routing",
-        "iosScreen": "HostTerminalView",
-        "endpoints": ["GET /api/v1/host/routes", "POST /api/v1/host/terminal/sessions"]
-      },
-      {
-        "feature": "Low-Latency Remote Desktop & Screen PIP",
-        "iosScreen": "ScreenFullView & ScreenPIPGlassCard",
-        "endpoints": ["WS /ws/screen"]
-      }
-    ]
   },
   "$defs": {
     "AssignmentState": {
       "type": "string",
-      "enum": ["queued", "running", "completed", "failed", "stopped", "waiting_approval", "waiting_answer", "review_failed"]
+      "enum": [
+        "queued",
+        "running",
+        "completed",
+        "failed",
+        "stopped",
+        "waiting_approval",
+        "waiting_answer",
+        "review_failed"
+      ]
     },
     "OrbState": {
       "type": "string",
-      "enum": ["idle", "thinking", "searching", "working", "solving", "shaping", "awaiting", "done", "error"]
+      "enum": [
+        "idle",
+        "thinking",
+        "searching",
+        "working",
+        "solving",
+        "shaping",
+        "awaiting",
+        "done",
+        "error"
+      ]
+    },
+    "UtilityModelProvider": {
+      "type": "string",
+      "enum": [
+        "openai",
+        "anthropic",
+        "google",
+        "openai-compatible",
+        "local-fallback"
+      ]
+    },
+    "UtilityModelFeatureFlags": {
+      "type": "object",
+      "required": [
+        "autoTitle",
+        "promptOptimize",
+        "promptGenerate",
+        "quickSuggestions",
+        "sessionSummary",
+        "dictationPolish",
+        "liveTranslate",
+        "toolGroupSummary",
+        "gitCommitAndSlug",
+        "memoryAndSkillExtract"
+      ],
+      "properties": {
+        "autoTitle": {
+          "type": "boolean"
+        },
+        "promptOptimize": {
+          "type": "boolean"
+        },
+        "promptGenerate": {
+          "type": "boolean"
+        },
+        "quickSuggestions": {
+          "type": "boolean"
+        },
+        "sessionSummary": {
+          "type": "boolean"
+        },
+        "dictationPolish": {
+          "type": "boolean"
+        },
+        "liveTranslate": {
+          "type": "boolean"
+        },
+        "toolGroupSummary": {
+          "type": "boolean"
+        },
+        "gitCommitAndSlug": {
+          "type": "boolean"
+        },
+        "memoryAndSkillExtract": {
+          "type": "boolean"
+        }
+      }
+    },
+    "UtilityModelConfig": {
+      "type": "object",
+      "required": [
+        "provider",
+        "model",
+        "apiKeyEnvVar",
+        "thinkingMode",
+        "timeoutMs",
+        "translationOverride",
+        "features"
+      ],
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/UtilityModelProvider"
+        },
+        "model": {
+          "type": "string"
+        },
+        "baseUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "apiKeyEnvVar": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{1,63}$"
+        },
+        "thinkingMode": {
+          "type": "string",
+          "enum": [
+            "off",
+            "minimal",
+            "auto"
+          ]
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000
+        },
+        "translationOverride": {
+          "type": "object",
+          "required": [
+            "enabled",
+            "provider",
+            "model",
+            "apiKeyEnvVar"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "provider": {
+              "$ref": "#/$defs/UtilityModelProvider"
+            },
+            "model": {
+              "type": "string"
+            },
+            "baseUrl": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "apiKeyEnvVar": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]{1,63}$"
+            }
+          }
+        },
+        "features": {
+          "$ref": "#/$defs/UtilityModelFeatureFlags"
+        }
+      }
     },
     "ActiveTaskNode": {
       "type": "object",
-      "required": ["sessionId", "assignerSessionId", "title", "state", "orbState", "updatedAtMs"],
+      "required": [
+        "sessionId",
+        "assignerSessionId",
+        "title",
+        "state",
+        "orbState",
+        "updatedAtMs"
+      ],
       "properties": {
-        "sessionId": { "type": "string" },
-        "assignerSessionId": { "type": "string" },
-        "title": { "type": "string" },
-        "state": { "$ref": "#/$defs/AssignmentState" },
-        "orbState": { "$ref": "#/$defs/OrbState" },
-        "model": { "type": ["string", "null"] },
-        "workspaceDir": { "type": ["string", "null"] },
-        "latestDeliverableName": { "type": ["string", "null"] },
-        "updatedAtMs": { "type": "integer" }
+        "sessionId": {
+          "type": "string"
+        },
+        "assignerSessionId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/AssignmentState"
+        },
+        "orbState": {
+          "$ref": "#/$defs/OrbState"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspaceDir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latestDeliverableName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAtMs": {
+          "type": "integer"
+        }
       }
     },
     "SpaceWorkbenchCard": {
@@ -104,64 +344,183 @@
         "lastActivityAtMs"
       ],
       "properties": {
-        "spaceId": { "type": "string" },
-        "name": { "type": "string" },
-        "goal": { "type": "string" },
-        "uiColor": { "type": ["string", "null"] },
-        "latestProgress": { "type": "string" },
-        "suggestedNextSteps": { "type": "string" },
-        "totalTaskCount": { "type": "integer", "minimum": 0 },
-        "runningCount": { "type": "integer", "minimum": 0 },
-        "awaitingCount": { "type": "integer", "minimum": 0 },
-        "endedCount": { "type": "integer", "minimum": 0 },
-        "activeTasks": { "type": "array", "items": { "$ref": "#/$defs/ActiveTaskNode" } },
-        "lastActivityAtMs": { "type": "integer" }
+        "spaceId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "uiColor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latestProgress": {
+          "type": "string"
+        },
+        "suggestedNextSteps": {
+          "type": "string"
+        },
+        "totalTaskCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "runningCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "awaitingCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "endedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "activeTasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActiveTaskNode"
+          }
+        },
+        "lastActivityAtMs": {
+          "type": "integer"
+        }
       }
     },
     "SpaceCompactItem": {
       "type": "object",
-      "required": ["spaceId", "name", "totalTaskCount", "endedCount", "lastActivityAtMs"],
+      "required": [
+        "spaceId",
+        "name",
+        "totalTaskCount",
+        "endedCount",
+        "lastActivityAtMs"
+      ],
       "properties": {
-        "spaceId": { "type": "string" },
-        "name": { "type": "string" },
-        "uiColor": { "type": ["string", "null"] },
-        "latestProgress": { "type": "string" },
-        "totalTaskCount": { "type": "integer", "minimum": 0 },
-        "endedCount": { "type": "integer", "minimum": 0 },
-        "lastActivityAtMs": { "type": "integer" }
+        "spaceId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "uiColor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latestProgress": {
+          "type": "string"
+        },
+        "totalTaskCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "endedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lastActivityAtMs": {
+          "type": "integer"
+        }
       }
     },
     "WorkbenchSnapshot": {
       "type": "object",
-      "required": ["inProgressSpaces", "inactiveSpaces", "asOfSeq"],
+      "required": [
+        "inProgressSpaces",
+        "inactiveSpaces",
+        "asOfSeq"
+      ],
       "properties": {
-        "inProgressSpaces": { "type": "array", "items": { "$ref": "#/$defs/SpaceWorkbenchCard" } },
-        "inactiveSpaces": { "type": "array", "items": { "$ref": "#/$defs/SpaceCompactItem" } },
-        "asOfSeq": { "type": "integer", "minimum": 0 }
+        "inProgressSpaces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SpaceWorkbenchCard"
+          }
+        },
+        "inactiveSpaces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SpaceCompactItem"
+          }
+        },
+        "asOfSeq": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
     "SendToUserEventPayload": {
       "type": "object",
-      "required": ["sessionId", "turnId", "toolCallId", "segmentIndex", "role", "stewardName", "markdown", "endTurn"],
+      "required": [
+        "sessionId",
+        "turnId",
+        "toolCallId",
+        "segmentIndex",
+        "role",
+        "stewardName",
+        "markdown",
+        "endTurn"
+      ],
       "properties": {
-        "sessionId": { "type": "string" },
-        "turnId": { "type": "string" },
-        "toolCallId": { "type": "string" },
-        "segmentIndex": { "type": "integer", "minimum": 0 },
-        "role": { "const": "assistant" },
-        "stewardName": { "const": "Sunny" },
-        "markdown": { "type": "string" },
-        "quoteQuestion": { "type": "boolean" },
-        "endTurn": { "type": "boolean" },
-        "linkedTaskIds": { "type": "array", "items": { "type": "string" } }
+        "sessionId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        },
+        "toolCallId": {
+          "type": "string"
+        },
+        "segmentIndex": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "role": {
+          "const": "assistant"
+        },
+        "stewardName": {
+          "const": "Sunny"
+        },
+        "markdown": {
+          "type": "string"
+        },
+        "quoteQuestion": {
+          "type": "boolean"
+        },
+        "endTurn": {
+          "type": "boolean"
+        },
+        "linkedTaskIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     },
     "BunnyEventFrame": {
       "type": "object",
-      "required": ["seq", "ts", "type", "payload"],
+      "required": [
+        "seq",
+        "ts",
+        "type",
+        "payload"
+      ],
       "properties": {
-        "seq": { "type": "integer", "minimum": 1 },
-        "ts": { "type": "integer" },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ts": {
+          "type": "integer"
+        },
         "type": {
           "type": "string",
           "enum": [
@@ -175,11 +534,17 @@
             "bunny.questionnaire.ask",
             "bunny.questionnaire.state",
             "bunny.typing",
-            "bunny.seq_expired"
+            "bunny.seq_expired",
+            "bunny.thread.title_updated",
+            "bunny.utility.config_updated"
           ]
         },
-        "idempotencyKey": { "type": "string" },
-        "payload": { "type": "object" }
+        "idempotencyKey": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "object"
+        }
       }
     }
   }

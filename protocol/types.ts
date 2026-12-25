@@ -214,7 +214,9 @@ export interface BunnyEventFrame<TPayload = Record<string, unknown>> {
     | "bunny.questionnaire.ask"
     | "bunny.questionnaire.state"
     | "bunny.typing"
-    | "bunny.seq_expired";
+    | "bunny.seq_expired"
+    | "bunny.thread.title_updated"
+    | "bunny.utility.config_updated";
   idempotencyKey?: string;
   payload: TPayload;
 }
@@ -268,4 +270,214 @@ export interface E2EEncryptedEnvelope {
   nonce: number;
   ct: string;
   tag: string;
+}
+
+// ============================================================================
+// M2 Utility / Helper Model Suite (Decoupled from Sunny Primary Reasoning Model)
+// ============================================================================
+
+export type UtilityModelProvider =
+  | "openai"
+  | "anthropic"
+  | "google"
+  | "openai-compatible"
+  | "local-fallback";
+
+export type UtilityModelThinkingMode = "off" | "minimal" | "auto";
+export type UtilitySourceKind = "remote-model" | "local-fallback";
+
+export type UtilityFeatureKey =
+  | "autoTitle"
+  | "promptOptimize"
+  | "promptGenerate"
+  | "quickSuggestions"
+  | "sessionSummary"
+  | "dictationPolish"
+  | "liveTranslate"
+  | "toolGroupSummary"
+  | "gitCommitAndSlug"
+  | "memoryAndSkillExtract";
+
+export type UtilityModelFeatureFlags = Record<UtilityFeatureKey, boolean>;
+
+export interface UtilityModelOverrideConfig {
+  enabled: boolean;
+  provider: UtilityModelProvider;
+  model: string;
+  baseUrl: string | null;
+  apiKeyEnvVar: string;
+}
+
+export interface UtilityModelConfig {
+  provider: UtilityModelProvider;
+  model: string;
+  baseUrl: string | null;
+  apiKeyEnvVar: string;
+  thinkingMode: UtilityModelThinkingMode;
+  timeoutMs: number;
+  translationOverride: UtilityModelOverrideConfig;
+  features: UtilityModelFeatureFlags;
+  updatedAtMs: number;
+}
+
+export interface UtilityModelConfigView extends UtilityModelConfig {
+  apiKeyConfigured: boolean;
+  translationApiKeyConfigured: boolean;
+  effectiveMode: UtilitySourceKind;
+}
+
+export interface UtilityModelConfigPatch {
+  provider?: UtilityModelProvider;
+  model?: string;
+  baseUrl?: string | null;
+  apiKeyEnvVar?: string;
+  thinkingMode?: UtilityModelThinkingMode;
+  timeoutMs?: number;
+  translationOverride?: Partial<UtilityModelOverrideConfig>;
+  features?: Partial<UtilityModelFeatureFlags>;
+}
+
+export interface UtilityMeta {
+  source: UtilitySourceKind;
+  provider: UtilityModelProvider;
+  model: string;
+  latencyMs: number;
+  fallbackReason?: string | null;
+}
+
+export interface UtilityModelTestResult extends UtilityMeta {
+  ok: boolean;
+  message: string;
+}
+
+export interface UtilityTitleRequest {
+  sessionId?: string;
+  spaceId?: string;
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
+  maxLength?: number;
+  language?: string;
+  customInstructions?: string;
+}
+
+export interface UtilityTitleResult extends UtilityMeta {
+  title: string;
+  sessionId?: string;
+  spaceId?: string;
+}
+
+export interface UtilityPromptOptimizeRequest {
+  draft: string;
+  mode?: "chat" | "task" | "remote";
+  language?: string;
+  contextSummary?: string;
+}
+
+export interface UtilityPromptOptimizeResult extends UtilityMeta {
+  originalDraft: string;
+  optimizedPrompt: string;
+  preservedTokens: string[];
+}
+
+export interface UtilityPromptGenerateRequest {
+  goal: string;
+  kind?: "task" | "code" | "research" | "image";
+  constraints?: string[];
+  audience?: string;
+  language?: string;
+}
+
+export interface UtilityPromptGenerateResult extends UtilityMeta {
+  prompt: string;
+  kind: "task" | "code" | "research" | "image";
+}
+
+export interface UtilityQuickSuggestionsRequest {
+  assistantMessage: string;
+  recentUserMessage?: string;
+  maxSuggestions?: number;
+}
+
+export interface UtilityQuickSuggestionsResult extends UtilityMeta {
+  suggestions: string[];
+}
+
+export interface UtilitySummarizeRequest {
+  sessionId?: string;
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
+  mode?: "progress" | "compact" | "daily";
+  maxBullets?: number;
+}
+
+export interface UtilitySummarizeResult extends UtilityMeta {
+  summary: string;
+  bullets: string[];
+  suggestedNextSteps: string[];
+  estimatedTokensSaved: number;
+}
+
+export interface UtilityDictationPolishRequest {
+  transcript: string;
+  language?: string;
+  contextHint?: string;
+}
+
+export interface UtilityDictationPolishResult extends UtilityMeta {
+  originalTranscript: string;
+  polishedText: string;
+}
+
+export interface UtilityLiveTranslateRequest {
+  blocks: string[];
+  targetLanguage: string;
+  sourceLanguage?: string;
+}
+
+export interface UtilityLiveTranslateResult extends UtilityMeta {
+  targetLanguage: string;
+  translations: Array<string | null>;
+}
+
+export interface UtilityToolGroupSummaryRequest {
+  tools: Array<{ name: string; target?: string; status?: "running" | "done" | "error" }>;
+  language?: string;
+}
+
+export interface UtilityToolGroupSummaryResult extends UtilityMeta {
+  label: string;
+  count: number;
+}
+
+export interface UtilityGitCommitRequest {
+  diffSummary: string;
+  files?: string[];
+  language?: "en" | "zh" | "zh-TW" | "ja" | "ko";
+  conventional?: boolean;
+}
+
+export interface UtilityGitCommitResult extends UtilityMeta {
+  subject: string;
+  body: string;
+  fullMessage: string;
+}
+
+export interface UtilitySlugRequest {
+  text: string;
+  prefix?: string;
+}
+
+export interface UtilitySlugResult extends UtilityMeta {
+  slug: string;
+  branchName: string;
+  goal: string;
+}
+
+export interface UtilityExtractRequest {
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
+  bashCommand?: string;
+}
+
+export interface UtilityExtractResult extends UtilityMeta {
+  memories: Array<{ kind: WorkingStateKind; content: string }>;
+  skillCandidates: Array<{ name: string; trigger: string; summary: string }>;
+  bashRisk?: { level: "low" | "medium" | "high"; reason: string } | null;
 }

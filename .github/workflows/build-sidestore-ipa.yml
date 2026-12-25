@@ -99,6 +99,15 @@ jobs:
             test "$ent_rc" -eq 1
           fi
           (cd build && zip -qry ../Maxmini-SideStore.ipa Payload)
+          ls -lh Maxmini-SideStore.ipa
+
+      - name: Upload Unsigned SideStore IPA Artifact
+        if: hashFiles('Maxmini-SideStore.ipa') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: Maxmini-SideStore-IPA
+          path: Maxmini-SideStore.ipa
+          retention-days: 14
 
       - name: Publish Release & Update sidestore-source.json
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')

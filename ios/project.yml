@@ -1,0 +1,91 @@
+# XcodeGen specification for Maxmini iOS 26.0+ Native Client (SideStore 1-App-ID Edition)
+# Regenerate with: (cd ios && SIDESTORE_CI=1 xcodegen generate)
+name: Maxmini
+options:
+  bundleIdPrefix: app.maxmini
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "26.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "2"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    TARGETED_DEVICE_FAMILY: "1,2"
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+
+packages:
+  LibrariesDev:
+    url: https://github.com/Jakubantalik/Libraries.dev
+    branch: main
+
+targets:
+  Maxmini-SideStore:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Maxmini
+        excludes:
+          - Resources/Persona/**
+          - Resources/AppIcon-1024.png
+          - MaxminiSideStore.entitlements
+    settings:
+      base:
+        PRODUCT_NAME: Maxmini
+        PRODUCT_BUNDLE_IDENTIFIER: app.maxmini
+        INFOPLIST_KEY_CFBundleDisplayName: Maxmini
+        CODE_SIGN_ENTITLEMENTS: Maxmini/MaxminiSideStore.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+    info:
+      path: Maxmini/Info.plist
+      properties:
+        CFBundleDisplayName: Maxmini
+        CFBundleExecutable: "$(EXECUTABLE_NAME)"
+        CFBundleIdentifier: "$(PRODUCT_BUNDLE_IDENTIFIER)"
+        CFBundleName: "$(PRODUCT_NAME)"
+        CFBundlePackageType: APPL
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        LSRequiresIPhoneOS: true
+        UIApplicationSupportsIndirectInputEvents: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleURLTypes:
+          - CFBundleURLName: app.maxmini.connect
+            CFBundleURLSchemes:
+              - maxmini
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSCameraUsageDescription: "Maxmini uses the camera to scan the pairing QR code shown on your computer."
+        NSMicrophoneUsageDescription: "Maxmini listens so you can dictate voice instructions to Sunny or your computer."
+        NSSpeechRecognitionUsageDescription: "Maxmini transcribes your voice dictation before optional utility-model polishing."
+        NSLocalNetworkUsageDescription: "Maxmini discovers and connects directly to your paired computer on your local network for lowest latency."
+        UILaunchScreen:
+          UIColorName: ""
+    dependencies:
+      - package: LibrariesDev
+        product: ThinkingOrbsKit
+      - package: LibrariesDev
+        product: DistortionWavesKit
+
+schemes:
+  Maxmini-SideStore:
+    build:
+      targets:
+        Maxmini-SideStore: all
+    run:
+      config: Debug
+    archive:
+      config: Release
