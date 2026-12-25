@@ -6,14 +6,8 @@ enum RemotePointerMode: String, CaseIterable {
     case touchpad = "触控板"
 }
 
-/// High-Precision Remote Desktop View (iOS 26.0+).
-/// Features:
-/// - Direct-Touch & Relative Touchpad modes with unified single cursor (eliminates dual-cursor ghosting)
-/// - Long-press 2.6x precision Magnifier Lens with crosshair offset above finger
-/// - Two-finger pinch zoom (1x-4x) & pan
-/// - Soft-keyboard local Chinese IME pre-edit slot (whole-phrase Unicode commit) + Hardware keyboard passthrough
-/// - InputAckLane 3500ms amber timeout indicator, epochId guard badge, privacy curtain toggle & secdesk banner
-/// - Strictly ZERO DistortionWave wrapping around the remote video/canvas surface
+/// High-Precision Remote Desktop View styled strictly on Alma's `ScreenFullView` & `Theme.Deck` (MIT).
+/// Fixes all top-bar wrapping issues with fixed single-line status capsule and compact monochrome controls.
 struct RemoteDesktopView: View {
     @Environment(AppStore.self) private var store
 
@@ -22,22 +16,18 @@ struct RemoteDesktopView: View {
     @State private var clickRippleScale: CGFloat = 0.0
     @State private var clickRippleOpacity: Double = 0.0
 
-    // Long-press Precision Magnifier Lens state
     @State private var showMagnifier = false
     @State private var magnifierTouchInView: CGPoint = .zero
     @State private var longPressArmed = false
     @State private var longPressTimer: Task<Void, Never>?
 
-    // Touchpad relative drag tracking
     @State private var lastTouchpadLocation: CGPoint?
 
-    // Two-finger zoom & pan
     @State private var zoomScale: CGFloat = 1.0
     @State private var lastZoomScale: CGFloat = 1.0
     @State private var panOffset: CGSize = .zero
     @State private var lastPanOffset: CGSize = .zero
 
-    // Soft-keyboard Chinese IME pre-edit + sticky modifiers
     @State private var showSoftKeyboardBar = false
     @State private var imeFocused = false
     @State private var imeComposing = false
@@ -47,23 +37,23 @@ struct RemoteDesktopView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            MaxminiPalette.canvasBackground.ignoresSafeArea()
+            Theme.Deck.base.ignoresSafeArea()
 
             VStack(spacing: 10) {
                 topStatusChrome
 
                 if ctrl.inputAckTimedOut, let warn = ctrl.ackWarningBanner {
                     HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(MaxminiPalette.awaitingCoral)
+                        Image(systemName: "exclamationmark.triangle")
+                            .foregroundStyle(Theme.Status.failed)
                         Text(warn)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(MaxminiPalette.primaryText)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.Text.primary)
                         Spacer()
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .maxminiFloatingCapsuleGlass(interactive: false, tint: MaxminiPalette.awaitingCoral)
+                    .almaCard(Capsule())
                     .padding(.horizontal, 14)
                 }
 
@@ -72,9 +62,9 @@ struct RemoteDesktopView: View {
                         .padding(.horizontal, 14)
                 }
 
-                // Opaque Remote Frame Viewport — STRICTLY NO DistortionWave here!
+                // Opaque Remote Frame Viewport — ZERO DistortionWave here
                 remoteViewport
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 10)
 
                 if showSoftKeyboardBar {
                     imePreEditBar
@@ -84,7 +74,7 @@ struct RemoteDesktopView: View {
 
                 quickKeyRail
             }
-            .padding(.bottom, 10)
+            .padding(.bottom, 8)
         }
         .focusable(true)
         .onKeyPress { press in
@@ -100,8 +90,8 @@ struct RemoteDesktopView: View {
             }
             if store.isUIAuditFixtureMode {
                 if store.auditDesktopMagnifierDemo {
-                    pointerPos = CGPoint(x: 0.44, y: 0.42)
-                    magnifierTouchInView = CGPoint(x: 185, y: 215)
+                    pointerPos = CGPoint(x: 0.44, y: 0.44)
+                    magnifierTouchInView = CGPoint(x: 192, y: 245)
                     showMagnifier = true
                 }
                 if store.auditDesktopIMEDemo {
@@ -111,32 +101,30 @@ struct RemoteDesktopView: View {
         }
     }
 
-    // MARK: - Top Liquid Glass Chrome
+    // MARK: - Top Compact Monochrome Liquid Glass Bar (Zero Vertical Wrapping)
 
     private var topStatusChrome: some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                HStack(spacing: 7) {
+        GlassEffectContainer(spacing: 6) {
+            HStack(spacing: 6) {
+                // Single-line compact status capsule with fixedSize so it NEVER wraps vertically
+                HStack(spacing: 6) {
                     Circle()
-                        .fill(ctrl.isConnected ? MaxminiPalette.listeningGreen : MaxminiPalette.awaitingGold)
-                        .frame(width: 8, height: 8)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(store.screenStatus.target.title ?? "Windows 11 Desktop")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(MaxminiPalette.primaryText)
-                            .lineLimit(1)
-                        Text("#\(store.screenStatus.epochId) · \(ctrl.measuredFPS > 0 ? "\(ctrl.measuredFPS)fps" : ctrl.transportLabel)\(ctrl.rttMs > 0 ? " · \(ctrl.rttMs)ms" : "")")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(MaxminiPalette.secondaryText)
-                    }
+                        .fill(ctrl.isConnected ? Theme.Status.done : Theme.Status.waiting)
+                        .frame(width: 7, height: 7)
+                    Text("#\(store.screenStatus.epochId) · \(ctrl.measuredFPS > 0 ? "\(ctrl.measuredFPS)fps" : ctrl.transportLabel)\(ctrl.rttMs > 0 ? " · \(ctrl.rttMs)ms" : "")")
+                        .font(.caption.monospaced().weight(.medium))
+                        .foregroundStyle(Theme.Text.primary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .padding(.horizontal, 11)
-                .padding(.vertical, 6)
+                .frame(height: 34)
                 .maxminiFloatingCapsuleGlass(interactive: false)
+                .layoutPriority(1)
 
                 Spacer(minLength: 4)
 
-                // Display & Single-Window Target Switcher
+                // Display / Single-Window switcher
                 Menu {
                     Section("Displays") {
                         if ctrl.availableDisplays.isEmpty {
@@ -162,34 +150,42 @@ struct RemoteDesktopView: View {
                     }
                 } label: {
                     Image(systemName: "macwindow.on.rectangle")
-                        .frame(width: 32, height: 32)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.Text.primary)
+                        .frame(width: 34, height: 34)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.plain)
+                .maxminiFloatingGlass(in: Circle(), interactive: true)
 
-                // Direct Touch vs Touchpad toggle
+                // Direct Touch vs Touchpad
                 Button {
                     pointerMode = (pointerMode == .directTouch) ? .touchpad : .directTouch
                 } label: {
-                    Image(systemName: pointerMode == .directTouch ? "hand.tap.fill" : "computermouse.fill")
-                        .frame(width: 32, height: 32)
+                    Image(systemName: pointerMode == .directTouch ? "hand.tap" : "computermouse")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.Text.primary)
+                        .frame(width: 34, height: 34)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.plain)
+                .maxminiFloatingGlass(in: Circle(), interactive: true)
                 .accessibilityIdentifier("desktop.button.pointerMode")
                 .accessibilityLabel(pointerMode.rawValue)
 
-                // Privacy Curtain toggle (<200ms auto-restore watchdog on host)
+                // Privacy Curtain
                 Button {
                     ctrl.setPrivacyCurtain(!ctrl.curtainActive)
                 } label: {
                     Image(systemName: ctrl.curtainActive ? "eye.slash.fill" : "eye")
-                        .foregroundStyle(ctrl.curtainActive ? MaxminiPalette.awaitingGold : MaxminiPalette.primaryText)
-                        .frame(width: 32, height: 32)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(ctrl.curtainActive ? Theme.Status.waiting : Theme.Text.primary)
+                        .frame(width: 34, height: 34)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.plain)
+                .maxminiFloatingGlass(in: Circle(), interactive: true)
                 .accessibilityIdentifier("desktop.button.curtain")
                 .accessibilityLabel("Privacy Curtain")
 
-                // Soft keyboard Chinese IME toggle
+                // Chinese IME soft keyboard toggle
                 Button {
                     withAnimation(.snappy) {
                         showSoftKeyboardBar.toggle()
@@ -199,21 +195,26 @@ struct RemoteDesktopView: View {
                     }
                 } label: {
                     Image(systemName: showSoftKeyboardBar ? "keyboard.chevron.compact.down" : "keyboard")
-                        .foregroundStyle(showSoftKeyboardBar ? MaxminiPalette.iceBlue : MaxminiPalette.primaryText)
-                        .frame(width: 32, height: 32)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(showSoftKeyboardBar ? Theme.Palette.primary : Theme.Text.primary)
+                        .frame(width: 34, height: 34)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.plain)
+                .maxminiFloatingGlass(in: Circle(), interactive: true)
                 .accessibilityIdentifier("desktop.button.ime")
 
-                // Enter floating ScreenPIP in Sunny Chat
+                // PIP
                 Button {
                     store.showScreenPIP = true
                     store.selectedTab = .sunny
                 } label: {
                     Image(systemName: "pip.enter")
-                        .frame(width: 32, height: 32)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.Text.primary)
+                        .frame(width: 34, height: 34)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.plain)
+                .maxminiFloatingGlass(in: Circle(), interactive: true)
             }
             .padding(.horizontal, 12)
             .padding(.top, 6)
@@ -222,30 +223,26 @@ struct RemoteDesktopView: View {
 
     private var secureDesktopBanner: some View {
         HStack(spacing: 8) {
-            Image(systemName: "lock.shield.fill")
-                .foregroundStyle(MaxminiPalette.awaitingGold)
+            Image(systemName: "lock.shield")
+                .foregroundStyle(Theme.Status.waiting)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Windows 安全桌面 (锁屏 / UAC) 已激活")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(MaxminiPalette.primaryText)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.Text.primary)
                 Text((store.screenStatus.secdeskReady ?? false)
                      ? "secdesk LocalSystem 管道已就绪，可安全透传操控。"
                      : "未安装 secdesk 特权服务，输入已自动保护拦截。")
                     .font(.caption2)
-                    .foregroundStyle(MaxminiPalette.secondaryText)
+                    .foregroundStyle(Theme.Text.secondary)
             }
             Spacer()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(MaxminiPalette.awaitingGold.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(MaxminiPalette.awaitingGold.opacity(0.42), lineWidth: 1)
-        )
+        .almaCard(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    // MARK: - Opaque Remote Canvas + Single Cursor + Precision Magnifier Lens
+    // MARK: - Opaque Remote Viewport + Single Cursor + Precision Magnifier Lens
 
     private var remoteViewport: some View {
         GeometryReader { geo in
@@ -257,11 +254,11 @@ struct RemoteDesktopView: View {
             )
 
             ZStack {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(MaxminiPalette.innerRecessedSurface)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(red: 0.06, green: 0.065, blue: 0.08))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .stroke(MaxminiPalette.cardBorder, lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5)
                     )
 
                 Group {
@@ -278,7 +275,6 @@ struct RemoteDesktopView: View {
                             .position(x: contentRect.midX, y: contentRect.midY)
                     }
 
-                    // Single Unified Remote Cursor (eliminates local+remote dual cursor ghosting)
                     UnifiedRemoteCursorView(
                         rippleScale: clickRippleScale,
                         rippleOpacity: clickRippleOpacity
@@ -288,9 +284,8 @@ struct RemoteDesktopView: View {
                 }
                 .scaleEffect(zoomScale)
                 .offset(panOffset)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-                // Precision Long-Press Magnifier Lens (positioned above touch so thumb never blocks target)
                 if showMagnifier {
                     PrecisionMagnifierLens(
                         frame: ctrl.currentFrame,
@@ -300,40 +295,42 @@ struct RemoteDesktopView: View {
                     .accessibilityIdentifier("desktop.magnifierLens")
                     .position(
                         x: min(max(magnifierTouchInView.x, 70), max(70, geo.size.width - 70)),
-                        y: max(74, magnifierTouchInView.y - 92)
+                        y: max(74, magnifierTouchInView.y - 84)
                     )
                     .allowsHitTesting(false)
                     .transition(.scale(scale: 0.85).combined(with: .opacity))
                 }
 
-                // Bottom status overlay inside canvas: mode, curtain, epoch mismatch, zoom reset
+                // Quiet monochrome bottom overlay inside canvas
                 VStack {
+                    HStack {
+                        Text(store.screenStatus.target.title ?? "Primary Display")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.72))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Color.black.opacity(0.45), in: Capsule())
+                        Spacer()
+                    }
+                    .padding(10)
+
                     Spacer()
+
                     HStack(spacing: 8) {
-                        Text(pointerMode == .directTouch ? "直触 · 长按放大镜" : "触控板 · 单击左键")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(MaxminiPalette.secondaryText)
+                        Text(pointerMode == .directTouch ? "直触 · 长按 2.6× 放大镜" : "触控板 · 单击左键")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.75))
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4)
                             .background(Color.black.opacity(0.55), in: Capsule())
 
                         if ctrl.curtainActive {
-                            Label("防窥幕布已启", systemImage: "eye.slash.fill")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(MaxminiPalette.awaitingGold)
+                            Label("防窥幕布", systemImage: "eye.slash")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(Theme.Status.waiting)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
                                 .background(Color.black.opacity(0.65), in: Capsule())
-                        }
-
-                        if let mismatch = ctrl.lastEpochMismatchBanner {
-                            Text(mismatch)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(MaxminiPalette.awaitingCoral)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(Color.black.opacity(0.72), in: Capsule())
-                                .lineLimit(1)
                         }
 
                         Spacer()
@@ -348,8 +345,8 @@ struct RemoteDesktopView: View {
                                 }
                             } label: {
                                 Text("\(String(format: "%.1f", zoomScale))× 重置")
-                                    .font(.caption2.monospaced().weight(.bold))
-                                    .foregroundStyle(MaxminiPalette.iceBlue)
+                                    .font(.caption2.monospaced().weight(.semibold))
+                                    .foregroundStyle(.white)
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 4)
                                     .background(Color.black.opacity(0.68), in: Capsule())
@@ -387,38 +384,41 @@ struct RemoteDesktopView: View {
 
     private var standbyPlaceholder: some View {
         VStack(spacing: 10) {
-            Image(systemName: store.screenStatus.secureDesktop ? "lock.shield.fill" : "display")
-                .font(.system(size: 40))
-                .foregroundStyle(MaxminiPalette.iceBlue)
-            Text(ctrl.isConnected ? "Awaiting First Keyframe…" : "Windows 11 Remote Desktop Standby")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(MaxminiPalette.primaryText)
-            Text("epochId #\(store.screenStatus.epochId) · \(Int(store.screenStatus.sourceSize.w))×\(Int(store.screenStatus.sourceSize.h))")
+            Image(systemName: store.screenStatus.secureDesktop ? "lock.shield" : "display")
+                .font(.system(size: 36, weight: .light))
+                .foregroundStyle(Theme.Palette.control)
+            Text(ctrl.isConnected ? "Awaiting First Keyframe…" : "Remote Desktop Standby")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.white.opacity(0.88))
+            Text("epoch #\(store.screenStatus.epochId) · \(Int(store.screenStatus.sourceSize.w))×\(Int(store.screenStatus.sourceSize.h))")
                 .font(.caption.monospaced())
-                .foregroundStyle(MaxminiPalette.secondaryText)
+                .foregroundStyle(.white.opacity(0.55))
             if !ctrl.isConnected {
-                Button("Connect /ws/screen") {
+                Button("Connect") {
                     ctrl.connect(store: store)
                 }
-                .font(.caption.weight(.semibold))
-                .buttonStyle(.glassProminent)
-                .tint(MaxminiPalette.iceBlue)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.Palette.primaryForeground)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 8)
+                .background(Theme.Palette.primary, in: Capsule())
                 .padding(.top, 4)
             }
         }
         .padding(18)
     }
 
-    // MARK: - Soft Keyboard Local Chinese IME Pre-Edit Slot
+    // MARK: - Local Chinese IME Pre-Edit Slot (Alma Monochrome Bar)
 
     private var imePreEditBar: some View {
         HStack(spacing: 10) {
             Image(systemName: imeComposing ? "character.textbox" : "keyboard")
-                .foregroundStyle(imeComposing ? MaxminiPalette.awaitingGold : MaxminiPalette.iceBlue)
+                .font(.footnote)
+                .foregroundStyle(imeComposing ? Theme.Status.waiting : Theme.Palette.control)
             IMEInputBridgeView(
                 isFocused: $imeFocused,
                 isComposing: $imeComposing,
-                placeholder: "中文拼音预编辑（选词上屏后整词 Unicode 直投）",
+                placeholder: "中文拼音预编辑（选词后整词 Unicode 直投）",
                 onCommitText: { committed in
                     ctrl.sendTextCommit(committed)
                 },
@@ -430,65 +430,92 @@ struct RemoteDesktopView: View {
 
             if imeComposing {
                 Text("预编辑中")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(MaxminiPalette.awaitingGold)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Theme.Status.waiting)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(MaxminiPalette.awaitingGold.opacity(0.16), in: Capsule())
+                    .background(Theme.Palette.muted, in: Capsule())
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .maxminiFloatingGlass(cornerRadius: 16, interactive: true)
+        .padding(.vertical, 7)
+        .almaCard(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    // MARK: - Liquid Glass Floating Shortcut Rail
+    // MARK: - Alma ScreenQuickRow Monochrome Key Deck
 
     private var quickKeyRail: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            GlassEffectContainer(spacing: 7) {
-                HStack(spacing: 7) {
-                    // Sticky modifiers
-                    ForEach(stickyModifierSpecs) { mod in
-                        let active = stickyMods.contains(mod.id)
-                        Button(mod.label) {
-                            if active { stickyMods.remove(mod.id) } else { stickyMods.insert(mod.id) }
-                        }
-                        .font(.caption.monospaced().weight(.bold))
-                        .foregroundStyle(active ? MaxminiPalette.iceBlue : MaxminiPalette.primaryText)
-                        .buttonStyle(.glass)
+            HStack(spacing: 6) {
+                ForEach(stickyModifierSpecs) { mod in
+                    let active = stickyMods.contains(mod.id)
+                    Button {
+                        if active { stickyMods.remove(mod.id) } else { stickyMods.insert(mod.id) }
+                    } label: {
+                        Text(mod.label)
+                            .font(.caption.monospaced().weight(.semibold))
+                            .foregroundStyle(active ? Theme.Palette.primaryForeground : Theme.Deck.legend)
+                            .padding(.horizontal, 11)
+                            .frame(height: 32)
+                            .background(
+                                active ? Theme.Palette.primary : Theme.Deck.key,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(Theme.Deck.keyEdge, lineWidth: 0.5)
+                            )
                     }
-
-                    Divider().frame(height: 18)
-
-                    // Quick shortcut chords & actions
-                    Button("右键") {
-                        triggerClickRipple()
-                        ctrl.sendDiscretePointer(action: "right_click", x: pointerPos.x, y: pointerPos.y)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.glass)
-
-                    Button("双击") {
-                        triggerClickRipple()
-                        ctrl.sendDiscretePointer(action: "double_click", x: pointerPos.x, y: pointerPos.y)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.glass)
-
-                    ForEach(quickChords, id: \.label) { item in
-                        Button(item.label) {
-                            let combined = Array(stickyMods.union(item.mods))
-                            ctrl.sendKeyChord(key: item.key, mods: combined)
-                            stickyMods.removeAll()
-                        }
-                        .font(.caption.monospaced().weight(.semibold))
-                        .buttonStyle(.glass)
-                    }
+                    .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 12)
+
+                Rectangle()
+                    .fill(Theme.Surface.separator)
+                    .frame(width: 1, height: 18)
+                    .padding(.horizontal, 2)
+
+                Button {
+                    triggerClickRipple()
+                    ctrl.sendDiscretePointer(action: "right_click", x: pointerPos.x, y: pointerPos.y)
+                } label: {
+                    deckKeyLabel("右键")
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    triggerClickRipple()
+                    ctrl.sendDiscretePointer(action: "double_click", x: pointerPos.x, y: pointerPos.y)
+                } label: {
+                    deckKeyLabel("双击")
+                }
+                .buttonStyle(.plain)
+
+                ForEach(quickChords, id: \.label) { item in
+                    Button {
+                        let combined = Array(stickyMods.union(item.mods))
+                        ctrl.sendKeyChord(key: item.key, mods: combined)
+                        stickyMods.removeAll()
+                    } label: {
+                        deckKeyLabel(item.label, mono: true)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
+            .padding(.horizontal, 12)
         }
+    }
+
+    private func deckKeyLabel(_ title: String, mono: Bool = false) -> some View {
+        Text(title)
+            .font(mono ? .caption.monospaced().weight(.medium) : .caption.weight(.medium))
+            .foregroundStyle(Theme.Deck.legend)
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(Theme.Deck.key, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Theme.Deck.keyEdge, lineWidth: 0.5)
+            )
     }
 
     private struct ModifierSpec: Identifiable {
@@ -533,7 +560,6 @@ struct RemoteDesktopView: View {
             let norm = viewPointToNormalized(value.location, in: container, contentRect: contentRect)
             pointerPos = norm
             ctrl.sendPointerMove(x: norm.x, y: norm.y)
-            // Arm long-press precision Magnifier Lens after 260ms hold
             if longPressTimer == nil && !showMagnifier {
                 longPressTimer = Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(260))
@@ -545,7 +571,6 @@ struct RemoteDesktopView: View {
                 }
             }
         } else {
-            // Relative Touchpad mode
             if let prev = lastTouchpadLocation {
                 let dx = (value.location.x - prev.x) / max(180, contentRect.width) * 1.45
                 let dy = (value.location.y - prev.y) / max(140, contentRect.height) * 1.45
@@ -646,8 +671,6 @@ struct RemoteDesktopView: View {
     }
 }
 
-// MARK: - Single Unified Remote Cursor
-
 private struct UnifiedRemoteCursorView: View {
     let rippleScale: CGFloat
     let rippleOpacity: Double
@@ -655,14 +678,14 @@ private struct UnifiedRemoteCursorView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             Circle()
-                .stroke(MaxminiPalette.iceBlue, lineWidth: 2)
-                .frame(width: 26, height: 26)
+                .stroke(.white.opacity(0.85), lineWidth: 1.5)
+                .frame(width: 24, height: 24)
                 .scaleEffect(rippleScale)
                 .opacity(rippleOpacity)
-                .offset(x: -13, y: -13)
+                .offset(x: -12, y: -12)
 
             Image(systemName: "cursorarrow")
-                .font(.system(size: 18, weight: .bold))
+                .font(.system(size: 17, weight: .bold))
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.85), radius: 2, x: 0, y: 1)
                 .offset(x: -2, y: -2)
@@ -670,14 +693,12 @@ private struct UnifiedRemoteCursorView: View {
     }
 }
 
-// MARK: - Long-Press Precision Magnifier Lens (2.6x Live Crop + Hairline Crosshair)
-
 private struct PrecisionMagnifierLens: View {
     let frame: UIImage?
     let normalizedPoint: CGPoint
     let sourceSize: ScreenStatusDTO.SourceSize
 
-    private let diameter: CGFloat = 122
+    private let diameter: CGFloat = 118
 
     var body: some View {
         ZStack {
@@ -690,46 +711,45 @@ private struct PrecisionMagnifierLens: View {
                     .clipShape(Circle())
             } else {
                 Circle()
-                    .fill(MaxminiPalette.cardSurface)
+                    .fill(Theme.Personal.glass)
                     .frame(width: diameter, height: diameter)
             }
 
-            // Precision crosshair reticle
             Path { p in
                 let c = diameter * 0.5
-                p.move(to: CGPoint(x: c - 14, y: c))
+                p.move(to: CGPoint(x: c - 13, y: c))
                 p.addLine(to: CGPoint(x: c - 4, y: c))
                 p.move(to: CGPoint(x: c + 4, y: c))
-                p.addLine(to: CGPoint(x: c + 14, y: c))
-                p.move(to: CGPoint(x: c, y: c - 14))
+                p.addLine(to: CGPoint(x: c + 13, y: c))
+                p.move(to: CGPoint(x: c, y: c - 13))
                 p.addLine(to: CGPoint(x: c, y: c - 4))
                 p.move(to: CGPoint(x: c, y: c + 4))
-                p.addLine(to: CGPoint(x: c, y: c + 14))
+                p.addLine(to: CGPoint(x: c, y: c + 13))
             }
-            .stroke(MaxminiPalette.iceBlue, lineWidth: 1.5)
+            .stroke(.white.opacity(0.9), lineWidth: 1.25)
             .frame(width: diameter, height: diameter)
 
             Circle()
-                .fill(MaxminiPalette.iceBlue)
-                .frame(width: 4, height: 4)
+                .fill(.white)
+                .frame(width: 3.5, height: 3.5)
 
             VStack {
                 Spacer()
                 Text("\(Int(normalizedPoint.x * sourceSize.w)), \(Int(normalizedPoint.y * sourceSize.h))")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.black.opacity(0.68), in: Capsule())
+                    .background(Color.black.opacity(0.72), in: Capsule())
                     .padding(.bottom, 8)
             }
             .frame(width: diameter, height: diameter)
         }
         .overlay(
             Circle()
-                .strokeBorder(MaxminiPalette.iceBlue, lineWidth: 2.5)
+                .strokeBorder(.white.opacity(0.82), lineWidth: 2)
         )
-        .shadow(color: .black.opacity(0.55), radius: 14, x: 0, y: 8)
+        .shadow(color: .black.opacity(0.45), radius: 12, x: 0, y: 6)
     }
 
     private func cropZoomedRegion() -> UIImage? {
@@ -750,8 +770,6 @@ private struct PrecisionMagnifierLens: View {
     }
 }
 
-/// Floating Liquid Glass Picture-in-Picture Remote Desktop Mini Card.
-/// Strictly outside any DistortionWave container.
 struct ScreenPIPCard: View {
     let status: ScreenStatusDTO
     let frame: UIImage?
@@ -763,18 +781,18 @@ struct ScreenPIPCard: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(status.secureDesktop ? MaxminiPalette.awaitingGold : MaxminiPalette.listeningGreen)
+                    .fill(status.secureDesktop ? Theme.Status.waiting : Theme.Status.done)
                     .frame(width: 6, height: 6)
                 Text(curtainActive ? "PIP · Curtain" : "Desktop PIP")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(MaxminiPalette.primaryText)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.Text.primary)
                 Spacer()
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
-                        .font(.caption2.weight(.bold))
+                        .font(.caption2.weight(.semibold))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(MaxminiPalette.secondaryText)
+                .foregroundStyle(Theme.Text.secondary)
             }
 
             if let frame {
@@ -782,20 +800,20 @@ struct ScreenPIPCard: View {
                     .resizable()
                     .aspectRatio(contentMode: .fill)
                     .frame(width: 162, height: 92)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
             Text(status.target.title ?? "Windows 11")
                 .font(.caption2)
-                .foregroundStyle(MaxminiPalette.secondaryText)
+                .foregroundStyle(Theme.Text.secondary)
                 .lineLimit(1)
             Text("epoch #\(status.epochId) · \(Int(status.sourceSize.w))×\(Int(status.sourceSize.h))")
                 .font(.caption2.monospaced())
-                .foregroundStyle(MaxminiPalette.iceBlue)
+                .foregroundStyle(Theme.Palette.foreground2)
         }
         .padding(10)
         .frame(width: 184)
-        .maxminiFloatingGlass(cornerRadius: 18, interactive: true)
+        .maxminiFloatingGlass(cornerRadius: 16, interactive: true)
         .onTapGesture(perform: onExpand)
     }
 }

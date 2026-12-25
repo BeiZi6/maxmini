@@ -1,8 +1,6 @@
 import SwiftUI
 
-/// Server-driven Dynamic Capabilities Renderer.
-/// Automatically renders switches, enums, text inputs, numeric steppers, and executable actions
-/// pushed by maxmini-host so host-side feature updates work immediately without rebuilding the iOS .ipa.
+/// Server-driven Dynamic Capabilities Renderer (Alma monochrome grouped list styling).
 struct DynamicCapabilitiesView: View {
     @Environment(AppStore.self) private var store
 
@@ -16,12 +14,12 @@ struct DynamicCapabilitiesView: View {
                 LabeledContent("Host Version") {
                     Text("v\(store.hostVersion)")
                         .font(.caption.monospaced())
-                        .foregroundStyle(MaxminiPalette.iceBlue)
+                        .foregroundStyle(Theme.Text.primary)
                 }
                 LabeledContent("Protocol Negotiation") {
                     Text("Host v\(store.hostProtocolVersion) · iOS v\(MaxminiProtocolConstants.clientProtocolVersion)")
                         .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.Text.secondary)
                 }
                 LabeledContent("Compatibility") {
                     compatibilityBadge
@@ -29,21 +27,22 @@ struct DynamicCapabilitiesView: View {
                 LabeledContent("Release Tracks") {
                     Text("\(store.releaseTracks.hostTrack)  /  \(store.releaseTracks.iosTrack)")
                         .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.Text.secondary)
                 }
                 if !store.hostCapabilities.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Negotiated Capabilities (\(store.hostCapabilities.count))")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.Text.secondary)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(store.hostCapabilities, id: \.self) { cap in
                                     Text(cap)
                                         .font(.caption2.monospaced())
+                                        .foregroundStyle(Theme.Palette.foreground2)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 4)
-                                        .background(MaxminiPalette.innerRecessedSurface, in: Capsule())
+                                        .background(Theme.Palette.muted, in: Capsule())
                                 }
                             }
                         }
@@ -51,22 +50,24 @@ struct DynamicCapabilitiesView: View {
                     .padding(.vertical, 4)
                 }
             }
+            .listRowBackground(Theme.Surface.cell)
 
             if store.dynamicModules.isEmpty {
                 Section("Server-Driven Modules") {
                     ContentUnavailableView(
                         "No Dynamic Modules Loaded",
                         systemImage: "puzzlepiece.extension",
-                        description: Text("Pair with maxmini-host to automatically load host-defined controls and actions without updating iOS.")
+                        description: Text("Pair with maxmini-host to automatically load host-defined controls.")
                     )
                 }
+                .listRowBackground(Theme.Surface.cell)
             } else {
                 ForEach(store.dynamicModules) { module in
                     Section {
                         if let subtitle = module.subtitle, !subtitle.isEmpty {
                             Text(subtitle)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Theme.Text.secondary)
                         }
 
                         ForEach(module.fields) { field in
@@ -79,17 +80,20 @@ struct DynamicCapabilitiesView: View {
                     } header: {
                         HStack(spacing: 6) {
                             Image(systemName: module.icon ?? "slider.horizontal.3")
-                                .foregroundStyle(MaxminiPalette.iceBlue)
+                                .foregroundStyle(Theme.Palette.control)
                             Text(module.title)
                             Spacer()
                             Text("v\(module.version)")
                                 .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Theme.Text.secondary)
                         }
                     }
+                    .listRowBackground(Theme.Surface.cell)
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Theme.Surface.grouped)
         .navigationTitle("Host Dynamic Modules")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -98,6 +102,7 @@ struct DynamicCapabilitiesView: View {
                     Task { await store.refreshDynamicModules() }
                 } label: {
                     Image(systemName: "arrow.clockwise")
+                        .foregroundStyle(Theme.Text.primary)
                 }
                 .accessibilityLabel("Refresh Dynamic Modules")
             }
@@ -108,21 +113,21 @@ struct DynamicCapabilitiesView: View {
     private var compatibilityBadge: some View {
         switch store.compatibilityStatus {
         case .compatible:
-            Text("Seamless")
+            Text("Compatible")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(MaxminiPalette.listeningGreen)
+                .foregroundStyle(Theme.Status.done)
         case .forwardCompatibleNewerHost(let hostProto, _):
-            Text("Forward-Compat (Host p\(hostProto))")
+            Text("Forward-Compat (p\(hostProto))")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(MaxminiPalette.iceBlue)
+                .foregroundStyle(Theme.Palette.primary)
         case .upgradeRequired(let minProto, _):
-            Text("SideStore Upgrade Needed (min p\(minProto))")
+            Text("Upgrade Needed (min p\(minProto))")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(MaxminiPalette.awaitingCoral)
+                .foregroundStyle(Theme.Status.failed)
         case .unknown:
             Text("Offline Preview")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.Text.secondary)
         }
     }
 
@@ -137,47 +142,29 @@ struct DynamicCapabilitiesView: View {
                 }
             )) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(field.label)
-                        .font(.subheadline)
+                    Text(field.label).font(.subheadline)
                     if let desc = field.description {
-                        Text(desc)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        Text(desc).font(.caption2).foregroundStyle(Theme.Text.secondary)
                     }
                 }
             }
-            .tint(MaxminiPalette.iceBlue)
+            .tint(Theme.Status.done)
 
         case .enumField:
             let options = field.options ?? []
-            VStack(alignment: .leading, spacing: 4) {
-                Picker(field.label, selection: Binding(
-                    get: { field.value.stringValue },
-                    set: { newVal in
-                        Task { await store.updateDynamicField(moduleId: module.moduleId, key: field.key, value: .string(newVal)) }
-                    }
-                )) {
-                    ForEach(options) { opt in
-                        Text(opt.label).tag(opt.value)
-                    }
+            Picker(field.label, selection: Binding(
+                get: { field.value.stringValue },
+                set: { newVal in
+                    Task { await store.updateDynamicField(moduleId: module.moduleId, key: field.key, value: .string(newVal)) }
                 }
-                if let desc = field.description {
-                    Text(desc)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+            )) {
+                ForEach(options) { opt in Text(opt.label).tag(opt.value) }
             }
 
         case .string:
             let draftKey = "\(module.moduleId)::\(field.key)"
             VStack(alignment: .leading, spacing: 6) {
-                Text(field.label)
-                    .font(.subheadline)
-                if let desc = field.description {
-                    Text(desc)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+                Text(field.label).font(.subheadline)
                 HStack(spacing: 8) {
                     TextField(
                         field.placeholder ?? field.label,
@@ -190,7 +177,7 @@ struct DynamicCapabilitiesView: View {
                     .autocorrectionDisabled()
                     .font(.caption.monospaced())
                     .padding(8)
-                    .background(MaxminiPalette.innerRecessedSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(Theme.Personal.well, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                     Button("Save") {
                         let val = textDrafts[draftKey] ?? field.value.stringValue
@@ -200,7 +187,6 @@ struct DynamicCapabilitiesView: View {
                     .controlSize(.small)
                 }
             }
-            .padding(.vertical, 2)
 
         case .number:
             let stepVal = field.step ?? 1
@@ -216,29 +202,17 @@ struct DynamicCapabilitiesView: View {
                 in: minVal...maxVal,
                 step: stepVal
             ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(field.label): \(String(format: "%.0f", field.value.doubleValue))")
-                        .font(.subheadline)
-                    if let desc = field.description {
-                        Text(desc)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                Text("\(field.label): \(String(format: "%.0f", field.value.doubleValue))")
+                    .font(.subheadline)
             }
 
         case .unknown(let rawKind):
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text(field.label).font(.subheadline)
-                    Spacer()
-                    Text(field.value.stringValue)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                }
-                Text("Host-defined field type '\(rawKind)' (read-only forward-compatible view)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+            HStack {
+                Text(field.label).font(.subheadline)
+                Spacer()
+                Text("\(field.value.stringValue) (\(rawKind))")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(Theme.Text.secondary)
             }
         }
     }
@@ -256,25 +230,18 @@ struct DynamicCapabilitiesView: View {
             } label: {
                 HStack(spacing: 10) {
                     if runningActionId == action.actionId {
-                        ProgressView()
-                            .controlSize(.small)
+                        ProgressView().controlSize(.small)
                     } else {
-                        Image(systemName: action.icon ?? "bolt.fill")
+                        Image(systemName: action.icon ?? "bolt")
                             .foregroundStyle(actionTint(action.style))
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(action.label)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(actionTint(action.style))
-                        if let desc = action.description {
-                            Text(desc)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+                    Text(action.label)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(actionTint(action.style))
                     Spacer()
-                    Image(systemName: "play.circle.fill")
-                        .foregroundStyle(actionTint(action.style).opacity(0.85))
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.Text.tertiary)
                 }
             }
             .buttonStyle(.plain)
@@ -282,23 +249,22 @@ struct DynamicCapabilitiesView: View {
 
             if let result = actionFeedback[action.actionId] {
                 HStack(spacing: 6) {
-                    Image(systemName: result.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    Image(systemName: result.ok ? "checkmark.circle" : "exclamationmark.triangle")
                         .font(.caption)
-                        .foregroundStyle(result.ok ? MaxminiPalette.listeningGreen : MaxminiPalette.awaitingCoral)
+                        .foregroundStyle(result.ok ? Theme.Status.done : Theme.Status.failed)
                     Text(result.message)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.Text.secondary)
                 }
-                .padding(.top, 2)
             }
         }
     }
 
     private func actionTint(_ style: DynamicActionStyleDTO) -> Color {
         switch style {
-        case .primary: return MaxminiPalette.iceBlue
-        case .destructive: return MaxminiPalette.awaitingCoral
-        case .secondary, .unknown: return MaxminiPalette.primaryText
+        case .primary: return Theme.Text.primary
+        case .destructive: return Theme.Status.failed
+        case .secondary, .unknown: return Theme.Palette.foreground2
         }
     }
 }

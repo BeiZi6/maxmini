@@ -1,8 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Workspace Hub: Deliverables, Host File Browser, AI Git Commit & Branch Slug Generator,
-/// Memory/Skill Extractor + Bash Safety Check, and Native Host Terminal.
+/// Workspace Hub styled strictly on Alma's `WorkspacePageView` (`Theme.Surface.grouped` + `Theme.Surface.cell`).
 struct WorkspaceHubView: View {
     @Environment(AppStore.self) private var store
 
@@ -29,7 +28,7 @@ struct WorkspaceHubView: View {
                     Text("Terminal").tag(3)
                 }
                 .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, Theme.Spacing.gutter)
                 .padding(.vertical, 10)
 
                 switch selectedSection {
@@ -43,7 +42,7 @@ struct WorkspaceHubView: View {
                     hostTerminalView
                 }
             }
-            .background(MaxminiPalette.canvasBackground.ignoresSafeArea())
+            .background(Theme.Surface.grouped.ignoresSafeArea())
             .navigationTitle("Workspace")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -52,6 +51,7 @@ struct WorkspaceHubView: View {
                         Task { await store.connectAndSync() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
+                            .foregroundStyle(Theme.Text.primary)
                     }
                 }
             }
@@ -66,26 +66,43 @@ struct WorkspaceHubView: View {
                     systemImage: "doc.richtext",
                     description: Text("Files delivered by Sunny or background tasks appear here.")
                 )
+                .listRowBackground(Color.clear)
             } else {
-                ForEach(store.artifacts) { art in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Image(systemName: "doc.text.fill")
-                                .foregroundStyle(MaxminiPalette.iceBlue)
-                            Text(art.name)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(MaxminiPalette.primaryText)
-                            Spacer()
-                            Text(art.role.uppercased())
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(MaxminiPalette.secondaryText)
+                Section("Recent Deliverables") {
+                    ForEach(store.artifacts) { art in
+                        HStack(spacing: 12) {
+                            Image(systemName: iconName(for: art.name))
+                                .font(.system(size: 16, weight: .regular))
+                                .foregroundStyle(Theme.Palette.control)
+                                .frame(width: 24)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(art.name)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Theme.Text.primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Text(art.path)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(Theme.Text.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+
+                            Spacer(minLength: 8)
+
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(formattedSize(art.size))
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(Theme.Text.secondary)
+                                Text(art.role.lowercased())
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.Text.tertiary)
+                            }
                         }
-                        Text(art.path)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(MaxminiPalette.mutedText)
-                            .lineLimit(1)
+                        .padding(.vertical, 3)
+                        .listRowBackground(Theme.Surface.cell)
                     }
-                    .listRowBackground(MaxminiPalette.cardSurface)
                 }
             }
         }
@@ -100,14 +117,18 @@ struct WorkspaceHubView: View {
                     systemImage: "folder",
                     description: Text("Pair and connect to your Windows 11 host to browse workspace files.")
                 )
+                .listRowBackground(Color.clear)
             } else {
-                ForEach(store.hostFiles) { entry in
-                    Label(
-                        entry.name,
-                        systemImage: entry.kind == "dir" ? "folder.fill" : "doc"
-                    )
-                    .foregroundStyle(entry.kind == "dir" ? MaxminiPalette.iceBlue : MaxminiPalette.primaryText)
-                    .listRowBackground(MaxminiPalette.cardSurface)
+                Section("Repository Root") {
+                    ForEach(store.hostFiles) { entry in
+                        Label(
+                            entry.name,
+                            systemImage: entry.kind == "dir" ? "folder" : "doc"
+                        )
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.Text.primary)
+                        .listRowBackground(Theme.Surface.cell)
+                    }
                 }
             }
         }
@@ -122,46 +143,48 @@ struct WorkspaceHubView: View {
                 Button("Generate Commit Message") {
                     Task { await runGitCommit() }
                 }
+                .foregroundStyle(Theme.Text.primary)
                 .disabled(diffSummaryInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.utilityConfig.features.gitCommitAndSlug)
 
                 if let commit = gitCommitResult {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(commit.subject)
-                            .font(.subheadline.monospaced().weight(.semibold))
-                            .foregroundStyle(MaxminiPalette.iceBlue)
+                            .font(.subheadline.monospaced().weight(.medium))
+                            .foregroundStyle(Theme.Text.primary)
                         if !commit.body.isEmpty {
                             Text(commit.body)
                                 .font(.caption.monospaced())
-                                .foregroundStyle(MaxminiPalette.secondaryText)
+                                .foregroundStyle(Theme.Text.secondary)
                         }
                         Button("Copy Commit Message") {
                             UIPasteboard.general.string = commit.fullMessage
                         }
-                        .font(.caption.weight(.semibold))
+                        .font(.caption.weight(.medium))
                     }
                 }
             }
-            .listRowBackground(MaxminiPalette.cardSurface)
+            .listRowBackground(Theme.Surface.cell)
 
             Section("Worktree / Branch Slug & Goal") {
                 TextField("Describe feature or bug fix…", text: $slugInput)
                 Button("Generate Branch Slug") {
                     Task { await runSlugGen() }
                 }
+                .foregroundStyle(Theme.Text.primary)
                 .disabled(slugInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.utilityConfig.features.gitCommitAndSlug)
 
                 if let slug = slugResult {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(slug.branchName)
-                            .font(.subheadline.monospaced().weight(.semibold))
-                            .foregroundStyle(MaxminiPalette.listeningGreen)
+                            .font(.subheadline.monospaced().weight(.medium))
+                            .foregroundStyle(Theme.Status.done)
                         Text(slug.goal)
                             .font(.caption)
-                            .foregroundStyle(MaxminiPalette.secondaryText)
+                            .foregroundStyle(Theme.Text.secondary)
                     }
                 }
             }
-            .listRowBackground(MaxminiPalette.cardSurface)
+            .listRowBackground(Theme.Surface.cell)
 
             Section("Memory / Skill Extract & Bash Risk Check") {
                 TextField("Optional shell command to pre-check…", text: $bashCheckInput)
@@ -169,17 +192,18 @@ struct WorkspaceHubView: View {
                 Button("Analyze Recent Session & Command") {
                     Task { await runExtract() }
                 }
+                .foregroundStyle(Theme.Text.primary)
                 .disabled(!store.utilityConfig.features.memoryAndSkillExtract)
 
                 if let ext = extractResult {
                     if let risk = ext.bashRisk {
                         HStack {
                             Text("Risk: \(risk.level.uppercased())")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(risk.level == "high" ? MaxminiPalette.awaitingCoral : MaxminiPalette.iceBlue)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(risk.level == "high" ? Theme.Status.failed : Theme.Status.done)
                             Text(risk.reason)
                                 .font(.caption)
-                                .foregroundStyle(MaxminiPalette.secondaryText)
+                                .foregroundStyle(Theme.Text.secondary)
                         }
                     }
                     ForEach(ext.memories) { mem in
@@ -188,7 +212,7 @@ struct WorkspaceHubView: View {
                     }
                 }
             }
-            .listRowBackground(MaxminiPalette.cardSurface)
+            .listRowBackground(Theme.Surface.cell)
         }
         .scrollContentBackground(.hidden)
     }
@@ -198,43 +222,48 @@ struct WorkspaceHubView: View {
             HStack {
                 Label(
                     store.terminalSessions.last?.shell ?? "pwsh",
-                    systemImage: "terminal.fill"
+                    systemImage: "terminal"
                 )
-                .font(.caption.monospaced().weight(.semibold))
-                .foregroundStyle(MaxminiPalette.iceBlue)
+                .font(.caption.monospaced().weight(.medium))
+                .foregroundStyle(Theme.Palette.foreground2)
                 Spacer()
                 Button("New Session") {
                     Task { await openTerminalSession() }
                 }
-                .buttonStyle(.glass)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Theme.Text.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .almaCard(Capsule())
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Theme.Spacing.gutter)
+            .padding(.top, 4)
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(terminalOutput.enumerated()), id: \.offset) { _, line in
                         Text(line)
                             .font(.caption.monospaced())
-                            .foregroundStyle(MaxminiPalette.coolSilver)
+                            .foregroundStyle(Theme.Text.primary)
                             .textSelection(.enabled)
                     }
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(MaxminiPalette.innerRecessedSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(Theme.Surface.codeBlock, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(MaxminiPalette.cardBorder, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Theme.Surface.codeEdge, lineWidth: 0.5)
             )
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Theme.Spacing.gutter)
 
             HStack(spacing: 8) {
                 TextField("Command for Sunny / Host…", text: $terminalCommandInput)
                     .font(.footnote.monospaced())
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
-                    .background(MaxminiPalette.cardSurface, in: Capsule())
+                    .almaCard(Capsule())
                 Button {
                     let cmd = terminalCommandInput.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !cmd.isEmpty else { return }
@@ -245,15 +274,33 @@ struct WorkspaceHubView: View {
                         terminalOutput.append("→ Dispatched to Sunny for governed execution.")
                     }
                 } label: {
-                    Image(systemName: "play.fill")
-                        .frame(width: 36, height: 36)
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(Theme.Palette.primaryForeground)
+                        .frame(width: 34, height: 34)
+                        .background(Theme.Palette.primary, in: Circle())
                 }
-                .buttonStyle(.glassProminent)
-                .tint(MaxminiPalette.iceBlue)
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Theme.Spacing.gutter)
             .padding(.bottom, 12)
         }
+    }
+
+    private func iconName(for fileName: String) -> String {
+        if fileName.hasSuffix(".ipa") { return "shippingbox" }
+        if fileName.hasSuffix(".md") { return "doc.text" }
+        return "doc"
+    }
+
+    private func formattedSize(_ bytes: Int) -> String {
+        if bytes >= 1_048_576 {
+            return String(format: "%.1f MB", Double(bytes) / 1_048_576.0)
+        }
+        if bytes >= 1024 {
+            return String(format: "%.1f KB", Double(bytes) / 1024.0)
+        }
+        return "\(bytes) B"
     }
 
     private func openTerminalSession() async {
@@ -270,7 +317,7 @@ struct WorkspaceHubView: View {
     private func runGitCommit() async {
         let summary = diffSummaryInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !summary.isEmpty else { return }
-        if store.routeKind == .disconnected {
+        if store.routeKind == .disconnected || store.isUIAuditFixtureMode {
             gitCommitResult = UtilityGitCommitResultDTO(
                 subject: "feat: \(String(summary.prefix(50)))",
                 body: "",
@@ -285,7 +332,7 @@ struct WorkspaceHubView: View {
     private func runSlugGen() async {
         let text = slugInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        if store.routeKind == .disconnected {
+        if store.routeKind == .disconnected || store.isUIAuditFixtureMode {
             let clean = text.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
             let slug = clean.isEmpty ? "maxmini-task" : String(clean.prefix(32))
             slugResult = UtilitySlugResultDTO(slug: slug, branchName: "feat/\(slug)", goal: text, source: "local-fallback")
@@ -297,7 +344,7 @@ struct WorkspaceHubView: View {
     private func runExtract() async {
         let pairs = store.messages.map { (role: $0.role, content: $0.markdown) }
         let cmd = bashCheckInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        if store.routeKind == .disconnected {
+        if store.routeKind == .disconnected || store.isUIAuditFixtureMode {
             let high = cmd.contains("rm -rf") || cmd.contains("--force")
             extractResult = UtilityExtractResultDTO(
                 memories: store.workingState.prefix(2).map { .init(kind: $0.kind, content: $0.content) },

@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// Restrained 120Hz SDF Marquee Border Glow.
+/// Restrained 120Hz SDF Marquee Border Glow tuned to Alma's monochrome design language.
 /// Strict restraint rules:
-/// - NEVER stays visible when idle / reading / browsing (`isActive == false` -> opacity 0, zero shader render).
+/// - NEVER stays visible when idle / reading / browsing (`isEffectivelyActive == false` -> unmounted, opacity 0).
 /// - Gated by independent user toggles (`marqueeOnSunnyThinking` / `marqueeOnVoiceListening`).
-/// - Smoothly fades in when active and fades out immediately upon completion, tearing down TimelineView when hidden.
+/// - Uses refined low-saturation silver/mist (thinking) or quiet sage (listening) so it never clashes with Alma's palette.
 struct MarqueeBorderModifier: ViewModifier {
     let activity: PersonaActivityState
     let isEnabled: Bool
@@ -36,29 +36,25 @@ struct MarqueeBorderModifier: ViewModifier {
     private var palette: (Color, Color, Color) {
         switch activity {
         case .listening:
-            return (MaxminiPalette.listeningGreen, MaxminiPalette.listeningCyan, MaxminiPalette.coolSilver)
-        case .awaiting, .attention:
-            return (MaxminiPalette.awaitingGold, MaxminiPalette.awaitingCoral, MaxminiPalette.coolSilver)
+            return (MaxminiPalette.marqueeVoicePrimary, MaxminiPalette.marqueeVoiceSecondary, MaxminiPalette.marqueeHighlight)
         default:
-            return (MaxminiPalette.iceBlue, MaxminiPalette.auroraIndigo, MaxminiPalette.coolSilver)
+            return (MaxminiPalette.marqueeSilver, MaxminiPalette.marqueeMist, MaxminiPalette.marqueeHighlight)
         }
     }
 
     private var revolutionsPerSecond: Double {
         switch activity {
-        case .awaiting, .attention: return 0.24
-        case .listening: return 0.50
-        default: return 0.42
+        case .listening: return 0.48
+        default: return 0.38
         }
     }
 
     private var intensity: Double {
-        let schemeScale = colorScheme == .dark ? 1.0 : 0.88
+        let schemeScale = colorScheme == .dark ? 0.78 : 0.65
         switch activity {
-        case .idle, .completed: return 0
-        case .listening: return min(max(0.54 + audioLevel * 0.30, 0.54), 0.84) * schemeScale
-        case .awaiting, .attention: return 0.72 * schemeScale
-        default: return 0.76 * schemeScale
+        case .idle, .completed, .awaiting, .attention: return 0
+        case .listening: return min(max(0.55 + audioLevel * 0.25, 0.55), 0.80) * schemeScale
+        default: return 0.72 * schemeScale
         }
     }
 
@@ -90,13 +86,12 @@ struct MarqueeBorderModifier: ViewModifier {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(
                     LinearGradient(colors: [colors.0, colors.1], startPoint: .topLeading, endPoint: .bottomTrailing),
-                    lineWidth: max(lineWidth * 0.85, 1.4)
+                    lineWidth: max(lineWidth * 0.85, 1.3)
                 )
         } else {
             TimelineView(.animation(paused: !shouldAnimate)) { timeline in
                 let t = timeline.date.timeIntervalSinceReferenceDate
                 let phase = Float((t * revolutionsPerSecond * 2.0 * .pi).truncatingRemainder(dividingBy: 2.0 * .pi))
-                // Generous outset guarantees outer halo fades completely to 0 before edge — zero clipping.
                 let outset = ceil(lineWidth * 0.5 + glowFalloff * 3.0)
                 let colors = palette
 
@@ -142,11 +137,11 @@ struct MarqueeBorderModifier: ViewModifier {
             }
         } else {
             if animated && mountShader {
-                withAnimation(.easeIn(duration: 0.28)) {
+                withAnimation(.easeIn(duration: 0.26)) {
                     visualOpacity = 0.0
                 }
                 tearDownTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(300))
+                    try? await Task.sleep(for: .milliseconds(280))
                     guard !Task.isCancelled, !isEffectivelyActive else { return }
                     mountShader = false
                 }
@@ -162,9 +157,9 @@ extension View {
     func maxminiMarqueeGlow(
         activity: PersonaActivityState,
         isEnabled: Bool = true,
-        cornerRadius: CGFloat = 24,
-        lineWidth: CGFloat = 1.75,
-        glowFalloff: CGFloat = 6.5,
+        cornerRadius: CGFloat = 22,
+        lineWidth: CGFloat = 1.5,
+        glowFalloff: CGFloat = 6.0,
         audioLevel: Double = 0.0
     ) -> some View {
         modifier(

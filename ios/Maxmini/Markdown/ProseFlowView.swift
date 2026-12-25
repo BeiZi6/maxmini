@@ -1,9 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// 120Hz Soft Streaming Fade Renderer (ProseFlow + StreamPacer).
-/// Renders Markdown headings, lists, paragraphs, and fenced code blocks cleanly while softly
-/// fading newly revealed streaming chunks. Adapts seamlessly across Dark and Light modes.
+/// 120Hz Soft Streaming Fade Renderer (ProseFlow + StreamPacer) using Alma's Markdown typography
+/// and quiet code-block wells (`Theme.Surface.codeBlock` + 0.5pt `Theme.Surface.codeEdge`).
 struct ProseFlowView: View {
     let markdown: String
     let isStreaming: Bool
@@ -35,39 +34,39 @@ struct ProseFlowView: View {
                 switch block.kind {
                 case .heading(let title):
                     Text(title)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(MaxminiPalette.primaryText)
-                        .padding(.top, 2)
+                        .font(.headline)
+                        .foregroundStyle(Theme.Text.primary)
+                        .padding(.top, 4)
                 case .prose(let text):
                     proseTextView(text)
                 case .code(let lang, let codeBody):
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(lang.isEmpty ? "code" : lang)
-                                .font(.caption2.monospaced().weight(.medium))
-                                .foregroundStyle(MaxminiPalette.secondaryText)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(Theme.Text.secondary)
                             Spacer()
                             Button {
                                 UIPasteboard.general.string = codeBody
                             } label: {
                                 Label("Copy", systemImage: "doc.on.doc")
-                                    .font(.caption2.weight(.medium))
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.Palette.control)
                             }
                             .buttonStyle(.plain)
-                            .foregroundStyle(MaxminiPalette.iceBlue)
                         }
                         ScrollView(.horizontal, showsIndicators: false) {
                             Text(codeBody)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(MaxminiPalette.codeBlockText)
+                                .font(.system(.footnote, design: .monospaced))
+                                .foregroundStyle(Theme.Text.primary)
                                 .textSelection(.enabled)
                         }
                     }
                     .padding(12)
-                    .background(MaxminiPalette.codeBlockBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(Theme.Surface.codeBlock, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(MaxminiPalette.cardBorder, lineWidth: 1)
+                            .strokeBorder(Theme.Surface.codeEdge, lineWidth: 0.5)
                     )
                 }
             }
@@ -105,13 +104,13 @@ struct ProseFlowView: View {
 
         if tail.isEmpty {
             markdownAttributedText(settled)
-                .font(.subheadline)
-                .lineSpacing(3)
+                .font(.body)
+                .lineSpacing(3.5)
                 .textSelection(.enabled)
         } else {
             Text("\(markdownTextSegment(settled, opacity: 1.0))\(markdownTextSegment(tail, opacity: 0.72))")
-                .font(.subheadline)
-                .lineSpacing(3)
+                .font(.body)
+                .lineSpacing(3.5)
                 .animation(.easeOut(duration: 0.16), value: text.count)
                 .textSelection(.enabled)
         }
@@ -122,9 +121,9 @@ struct ProseFlowView: View {
             markdown: source,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) {
-            return Text(attr).foregroundColor(MaxminiPalette.primaryText)
+            return Text(attr).foregroundColor(Theme.Text.primary)
         }
-        return Text(source).foregroundColor(MaxminiPalette.primaryText)
+        return Text(source).foregroundColor(Theme.Text.primary)
     }
 
     private func markdownTextSegment(_ source: String, opacity: Double) -> Text {
@@ -132,9 +131,9 @@ struct ProseFlowView: View {
             markdown: source,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) {
-            return Text(attr).foregroundColor(MaxminiPalette.primaryText.opacity(opacity))
+            return Text(attr).foregroundColor(Theme.Text.primary.opacity(opacity))
         }
-        return Text(source).foregroundColor(MaxminiPalette.primaryText.opacity(opacity))
+        return Text(source).foregroundColor(Theme.Text.primary.opacity(opacity))
     }
 
     private func parseBlocks(_ input: String) -> [Block] {

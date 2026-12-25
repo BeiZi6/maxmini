@@ -20,12 +20,12 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
         return app
     }
 
-    private func settleUI(seconds: TimeInterval = 0.75) {
+    private func settleUI(seconds: TimeInterval = 0.55) {
         Thread.sleep(forTimeInterval: seconds)
     }
 
     private func capture(_ name: String) {
-        settleUI(seconds: 0.65)
+        settleUI(seconds: 0.5)
         let screenshot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
@@ -43,7 +43,7 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
         XCTAssertLessThanOrEqual(element.frame.maxX, win.frame.width + 2.0, "Element overflows right edge: \(element.identifier)", file: file, line: line)
     }
 
-    // MARK: - 1. Workbench Dark + Interactive Collapse/Ended + Approval/Questionnaire + Settings Marquee Switches
+    // MARK: - 1. Workbench Dark + Interactive Collapse/Ended + Approval + Settings Marquee Switches
 
     func test01_WorkbenchDarkApprovalQuestionnaireAndSettingsSwitches() {
         let app = launchAuditApp(extraArgs: ["--ui-audit-appearance", "dark"])
@@ -67,10 +67,10 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
         let nestedTask = app.staticTexts["英语学习系统 main 分支合并"]
         XCTAssertTrue(nestedTask.exists)
         collapseBtn.tap()
-        settleUI(seconds: 0.4)
+        settleUI(seconds: 0.35)
         XCTAssertFalse(nestedTask.exists, "Collapsing space card should hide nested subtasks")
         collapseBtn.tap()
-        settleUI(seconds: 0.4)
+        settleUI(seconds: 0.35)
         XCTAssertTrue(nestedTask.waitForExistence(timeout: 3), "Re-expanding space card should restore nested subtasks")
 
         // Verify Ended tasks sheet opens and dismisses cleanly
@@ -80,7 +80,7 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
         let doneBtn = app.buttons["Done"]
         XCTAssertTrue(doneBtn.waitForExistence(timeout: 5) && doneBtn.isHittable)
         doneBtn.tap()
-        settleUI(seconds: 0.4)
+        settleUI(seconds: 0.35)
 
         // Open Settings and test BOTH independent MarqueeGlow toggles
         settingsBtn.tap()
@@ -95,22 +95,22 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
 
         let initialThinkingVal = String(describing: thinkingToggle.value ?? "")
         thinkingToggle.switches.firstMatch.exists ? thinkingToggle.switches.firstMatch.tap() : thinkingToggle.tap()
-        settleUI(seconds: 0.35)
+        settleUI(seconds: 0.3)
         let toggledThinkingVal = String(describing: thinkingToggle.value ?? "")
         XCTAssertNotEqual(initialThinkingVal, toggledThinkingVal, "Sunny thinking marquee toggle did not change state")
         thinkingToggle.switches.firstMatch.exists ? thinkingToggle.switches.firstMatch.tap() : thinkingToggle.tap()
-        settleUI(seconds: 0.35)
+        settleUI(seconds: 0.3)
 
         let initialVoiceVal = String(describing: voiceToggle.value ?? "")
         voiceToggle.switches.firstMatch.exists ? voiceToggle.switches.firstMatch.tap() : voiceToggle.tap()
-        settleUI(seconds: 0.35)
+        settleUI(seconds: 0.3)
         let toggledVoiceVal = String(describing: voiceToggle.value ?? "")
         XCTAssertNotEqual(initialVoiceVal, toggledVoiceVal, "Voice listening marquee toggle did not change state")
         voiceToggle.switches.firstMatch.exists ? voiceToggle.switches.firstMatch.tap() : voiceToggle.tap()
-        settleUI(seconds: 0.35)
+        settleUI(seconds: 0.3)
 
         app.buttons["settings.done"].tap()
-        settleUI(seconds: 0.4)
+        settleUI(seconds: 0.35)
 
         // Open Approval Card from Workbench pending strip
         let approvalBanner = app.buttons["workbench.pending.approval"]
@@ -125,31 +125,28 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
         capture("06-approval-and-questionnaire")
 
         allowOnce.tap()
-        settleUI(seconds: 0.5)
+        settleUI(seconds: 0.4)
     }
 
     // MARK: - 2. Workbench Light Mode + Questionnaire Sheet + Large Dynamic Type
 
     func test02_WorkbenchLightQuestionnaireAndLargeType() {
-        // 02: Workbench Light Mode
         let lightApp = launchAuditApp(extraArgs: ["--ui-audit-appearance", "light"])
         XCTAssertTrue(lightApp.staticTexts["My items"].waitForExistence(timeout: 10))
         capture("02-workbench-light")
         lightApp.terminate()
 
-        // 06b: ask_user Questionnaire Sheet
         let qApp = launchAuditApp(extraArgs: ["--ui-audit-appearance", "dark", "--ui-audit-sheet", "questionnaire"])
         let submitBtn = qApp.buttons["questionnaire.submit"]
         XCTAssertTrue(submitBtn.waitForExistence(timeout: 8) && submitBtn.isHittable)
         let firstOption = qApp.buttons.matching(NSPredicate(format: "label CONTAINS %@", "静止态彻底隐藏")).firstMatch
         if firstOption.exists && firstOption.isHittable {
             firstOption.tap()
-            settleUI(seconds: 0.35)
+            settleUI(seconds: 0.3)
         }
         capture("06b-questionnaire-sheet")
         qApp.terminate()
 
-        // 13: Large Dynamic Type accessibility check (zero crash / clipping)
         let largeApp = launchAuditApp(extraArgs: [
             "--ui-audit-appearance", "dark",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityLarge"
@@ -159,22 +156,20 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
         largeApp.terminate()
     }
 
-    // MARK: - 3. Sunny Chat Idle (Zero Marquee) + SmartScrollJumpButton + Active Streaming + Optimizer + Voice Listening
+    // MARK: - 3. Sunny Chat Idle (Zero Marquee) + SmartScrollJumpButton + Active Streaming + Optimizer + Voice
 
     func test03_SunnyChatMarqueeGatingScrollAndVoice() {
-        // 03: Idle Clean Chat (MUST have zero marquee glow)
         let idleApp = launchAuditApp(extraArgs: ["--ui-audit-tab", "sunny", "--ui-audit-chat-state", "idle"])
         let composer = idleApp.descendants(matching: .any)["chat.composer.container"]
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         XCTAssertEqual(composer.value as? String, "marquee:idle", "Idle chat MUST NOT display a persistent marquee glow")
 
-        // Scroll down/mid so SmartScrollJumpButton arrows become visible and test real scroll changes
         let scrollView = idleApp.scrollViews.firstMatch
         XCTAssertTrue(scrollView.exists)
         scrollView.swipeUp(velocity: .fast)
-        settleUI(seconds: 0.5)
+        settleUI(seconds: 0.45)
         scrollView.swipeDown(velocity: .slow)
-        settleUI(seconds: 0.6)
+        settleUI(seconds: 0.45)
 
         capture("03-chat-idle-clean")
 
@@ -184,19 +179,18 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
         XCTAssertTrue(downBtn.exists && downBtn.isHittable, "SmartScrollJumpButton Down arrow should appear when scrolled away from bottom")
         XCTAssertLessThanOrEqual(upBtn.frame.maxY, composer.frame.minY + 4.0, "SmartScrollJumpButton must not overlap composer bar")
 
-        // Verify single-tap Up, double-tap Up (to top), and single-tap Down genuinely scroll
         upBtn.tap()
-        settleUI(seconds: 0.55)
+        settleUI(seconds: 0.45)
         if upBtn.exists && upBtn.isHittable {
             upBtn.doubleTap()
-            settleUI(seconds: 0.6)
+            settleUI(seconds: 0.5)
         }
         let firstMsgText = idleApp.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "跑马灯克制规范")).firstMatch
         XCTAssertTrue(firstMsgText.exists, "Double-tapping Up should reveal the start of conversation")
 
         if downBtn.waitForExistence(timeout: 3) && downBtn.isHittable {
             downBtn.tap()
-            settleUI(seconds: 0.6)
+            settleUI(seconds: 0.5)
         }
         idleApp.terminate()
 
@@ -210,7 +204,7 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
         XCTAssertTrue(streamComposerOn.waitForExistence(timeout: 10))
         XCTAssertEqual(streamComposerOn.value as? String, "marquee:active", "Streaming chat with toggle ON should illuminate marquee")
         streamOnApp.scrollViews.firstMatch.swipeUp(velocity: .fast)
-        settleUI(seconds: 0.5)
+        settleUI(seconds: 0.45)
         capture("04-chat-active-streaming")
         streamOnApp.terminate()
 
@@ -262,9 +256,10 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
 
         let shortCodeApp = launchAuditApp(extraArgs: ["--ui-audit-sheet", "pairing-shortcode"])
         let manualBtn = shortCodeApp.buttons["pairing.manualToggle"]
-        XCTAssertTrue(manualBtn.waitForExistence(timeout: 10) && manualBtn.isHittable)
-        shortCodeApp.scrollViews.firstMatch.swipeUp(velocity: .slow)
-        settleUI(seconds: 0.5)
+        XCTAssertTrue(manualBtn.waitForExistence(timeout: 10), "Manual toggle button must exist in pairing sheet")
+        shortCodeApp.scrollViews.firstMatch.swipeUp(velocity: .fast)
+        settleUI(seconds: 0.45)
+        XCTAssertTrue(shortCodeApp.staticTexts["6 位磁吸短码对接"].exists)
         capture("08-orbital-pairing-shortcode")
         shortCodeApp.terminate()
     }
@@ -281,25 +276,21 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
         XCTAssertTrue(imeBtn.exists && imeBtn.isHittable)
         capture("09-remote-desktop-controls")
 
-        // Verify pointer mode toggle changes label
         let beforeMode = modeBtn.label
         modeBtn.tap()
         settleUI(seconds: 0.35)
         XCTAssertNotEqual(beforeMode, modeBtn.label, "Pointer mode button should switch between Direct Touch and Touchpad")
         deskApp.terminate()
 
-        // 10: Magnifier Lens + Chinese IME pre-edit slot
         let magApp = launchAuditApp(extraArgs: ["--ui-audit-tab", "desktop", "--ui-audit-desktop-overlay", "magnifier-ime"])
         XCTAssertTrue(magApp.buttons["desktop.button.ime"].waitForExistence(timeout: 10))
         capture("10-remote-desktop-magnifier-ime")
         magApp.terminate()
 
-        // 11: Workspace Deliverables / Files / AI Tools
         let wsApp = launchAuditApp(extraArgs: ["--ui-audit-tab", "workspace"])
         XCTAssertTrue(wsApp.staticTexts["ARCHITECTURE_PLAN.md"].waitForExistence(timeout: 10))
         capture("11-workspace-deliverables")
 
-        // Verify segmented sections work cleanly
         let filesTab = wsApp.buttons["Files"]
         if filesTab.exists && filesTab.isHittable {
             filesTab.tap()

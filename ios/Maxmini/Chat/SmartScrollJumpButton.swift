@@ -26,13 +26,7 @@ struct SmartScrollMetrics: Equatable, Sendable {
     }
 }
 
-/// MiniMax Code style floating Liquid Glass smart scroll jump control.
-/// Positioned centered directly above the floating composer bar:
-/// - Up arrow (`↑`): single-tap smoothly jumps to the start of the current/most recent reply;
-///   double-tap jumps directly to the very top of the entire conversation.
-/// - Down arrow (`↓`): appears when scrolled away from bottom; single-tap jumps straight
-///   to the bottom and resumes streaming auto-follow.
-/// - Auto-hides `↑` near the top and auto-hides `↓` when already at bottom.
+/// MiniMax Code style floating Liquid Glass smart scroll jump control (Alma monochrome styling).
 struct SmartScrollJumpButton: View {
     let metrics: SmartScrollMetrics
     let latestReplyOverflowsViewport: Bool
@@ -69,27 +63,23 @@ struct SmartScrollJumpButton: View {
                 if let hint = activeHint {
                     Text(hint)
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(MaxminiPalette.primaryText)
+                        .foregroundStyle(Theme.Text.primary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(Color.black.opacity(0.84), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
-                        )
+                        .almaCard(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 }
 
-                GlassEffectContainer(spacing: 10) {
-                    HStack(spacing: 10) {
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
                         if showUpButton {
                             Button {
                                 handleUpTap()
                             } label: {
                                 Image(systemName: "arrow.up")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(MaxminiPalette.primaryText)
-                                    .frame(width: 38, height: 38)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(Theme.Text.primary)
+                                    .frame(width: 34, height: 34)
                             }
                             .buttonStyle(.plain)
                             .maxminiFloatingGlass(in: Circle(), interactive: true)
@@ -108,9 +98,9 @@ struct SmartScrollJumpButton: View {
                                 handleDownTap()
                             } label: {
                                 Image(systemName: "arrow.down")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(MaxminiPalette.primaryText)
-                                    .frame(width: 38, height: 38)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(Theme.Text.primary)
+                                    .frame(width: 34, height: 34)
                             }
                             .buttonStyle(.plain)
                             .maxminiFloatingGlass(in: Circle(), interactive: true)

@@ -12,7 +12,7 @@ struct VoiceInputSheet: View {
     @State private var isRecording = false
     @State private var transcript = ""
     @State private var isPolishing = false
-    @State private var statusText = "Tap microphone to dictate to Sunny"
+    @State private var statusText = "Tap Dictate to speak to Sunny"
     @State private var audioEngine = AVAudioEngine()
     @State private var recognitionTask: SFSpeechRecognitionTask?
     @State private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
@@ -24,50 +24,51 @@ struct VoiceInputSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 22) {
-                Spacer(minLength: 12)
+                Spacer(minLength: 16)
 
-                VStack(spacing: 12) {
+                VStack(spacing: 10) {
                     SunnyOrbView(
                         orbState: isRecording ? .listening : .idle,
                         size: .px64,
                         paused: !isRecording
                     )
-                    .frame(width: 88, height: 88)
+                    .frame(width: 84, height: 84)
 
                     Text(statusText)
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(isRecording ? MaxminiPalette.listeningGreen : MaxminiPalette.secondaryText)
+                        .foregroundStyle(isRecording ? Theme.Status.done : Theme.Text.secondary)
 
                     if isRecording {
                         Text(store.marqueeOnVoiceListening ? "语音聆听跑马灯已开启" : "语音聆听跑马灯已关闭（静音克制模式）")
                             .font(.caption2)
-                            .foregroundStyle(MaxminiPalette.mutedText)
+                            .foregroundStyle(Theme.Text.secondary)
                     }
                 }
 
                 TextEditor(text: $transcript)
+                    .font(.body)
                     .scrollContentBackground(.hidden)
-                    .foregroundStyle(MaxminiPalette.primaryText)
+                    .foregroundStyle(Theme.Text.primary)
                     .padding(14)
-                    .frame(minHeight: 128, maxHeight: 184)
-                    .background(MaxminiPalette.innerRecessedSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .frame(minHeight: 132, maxHeight: 184)
+                    .background(Theme.Personal.glass, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .stroke(MaxminiPalette.cardBorder, lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5)
                     )
                     .maxminiMarqueeGlow(
                         activity: isRecording ? .listening : .idle,
                         isEnabled: store.marqueeOnVoiceListening,
-                        cornerRadius: 18,
-                        lineWidth: 1.75,
-                        glowFalloff: 6.5,
-                        audioLevel: isRecording ? 0.55 : 0.0
+                        cornerRadius: 16,
+                        lineWidth: 1.5,
+                        glowFalloff: 6.0,
+                        audioLevel: isRecording ? 0.50 : 0.0
                     )
                     .accessibilityIdentifier("voice.transcript.card")
                     .accessibilityValue(isVoiceMarqueeActive ? "marquee:active" : "marquee:idle")
-                    .padding(.horizontal, 24)
+                    .padding(.horizontal, 20)
 
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     Button {
                         if isRecording {
                             stopRecording()
@@ -79,10 +80,16 @@ struct VoiceInputSheet: View {
                         }
                     } label: {
                         Label(isRecording ? "Stop" : "Dictate", systemImage: isRecording ? "stop.fill" : "mic.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(isRecording ? .white : Theme.Palette.primaryForeground)
                             .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .background(
+                                isRecording ? Theme.Status.failed : Theme.Palette.primary,
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            )
                     }
-                    .buttonStyle(.glassProminent)
-                    .tint(isRecording ? MaxminiPalette.awaitingCoral : MaxminiPalette.listeningGreen)
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("voice.toggleRecord")
 
                     if store.utilityConfig.features.dictationPolish {
@@ -90,17 +97,21 @@ struct VoiceInputSheet: View {
                             Task { await polishCurrentTranscript() }
                         } label: {
                             Label(isPolishing ? "Polishing…" : "Polish", systemImage: "wand.and.stars")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Theme.Text.primary)
                                 .frame(maxWidth: .infinity)
+                                .frame(height: 46)
+                                .almaCard(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                        .buttonStyle(.glass)
+                        .buttonStyle(.plain)
                         .disabled(transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isPolishing)
                     }
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, 20)
 
                 Spacer()
             }
-            .background(MaxminiPalette.canvasBackground.ignoresSafeArea())
+            .background(Theme.Surface.background.ignoresSafeArea())
             .navigationTitle("Voice Input")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -109,6 +120,7 @@ struct VoiceInputSheet: View {
                         stopRecording()
                         dismiss()
                     }
+                    .foregroundStyle(Theme.Text.secondary)
                     .accessibilityIdentifier("voice.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -117,6 +129,8 @@ struct VoiceInputSheet: View {
                         onInsertText(transcript.trimmingCharacters(in: .whitespacesAndNewlines))
                         dismiss()
                     }
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Theme.Text.primary)
                     .disabled(transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }

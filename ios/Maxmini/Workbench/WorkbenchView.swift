@@ -1,6 +1,8 @@
 import SwiftUI
 import ThinkingOrbsKit
 
+/// Maxmini "My items" Workbench combining Bunny Workbench's 4-layer hierarchy with
+/// Alma's authentic monochrome hairline design system (`Theme.swift` / `PersonalGlass`).
 struct WorkbenchView: View {
     @Environment(AppStore.self) private var store
 
@@ -35,16 +37,17 @@ struct WorkbenchView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            MaxminiPalette.canvasBackground.ignoresSafeArea()
+            Theme.Surface.background.ignoresSafeArea()
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    Color.clear.frame(height: 58)
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    Color.clear.frame(height: 54)
 
+                    // Header row matching reference screenshot & Alma typography
                     HStack(spacing: 12) {
                         Text("My items")
                             .font(.title2.weight(.bold))
-                            .foregroundStyle(MaxminiPalette.primaryText)
+                            .foregroundStyle(Theme.Text.primary)
 
                         Spacer()
 
@@ -52,8 +55,8 @@ struct WorkbenchView: View {
                             withAnimation(.snappy) { isSearching.toggle() }
                         } label: {
                             Image(systemName: "magnifyingglass")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(MaxminiPalette.secondaryText)
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(Theme.Palette.control)
                                 .frame(width: 34, height: 34)
                         }
                         .buttonStyle(.plain)
@@ -63,51 +66,54 @@ struct WorkbenchView: View {
                             store.selectedTab = .sunny
                         } label: {
                             Image(systemName: "plus")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(MaxminiPalette.secondaryText)
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(Theme.Palette.control)
                                 .frame(width: 34, height: 34)
                         }
                         .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, Theme.Spacing.gutter)
 
                     if isSearching {
                         HStack(spacing: 8) {
                             Image(systemName: "magnifyingglass")
-                                .foregroundStyle(MaxminiPalette.mutedText)
+                                .font(.footnote)
+                                .foregroundStyle(Theme.Text.secondary)
                             TextField("Search items or subtasks…", text: $searchText)
-                                .foregroundStyle(MaxminiPalette.primaryText)
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.Text.primary)
                             if !searchText.isEmpty {
                                 Button {
                                     searchText = ""
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
-                                        .foregroundStyle(MaxminiPalette.mutedText)
+                                        .foregroundStyle(Theme.Text.secondary)
                                 }
+                                .buttonStyle(.plain)
                             }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(MaxminiPalette.cardSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(Theme.Palette.muted, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(.horizontal, Theme.Spacing.gutter)
                     }
 
                     if !store.pendingPermissions.isEmpty || !store.pendingQuestionnaires.isEmpty {
                         pendingActionStrip
-                            .padding(.horizontal, 18)
+                            .padding(.horizontal, Theme.Spacing.gutter)
                     }
 
                     if store.routeKind == .disconnected {
                         unpairedAgentOnboardingBanner
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, Theme.Spacing.gutter)
                     }
 
                     if !filteredInProgress.isEmpty {
                         Text("In progress")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(MaxminiPalette.secondaryText)
-                            .padding(.horizontal, 18)
-                            .padding(.top, 4)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Theme.Text.secondary)
+                            .padding(.horizontal, Theme.Spacing.gutter + 2)
+                            .padding(.top, 2)
 
                         ForEach(filteredInProgress) { space in
                             WorkbenchSpaceCard(
@@ -143,60 +149,54 @@ struct WorkbenchView: View {
                                     store.openRemoteDesktop(targetHint: space.name)
                                 }
                             )
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, Theme.Spacing.gutter)
                         }
                     }
 
                     if !filteredInactive.isEmpty {
                         Text("No recent activity")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(MaxminiPalette.secondaryText)
-                            .padding(.horizontal, 18)
-                            .padding(.top, 8)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Theme.Text.secondary)
+                            .padding(.horizontal, Theme.Spacing.gutter + 2)
+                            .padding(.top, 6)
 
-                        VStack(spacing: 10) {
+                        VStack(spacing: 8) {
                             ForEach(filteredInactive) { item in
                                 Button {
                                     store.activeSpaceId = item.spaceId
                                     store.conversationTitle = item.name
                                     store.selectedTab = .sunny
                                 } label: {
-                                    HStack(spacing: 10) {
+                                    HStack(spacing: 8) {
                                         HStack(spacing: 5) {
                                             Text(item.name)
                                                 .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(MaxminiPalette.primaryText)
+                                                .foregroundStyle(Theme.Text.primary)
                                                 .lineLimit(1)
                                             Text("· \(item.totalTaskCount)")
-                                                .font(.subheadline.weight(.medium))
-                                                .foregroundStyle(MaxminiPalette.mutedText)
+                                                .font(.subheadline)
+                                                .foregroundStyle(Theme.Text.secondary)
                                             Image(systemName: "chevron.right")
-                                                .font(.caption2.weight(.semibold))
-                                                .foregroundStyle(MaxminiPalette.mutedText)
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(Theme.Text.tertiary)
                                         }
                                         Spacer(minLength: 8)
                                         Text(relativeTimeLabel(item.lastActivityAtMs))
                                             .font(.caption)
-                                            .foregroundStyle(MaxminiPalette.mutedText)
+                                            .monospacedDigit()
+                                            .foregroundStyle(Theme.Text.secondary)
                                     }
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 15)
-                                    .background(
-                                        MaxminiPalette.cardSurface,
-                                        in: RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                            .stroke(MaxminiPalette.cardBorder, lineWidth: 1)
-                                    )
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 13)
+                                    .almaCard(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, Theme.Spacing.gutter)
                     }
 
-                    Spacer(minLength: 48)
+                    Spacer(minLength: 32)
                 }
             }
             .scrollEdgeEffectStyle(.soft, for: .top)
@@ -217,7 +217,7 @@ struct WorkbenchView: View {
                         Label("\(space.endedCount) ended assignments in this item", systemImage: "checkmark.circle")
                         if !space.latestProgress.isEmpty {
                             Text(space.latestProgress)
-                                .font(.caption)
+                                .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -241,54 +241,55 @@ struct WorkbenchView: View {
     private var unpairedAgentOnboardingBanner: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "sparkles")
-                    .foregroundStyle(MaxminiPalette.iceBlue)
                 Text("交给电脑上的 AI Agent 一键配置")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(MaxminiPalette.primaryText)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.Text.primary)
                 Spacer()
                 Text("推荐")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(MaxminiPalette.iceBlue)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Theme.Palette.foreground2)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(MaxminiPalette.iceBlue.opacity(0.16), in: Capsule())
+                    .background(Theme.Palette.muted, in: Capsule())
             }
-            Text("一键复制 Prompt 交给 Claude Code / Codex / Cursor / MiniMax Code 自动配好宿主机，再通过「双星引力对接」扫码、浮球或 6 位短码秒连。")
+            Text("复制配置指令贴给电脑端 Agent，自动初始化宿主机并弹出扫码 / 6 位短码。")
                 .font(.caption)
-                .foregroundStyle(MaxminiPalette.secondaryText)
-            HStack(spacing: 10) {
+                .foregroundStyle(Theme.Text.secondary)
+            HStack(spacing: 8) {
                 Button {
                     store.copyAgentSetupPrompt()
                     copiedPromptInline = true
                     store.showPairingSheet = true
                 } label: {
-                    Label(copiedPromptInline ? "已复制 · 进入配对" : "一键复制 Prompt", systemImage: "doc.on.doc.fill")
+                    Label(copiedPromptInline ? "已复制 · 进入配对" : "复制 Prompt", systemImage: "doc.on.doc")
                         .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.Palette.primaryForeground)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Theme.Palette.primary, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
-                .buttonStyle(.glassProminent)
-                .tint(MaxminiPalette.iceBlue)
+                .buttonStyle(.plain)
 
                 Button {
                     store.showPairingSheet = true
                 } label: {
-                    Text("双星对接 / 手动配置")
-                        .font(.caption.weight(.semibold))
+                    Text("手动配置")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.Text.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Theme.Palette.muted, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.plain)
             }
         }
         .padding(14)
-        .background(MaxminiPalette.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(MaxminiPalette.iceBlue.opacity(0.28), lineWidth: 1)
-        )
+        .almaCard(RoundedRectangle(cornerRadius: 15, style: .continuous))
     }
 
     private var topGlassHeader: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
                 Button {
                     store.showStewardStatusCard = true
                 } label: {
@@ -296,9 +297,10 @@ struct WorkbenchView: View {
                         PersonaAvatarView(size: 24, activity: store.personaActivity, showRing: true)
                         Text("Sunny workbench")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(MaxminiPalette.primaryText)
+                            .foregroundStyle(Theme.Text.primary)
+                            .lineLimit(1)
                         Circle()
-                            .fill(store.routeKind == .disconnected ? MaxminiPalette.awaitingGold : MaxminiPalette.listeningGreen)
+                            .fill(store.routeKind == .disconnected ? Theme.Status.waiting : Theme.Status.done)
                             .frame(width: 6, height: 6)
                     }
                     .padding(.leading, 6)
@@ -315,82 +317,80 @@ struct WorkbenchView: View {
                         store.showPairingSheet = true
                     } label: {
                         Image(systemName: "qrcode.viewfinder")
-                            .font(.subheadline.weight(.medium))
-                            .frame(width: 34, height: 34)
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Theme.Text.primary)
+                            .frame(width: 36, height: 36)
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.plain)
+                    .maxminiFloatingGlass(in: Circle(), interactive: true)
                     .accessibilityIdentifier("workbench.button.pairing")
 
                     Button {
                         store.showSettingsSheet = true
                     } label: {
                         Image(systemName: "gearshape")
-                            .font(.subheadline.weight(.medium))
-                            .frame(width: 34, height: 34)
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Theme.Text.primary)
+                            .frame(width: 36, height: 36)
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.plain)
+                    .maxminiFloatingGlass(in: Circle(), interactive: true)
                     .accessibilityIdentifier("workbench.button.settings")
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
+            .padding(.horizontal, Theme.Spacing.gutter)
+            .padding(.top, 6)
         }
     }
 
+    /// Compact, calm Alma-style hairline pending action strip (replaces loud colored boxes).
     private var pendingActionStrip: some View {
-        VStack(spacing: 8) {
-            ForEach(store.pendingPermissions) { perm in
+        HStack(spacing: 8) {
+            if let perm = store.pendingPermissions.first {
                 Button {
                     store.activeApprovalSheet = perm
                 } label: {
-                    HStack(spacing: 10) {
-                        SunnyOrbView(orbState: .awaiting, size: .px20, displaySize: 16)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Approval needed · \(perm.toolName)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(MaxminiPalette.awaitingGold)
-                            Text(perm.summary)
-                                .font(.caption2)
-                                .foregroundStyle(MaxminiPalette.secondaryText)
-                                .lineLimit(1)
-                        }
-                        Spacer()
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(Theme.Status.waiting)
+                            .frame(width: 7, height: 7)
+                        Text("审批 · \(perm.toolName)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.Text.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
                         Image(systemName: "chevron.right")
-                            .font(.caption2)
-                            .foregroundStyle(MaxminiPalette.mutedText)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.Text.tertiary)
                     }
-                    .padding(12)
-                    .background(MaxminiPalette.cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(MaxminiPalette.awaitingGold.opacity(0.45), lineWidth: 1)
-                    )
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 9)
+                    .almaCard(RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("workbench.pending.approval")
             }
 
-            ForEach(store.pendingQuestionnaires) { q in
+            if let q = store.pendingQuestionnaires.first {
                 Button {
                     store.activeQuestionnaireSheet = q
                 } label: {
-                    HStack(spacing: 10) {
-                        SunnyOrbView(orbState: .shaping, size: .px20, displaySize: 16)
-                        Text("Sunny asks: \(q.title)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(MaxminiPalette.iceBlue)
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(Theme.Palette.primary)
+                            .frame(width: 7, height: 7)
+                        Text("问卷 · \(q.title)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.Text.primary)
                             .lineLimit(1)
-                        Spacer()
+                        Spacer(minLength: 2)
                         Image(systemName: "chevron.right")
-                            .font(.caption2)
-                            .foregroundStyle(MaxminiPalette.mutedText)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.Text.tertiary)
                     }
-                    .padding(12)
-                    .background(MaxminiPalette.cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(MaxminiPalette.iceBlue.opacity(0.45), lineWidth: 1)
-                    )
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 9)
+                    .almaCard(RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("workbench.pending.questionnaire")
@@ -410,28 +410,31 @@ private struct WorkbenchSpaceCard: View {
     let onOpenRemoteWindow: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .center, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
+            // Layer 1: Item header + running count + relative time
+            HStack(alignment: .center, spacing: 6) {
                 Button(action: onToggleCollapse) {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Text(space.name)
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(MaxminiPalette.primaryText)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.Text.primary)
                             .lineLimit(1)
+                            .layoutPriority(1)
                         Text("· \(space.totalTaskCount)")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(MaxminiPalette.mutedText)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.Text.secondary)
+                            .fixedSize()
                         Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(MaxminiPalette.mutedText)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.Text.tertiary)
                     }
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("workbench.collapse.\(space.spaceId)")
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 6)
 
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if space.runningCount > 0 || space.awaitingCount > 0 {
                         SunnyOrbView(
                             orbState: space.awaitingCount > 0 ? .awaiting : .weaving,
@@ -439,24 +442,25 @@ private struct WorkbenchSpaceCard: View {
                             displaySize: 13
                         )
                         Text(space.awaitingCount > 0 ? "\(space.awaitingCount) awaiting" : "\(space.runningCount) running")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(space.awaitingCount > 0 ? MaxminiPalette.awaitingGold : MaxminiPalette.secondaryText)
-                            .lineLimit(1)
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(space.awaitingCount > 0 ? Theme.Status.waiting : Theme.Text.secondary)
                             .fixedSize()
                     }
                     Text(relativeTimeLabel(space.lastActivityAtMs))
                         .font(.caption)
-                        .foregroundStyle(MaxminiPalette.mutedText)
-                        .lineLimit(1)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.Text.tertiary)
                         .fixedSize()
                 }
             }
 
+            // Layer 2: Context progress brief
             if !space.latestProgress.isEmpty {
                 Button(action: onOpenSpace) {
                     Text(space.latestProgress)
-                        .font(.caption)
-                        .foregroundStyle(MaxminiPalette.secondaryText)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.Palette.foreground2)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -465,25 +469,27 @@ private struct WorkbenchSpaceCard: View {
             }
 
             if !isCollapsed {
+                // Quiet monochrome suggested next steps chips
                 if !space.nextStepChips.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 6) {
                             ForEach(space.nextStepChips, id: \.self) { step in
                                 Button {
                                     onTapNextStep(step)
                                 } label: {
                                     HStack(spacing: 4) {
                                         Image(systemName: "arrow.turn.down.right")
-                                            .font(.caption2)
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(Theme.Text.secondary)
                                         Text(step)
-                                            .font(.caption2.weight(.medium))
+                                            .font(.caption)
+                                            .foregroundStyle(Theme.Palette.foreground2)
                                             .lineLimit(1)
                                     }
-                                    .foregroundStyle(MaxminiPalette.coolSilver)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(MaxminiPalette.innerRecessedSurface, in: Capsule())
-                                    .overlay(Capsule().stroke(MaxminiPalette.iceBlue.opacity(0.28), lineWidth: 0.8))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Theme.Personal.well, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -491,6 +497,7 @@ private struct WorkbenchSpaceCard: View {
                     }
                 }
 
+                // Layer 3: Nested active subtask tree inside recessed well (continuous 1pt trunk line)
                 if !space.activeTasks.isEmpty {
                     VStack(spacing: 0) {
                         ForEach(Array(space.activeTasks.enumerated()), id: \.element.id) { idx, task in
@@ -500,29 +507,30 @@ private struct WorkbenchSpaceCard: View {
                             } label: {
                                 HStack(alignment: .center, spacing: 10) {
                                     SubtaskTreeBranch(isFirst: idx == 0, isLast: isLast)
-                                        .frame(width: 14, height: 50)
+                                        .frame(width: 14, height: 52)
 
                                     SunnyOrbView(orbState: task.orbState, size: .px20, displaySize: 15)
 
-                                    VStack(alignment: .leading, spacing: 3) {
+                                    VStack(alignment: .leading, spacing: 2) {
                                         Text(task.title)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(MaxminiPalette.primaryText)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(Theme.Text.primary)
                                             .lineLimit(1)
 
                                         if let deliverable = task.latestDeliverableName, !deliverable.isEmpty {
                                             HStack(spacing: 4) {
                                                 Image(systemName: "doc.text")
-                                                    .font(.caption2)
+                                                    .font(.system(size: 10))
                                                 Text(deliverable)
                                                     .font(.caption)
                                                     .lineLimit(1)
+                                                    .truncationMode(.middle)
                                             }
-                                            .foregroundStyle(MaxminiPalette.secondaryText)
+                                            .foregroundStyle(Theme.Text.secondary)
                                         } else {
                                             Text(task.state.capitalized)
                                                 .font(.caption)
-                                                .foregroundStyle(MaxminiPalette.secondaryText)
+                                                .foregroundStyle(Theme.Text.secondary)
                                         }
                                     }
 
@@ -530,32 +538,33 @@ private struct WorkbenchSpaceCard: View {
 
                                     Text(relativeTimeLabel(task.updatedAtMs))
                                         .font(.caption)
-                                        .foregroundStyle(MaxminiPalette.mutedText)
+                                        .monospacedDigit()
+                                        .foregroundStyle(Theme.Text.tertiary)
                                 }
                                 .padding(.horizontal, 12)
-                                .padding(.vertical, 4)
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.vertical, 6)
-                    .background(MaxminiPalette.innerRecessedSurface, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .padding(.vertical, 4)
+                    .background(Theme.Personal.well, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
+                // Layer 4: Ended tasks footer bar
                 if space.endedCount > 0 {
                     Button(action: onTapEnded) {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             Text("Ended · \(space.endedCount)")
                                 .font(.caption.weight(.medium))
-                                .foregroundStyle(MaxminiPalette.secondaryText)
+                                .foregroundStyle(Theme.Text.secondary)
                             Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(MaxminiPalette.mutedText)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.Text.tertiary)
                             Spacer()
                         }
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(MaxminiPalette.footerBarSurface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .padding(.vertical, 9)
+                        .background(Theme.Personal.well, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("workbench.ended.\(space.spaceId)")
@@ -563,14 +572,11 @@ private struct WorkbenchSpaceCard: View {
             }
         }
         .padding(14)
-        .background(MaxminiPalette.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(MaxminiPalette.cardBorder, lineWidth: 1)
-        )
+        .almaCard(RoundedRectangle(cornerRadius: Theme.Spacing.cardRadius, style: .continuous))
     }
 }
 
+/// Continuous 1pt trunk + curved elbow branch matching reference screenshot pixel-for-pixel.
 private struct SubtaskTreeBranch: View {
     let isFirst: Bool
     let isLast: Bool
@@ -580,9 +586,9 @@ private struct SubtaskTreeBranch: View {
             let x: CGFloat = 4
             let midY = size.height * 0.5
             let radius: CGFloat = 6
+            let startY: CGFloat = isFirst ? 8 : 0
 
             var path = Path()
-            let startY: CGFloat = isFirst ? 6 : 0
             path.move(to: CGPoint(x: x, y: startY))
             if isLast {
                 path.addLine(to: CGPoint(x: x, y: max(startY, midY - radius)))
@@ -598,12 +604,11 @@ private struct SubtaskTreeBranch: View {
                     control: CGPoint(x: x, y: midY)
                 )
             }
-            ctx.stroke(path, with: .color(MaxminiPalette.treeTrunkLine), lineWidth: 1.0)
+            ctx.stroke(path, with: .color(Theme.Palette.border), lineWidth: 1.0)
         }
     }
 }
 
-/// Subtask / Session Detail sheet with MiniMax Code style SmartScrollJumpButton.
 private struct TaskSessionDetailSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -617,81 +622,76 @@ private struct TaskSessionDetailSheet: View {
 
     var body: some View {
         NavigationStack {
-            ZStack(alignment: .bottom) {
-                MaxminiPalette.canvasBackground.ignoresSafeArea()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Color.clear.frame(height: 1).id("__task_top__")
 
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Color.clear.frame(height: 1).id("__task_top__")
-
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 8) {
-                                    SunnyOrbView(orbState: task.orbState, size: .px20, displaySize: 18)
-                                    Text(task.state.uppercased())
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(MaxminiPalette.iceBlue)
-                                    Spacer()
-                                    if let model = task.model {
-                                        Text(model)
-                                            .font(.caption2.monospaced())
-                                            .foregroundStyle(MaxminiPalette.secondaryText)
-                                    }
-                                }
-                                if let ws = task.workspaceDir {
-                                    Label(ws, systemImage: "folder")
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                SunnyOrbView(orbState: task.orbState, size: .px20, displaySize: 16)
+                                Text(task.state.uppercased())
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.Text.primary)
+                                Spacer()
+                                if let model = task.model {
+                                    Text(model)
                                         .font(.caption2.monospaced())
-                                        .foregroundStyle(MaxminiPalette.secondaryText)
-                                }
-                                if let deliv = task.latestDeliverableName {
-                                    Label("Latest Deliverable: \(deliv)", systemImage: "doc.text.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(MaxminiPalette.listeningGreen)
+                                        .foregroundStyle(Theme.Text.secondary)
                                 }
                             }
-                            .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(MaxminiPalette.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("LATEST EXECUTION TRACE")
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(MaxminiPalette.secondaryText)
-                                ProseFlowView(
-                                    markdown: "### \(task.title)\n\n- **Session ID**: `\(task.sessionId)`\n- **State**: `\(task.state)`\n- **Host Version**: `v\(store.hostVersion)` (Protocol `v\(store.hostProtocolVersion)`)\n\nSunny is tracking this subtask in real time via `/ws/bunny/events`. Tap **Open in Sunny** below to send follow-up instructions or inspect deliverables directly.",
-                                    isStreaming: task.stateKind == .running
-                                )
+                            if let ws = task.workspaceDir {
+                                Label(ws, systemImage: "folder")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(Theme.Text.secondary)
                             }
-                            .id("__task_latest_answer__")
-                            .padding(16)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(MaxminiPalette.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
-                                latestBlockHeight = h
+                            if let deliv = task.latestDeliverableName {
+                                Label(deliv, systemImage: "doc.text")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.Status.done)
                             }
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .almaCard(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-                            Color.clear.frame(height: 110).id("__task_bottom__")
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("LATEST EXECUTION TRACE")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Theme.Text.secondary)
+                            ProseFlowView(
+                                markdown: "### \(task.title)\n\n- **Session ID**: `\(task.sessionId)`\n- **State**: `\(task.state)`\n- **Host Version**: `v\(store.hostVersion)` (Protocol `v\(store.hostProtocolVersion)`)\n\nSunny is tracking this subtask in real time via `/ws/bunny/events`.",
+                                isStreaming: task.stateKind == .running
+                            )
                         }
-                        .padding(16)
-                    }
-                    .onScrollGeometryChange(for: SmartScrollMetrics.self) { geo in
-                        SmartScrollMetrics(
-                            offsetY: geo.contentOffset.y + geo.contentInsets.top,
-                            contentHeight: geo.contentSize.height,
-                            containerHeight: geo.containerSize.height
-                        )
-                    } action: { _, m in
-                        scrollMetrics = m
-                    }
-                    .onChange(of: scrollActionToken) { _, _ in
-                        guard let target = pendingScrollTarget else { return }
-                        withAnimation(.easeInOut(duration: 0.28)) {
-                            proxy.scrollTo(target.id, anchor: target.anchor)
+                        .id("__task_latest_answer__")
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                            latestBlockHeight = h
                         }
+
+                        Color.clear.frame(height: 16).id("__task_bottom__")
+                    }
+                    .padding(Theme.Spacing.gutter)
+                }
+                .background(Theme.Surface.background)
+                .onScrollGeometryChange(for: SmartScrollMetrics.self) { geo in
+                    SmartScrollMetrics(
+                        offsetY: geo.contentOffset.y + geo.contentInsets.top,
+                        contentHeight: geo.contentSize.height,
+                        containerHeight: geo.containerSize.height
+                    )
+                } action: { _, m in
+                    scrollMetrics = m
+                }
+                .onChange(of: scrollActionToken) { _, _ in
+                    guard let target = pendingScrollTarget else { return }
+                    withAnimation(.easeInOut(duration: 0.28)) {
+                        proxy.scrollTo(target.id, anchor: target.anchor)
                     }
                 }
-
-                VStack(spacing: 10) {
+            }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 8) {
                     SmartScrollJumpButton(
                         metrics: scrollMetrics,
                         latestReplyOverflowsViewport: latestBlockHeight > max(scrollMetrics.containerHeight * 0.65, 220),
@@ -716,25 +716,30 @@ private struct TaskSessionDetailSheet: View {
                             store.selectedTab = .sunny
                             dismiss()
                         } label: {
-                            Label("Sunny Chat", systemImage: "sparkles")
+                            Label("Sunny Chat", systemImage: "bubble.left")
                                 .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.Palette.primaryForeground)
                                 .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(Theme.Palette.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                        .buttonStyle(.glassProminent)
-                        .tint(MaxminiPalette.iceBlue)
+                        .buttonStyle(.plain)
 
                         Button {
                             store.openRemoteDesktop(targetHint: task.title)
                             dismiss()
                         } label: {
-                            Label("单窗口远控", systemImage: "macwindow.on.rectangle")
-                                .font(.subheadline.weight(.semibold))
+                            Label("单窗口远控", systemImage: "macwindow")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Theme.Text.primary)
                                 .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .almaCard(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                        .buttonStyle(.glass)
+                        .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
+                    .padding(.horizontal, Theme.Spacing.gutter)
+                    .padding(.bottom, 10)
                 }
             }
             .navigationTitle(task.title)
