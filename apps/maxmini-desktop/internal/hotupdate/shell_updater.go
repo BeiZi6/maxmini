@@ -17,12 +17,22 @@ import (
 	"time"
 )
 
+const (
+	// DefaultExeName is the canonical Sunny desktop shell binary name.
+	DefaultExeName = "Sunny.exe"
+	// LegacyExeName is supported for seamless cross-name in-place upgrades (Maxmini.exe -> Sunny.exe)
+	// and backward-compatible rollback or legacy package fallback.
+	LegacyExeName = "Maxmini.exe"
+)
+
 type PendingUpgrade struct {
 	FromVersion string   `json:"fromVersion"`
 	ToVersion   string   `json:"toVersion"`
 	ExeDir      string   `json:"exeDir"`
 	ExeName     string   `json:"exeName"`
+	TargetExe   string   `json:"targetExe,omitempty"`
 	Swapped     []string `json:"swapped"`
+	Added       []string `json:"added,omitempty"`
 	DeadlineMs  int64    `json:"deadlineMs"`
 }
 
@@ -30,7 +40,9 @@ type ShellUpdateOutcome struct {
 	Mode              string
 	InstallerPath     string
 	PendingPath       string
+	TargetExeName     string
 	SwappedEntries    []string
+	AddedEntries      []string
 	WatchdogLaunched  bool
 	NewProcessStarted bool
 }
@@ -38,6 +50,7 @@ type ShellUpdateOutcome struct {
 type ShellUpdater struct {
 	ExeDir          string
 	ExeName         string
+	TargetExeName   string
 	BaseDir         string
 	CurrentVersion  string
 	HTTPClient      *http.Client
@@ -56,10 +69,67 @@ func ProbeWritableDir(exeDir string) bool {
 	return true
 }
 
-func SwapFiles(stagedDir, targetDir string) ([]string, error) {
+// resolveStagedExeName locates the target desktop binary inside stagedDir.
+// Priority: explicitTarget (if set) -> DefaultExeName (Sunny.exe) -> currentExeName -> LegacyExeName (Maxmini.exe).
+func resolveStagedExeName(stagedDir, explicitTarget, currentExeName string) (string, error) {
 	entries, err := os.ReadDir(stagedDir)
 	if err != nil {
+		return "", fmt.Errorf("read staged directory: %w", err)
+	}
+	var candidates []string
+	addCandidate := func(name string) {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
+			return
+		}
+		for _, existing := range candidates {
+			if strings.EqualFold(existing, trimmed) {
+				return
+			}
+		}
+		candidates = append(candidates, trimmed)
+	}
+	if strings.TrimSpace(explicitTarget) != "" {
+		addCandidate(explicitTarget)
+	} else {
+		addCandidate(DefaultExeName)
+		addCandidate(currentExeName)
+		addCandidate(LegacyExeName)
+	}
+	for _, cand := range candidates {
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			if strings.EqualFold(entry.Name(), cand) {
+				return entry.Name(), nil
+			}
+		}
+	}
+	return "", fmt.Errorf("staged portable zip missing executable (tried %s)", strings.Join(candidates, ", "))
+}
+
+func SwapFiles(stagedDir, targetDir string) ([]string, error) {
+	swapped, added, err := swapFilesWithLegacyBackup(stagedDir, targetDir, "", "")
+	if err != nil {
 		return nil, err
+	}
+	all := make([]string, 0, len(swapped)+len(added))
+	all = append(all, swapped...)
+	all = append(all, added...)
+	return all, nil
+}
+
+// swapFilesWithLegacyBackup atomically swaps all entries from stagedDir into targetDir.
+// When upgrading across executable names (e.g. Maxmini.exe -> Sunny.exe), currentExeName
+// is backed up in-place as .<currentExeName>.old so the watchdog can monitor and restore it.
+// Returns:
+//   - swapped: entries that had an existing file/dir backed up to .<name>.old
+//   - added:   newly introduced entries that did not previously exist (removed on rollback)
+func swapFilesWithLegacyBackup(stagedDir, targetDir, currentExeName, targetExeName string) ([]string, []string, error) {
+	entries, err := os.ReadDir(stagedDir)
+	if err != nil {
+		return nil, nil, err
 	}
 	type movedRecord struct {
 		name    string
@@ -81,7 +151,40 @@ func SwapFiles(stagedDir, targetDir string) ([]string, error) {
 			}
 		}
 	}
+
 	var swapped []string
+	var added []string
+
+	// Cross-name upgrade (e.g. Maxmini.exe -> Sunny.exe): back up the running legacy executable
+	// into .<currentExeName>.old when the staged package does not ship a file with that old name.
+	if currentExeName != "" && targetExeName != "" && !strings.EqualFold(currentExeName, targetExeName) {
+		stagedHasCurrent := false
+		for _, entry := range entries {
+			if strings.EqualFold(entry.Name(), currentExeName) {
+				stagedHasCurrent = true
+				break
+			}
+		}
+		if !stagedHasCurrent {
+			curDst := filepath.Join(targetDir, currentExeName)
+			curOld := filepath.Join(targetDir, "."+currentExeName+".old")
+			if _, statErr := os.Lstat(curDst); statErr == nil {
+				_ = os.RemoveAll(curOld)
+				if err := os.Rename(curDst, curOld); err != nil {
+					return nil, nil, fmt.Errorf("rename running %s to .old: %w", currentExeName, err)
+				}
+				records = append(records, movedRecord{
+					name:    currentExeName,
+					hadOld:  true,
+					oldPath: curOld,
+					dstPath: curDst,
+					placed:  false,
+				})
+				swapped = append(swapped, currentExeName)
+			}
+		}
+	}
+
 	for _, entry := range entries {
 		name := entry.Name()
 		if strings.HasPrefix(name, ".") {
@@ -95,24 +198,49 @@ func SwapFiles(stagedDir, targetDir string) ([]string, error) {
 		if _, err := os.Lstat(dst); err == nil {
 			if err := os.Rename(dst, old); err != nil {
 				undo()
-				return nil, fmt.Errorf("rename running %s to .old: %w", name, err)
+				return nil, nil, fmt.Errorf("rename running %s to .old: %w", name, err)
 			}
 			rec.hadOld = true
 		}
 		records = append(records, rec)
 		if err := os.Rename(src, dst); err != nil {
 			undo()
-			return nil, fmt.Errorf("install staged %s: %w", name, err)
+			return nil, nil, fmt.Errorf("install staged %s: %w", name, err)
 		}
 		records[len(records)-1].placed = true
-		swapped = append(swapped, name)
+		if rec.hadOld {
+			swapped = append(swapped, name)
+		} else {
+			added = append(added, name)
+		}
 	}
-	return swapped, nil
+	return swapped, added, nil
 }
 
 func RestoreOldFiles(targetDir string, names []string) error {
+	return RestoreUpgradeFiles(targetDir, names, nil)
+}
+
+// RestoreUpgradeFiles removes newly added upgrade entries and restores all .old backups.
+func RestoreUpgradeFiles(targetDir string, swapped, added []string) error {
 	var firstErr error
-	for _, name := range names {
+	for _, name := range added {
+		dst := filepath.Join(targetDir, name)
+		if _, err := os.Lstat(dst); err != nil {
+			continue
+		}
+		if err := os.RemoveAll(dst); err != nil {
+			bad := filepath.Join(targetDir, fmt.Sprintf(".%s.bad-%d", name, time.Now().UnixNano()))
+			if renErr := os.Rename(dst, bad); renErr != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+			} else {
+				_ = os.RemoveAll(bad)
+			}
+		}
+	}
+	for _, name := range swapped {
 		dst := filepath.Join(targetDir, name)
 		old := filepath.Join(targetDir, "."+name+".old")
 		if _, err := os.Lstat(old); err != nil {
@@ -134,8 +262,10 @@ func (u *ShellUpdater) ApplyShellUpdate(ctx context.Context, manifest HostManife
 	if err := manifest.VerifySignature(u.PublicKey); err != nil {
 		return ShellUpdateOutcome{}, err
 	}
-	if u.ExeName == "" {
-		u.ExeName = "Maxmini.exe"
+	currentExeName := strings.TrimSpace(u.ExeName)
+	if currentExeName == "" {
+		currentExeName = DefaultExeName
+		u.ExeName = currentExeName
 	}
 	if u.WatchdogTimeout <= 0 {
 		u.WatchdogTimeout = 8 * time.Second
@@ -174,20 +304,21 @@ func (u *ShellUpdater) ApplyShellUpdate(ctx context.Context, manifest HostManife
 	if err := extractZipSecure(zipPath, stagedDir); err != nil {
 		return ShellUpdateOutcome{}, fmt.Errorf("extract desktopPortable: %w", err)
 	}
-	if _, err := os.Stat(filepath.Join(stagedDir, u.ExeName)); err != nil {
-		return ShellUpdateOutcome{}, fmt.Errorf("staged portable zip missing %s", u.ExeName)
+	targetExeName, err := resolveStagedExeName(stagedDir, u.TargetExeName, currentExeName)
+	if err != nil {
+		return ShellUpdateOutcome{}, err
 	}
 	if u.BeforeSwap != nil {
 		if err := u.BeforeSwap(); err != nil {
 			return ShellUpdateOutcome{}, fmt.Errorf("before swap cleanup: %w", err)
 		}
 	}
-	swapped, err := SwapFiles(stagedDir, u.ExeDir)
+	swapped, added, err := swapFilesWithLegacyBackup(stagedDir, u.ExeDir, currentExeName, targetExeName)
 	if err != nil {
 		return ShellUpdateOutcome{}, err
 	}
 	if err := os.MkdirAll(u.BaseDir, 0o755); err != nil {
-		_ = RestoreOldFiles(u.ExeDir, swapped)
+		_ = RestoreUpgradeFiles(u.ExeDir, swapped, added)
 		return ShellUpdateOutcome{}, err
 	}
 	pendingPath := filepath.Join(u.BaseDir, "update-pending.json")
@@ -195,34 +326,38 @@ func (u *ShellUpdater) ApplyShellUpdate(ctx context.Context, manifest HostManife
 		FromVersion: u.CurrentVersion,
 		ToVersion:   manifest.Version,
 		ExeDir:      u.ExeDir,
-		ExeName:     u.ExeName,
+		ExeName:     currentExeName,
+		TargetExe:   targetExeName,
 		Swapped:     swapped,
+		Added:       added,
 		DeadlineMs:  time.Now().Add(u.WatchdogTimeout).UnixMilli(),
 	}
 	pb, _ := json.MarshalIndent(pending, "", "  ")
 	if err := os.WriteFile(pendingPath, pb, 0o644); err != nil {
-		_ = RestoreOldFiles(u.ExeDir, swapped)
+		_ = RestoreUpgradeFiles(u.ExeDir, swapped, added)
 		return ShellUpdateOutcome{}, err
 	}
 	out := ShellUpdateOutcome{
 		Mode:           "in_place_relaunch",
 		PendingPath:    pendingPath,
+		TargetExeName:  targetExeName,
 		SwappedEntries: swapped,
+		AddedEntries:   added,
 	}
 	if u.DryRunNoExec {
 		return out, nil
 	}
-	newExe := filepath.Join(u.ExeDir, u.ExeName)
+	newExe := filepath.Join(u.ExeDir, targetExeName)
 	newCmd := exec.Command(newExe, "--updated-from", u.CurrentVersion)
 	newCmd.Dir = u.ExeDir
 	detachProcess(newCmd)
 	if err := newCmd.Start(); err != nil {
 		_ = os.Remove(pendingPath)
-		_ = RestoreOldFiles(u.ExeDir, swapped)
-		return out, fmt.Errorf("start updated %s: %w", u.ExeName, err)
+		_ = RestoreUpgradeFiles(u.ExeDir, swapped, added)
+		return out, fmt.Errorf("start updated %s: %w", targetExeName, err)
 	}
 	out.NewProcessStarted = true
-	oldExe := filepath.Join(u.ExeDir, "."+u.ExeName+".old")
+	oldExe := filepath.Join(u.ExeDir, "."+currentExeName+".old")
 	if _, err := os.Stat(oldExe); err == nil {
 		wdCmd := exec.Command(
 			oldExe,
@@ -326,7 +461,7 @@ func executeWatchdogRollback(newPID int, pendingPath string, pending PendingUpgr
 			time.Sleep(150 * time.Millisecond)
 		}
 	}
-	if err := RestoreOldFiles(pending.ExeDir, pending.Swapped); err != nil {
+	if err := RestoreUpgradeFiles(pending.ExeDir, pending.Swapped, pending.Added); err != nil {
 		return WatchdogResult{RolledBack: false, Reason: reason}, fmt.Errorf("restore .old files: %w", err)
 	}
 	_ = os.Remove(pendingPath)

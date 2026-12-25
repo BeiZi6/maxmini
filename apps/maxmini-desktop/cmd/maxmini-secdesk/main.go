@@ -8,7 +8,7 @@ import (
 	"github.com/BeiZi6/maxmini/services/maxmini-screen/pkg/secdesk"
 )
 
-const helperVersion = "0.2.5"
+const helperVersion = "0.2.6"
 
 func main() {
 	showVersion := flag.Bool("version", false, "Print version and exit")

@@ -13,7 +13,7 @@ import (
 func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *testing.T) {
 	a := New(Config{
 		HostOrigin:     "http://127.0.0.1:1",
-		DesktopVersion: "0.2.5",
+		DesktopVersion: "0.2.6",
 		AllowAutoStart: false,
 	})
 
@@ -155,7 +155,7 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 func TestFullMarkdownIconOnlyOptimizeAndDeviceRevocationUI(t *testing.T) {
 	a := New(Config{
 		HostOrigin:     "http://127.0.0.1:1",
-		DesktopVersion: "0.2.5",
+		DesktopVersion: "0.2.6",
 		AllowAutoStart: false,
 	})
 	richMd := "# Heading One\n\n- [x] Task done\n- [ ] Pending item\n\n| Col A | Col B |\n| --- | --- |\n| Relay | Active |\n\n> Quoted insight\n\n```go\nfmt.Println(\"sunny\")\n```\n\n$$\nE = mc^2\n$$\n\n[Sunny](https://example.com)"
@@ -215,7 +215,7 @@ func TestFullMarkdownIconOnlyOptimizeAndDeviceRevocationUI(t *testing.T) {
 func TestSunnyBrandingInDesktopUI(t *testing.T) {
 	a := New(Config{
 		HostOrigin:     "http://127.0.0.1:1",
-		DesktopVersion: "0.2.5",
+		DesktopVersion: "0.2.6",
 		AllowAutoStart: false,
 	})
 	if got := a.mainWindowOptions().Title; got != "Sunny" {
@@ -225,10 +225,10 @@ func TestSunnyBrandingInDesktopUI(t *testing.T) {
 	tester := ui.NewTester(a.View, 1200, 800)
 	tester.Frame()
 
-	if _, ok := tester.Find("Sunny v0.2.5"); !ok {
-		t.Fatalf("expected sidebar footer to display 'Sunny v0.2.5'")
+	if _, ok := tester.Find("Sunny v0.2.6"); !ok {
+		t.Fatalf("expected sidebar footer to display 'Sunny v0.2.6'")
 	}
-	if _, ok := tester.Find("Maxmini v0.2.5"); ok {
+	if _, ok := tester.Find("Maxmini v0.2.6"); ok {
 		t.Fatalf("unexpected legacy 'Maxmini' label in sidebar footer")
 	}
 }
@@ -236,7 +236,7 @@ func TestSunnyBrandingInDesktopUI(t *testing.T) {
 func TestChatComposerCtrlVDispatchesNativeMarkdownPaste(t *testing.T) {
 	a := New(Config{
 		HostOrigin:     "http://127.0.0.1:1",
-		DesktopVersion: "0.2.5",
+		DesktopVersion: "0.2.6",
 		AllowAutoStart: false,
 	})
 

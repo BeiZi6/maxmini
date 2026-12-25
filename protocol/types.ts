@@ -9,7 +9,7 @@ export const MAXMINI_STEWARD_NAME = "Sunny" as const;
 export const INTERNAL_BUNNY_AGENT_NAME = "bunny" as const;
 export const MAXMINI_PROTOCOL_VERSION = 2 as const;
 export const MAXMINI_MIN_CLIENT_PROTOCOL_VERSION = 1 as const;
-export const MAXMINI_HOST_VERSION = "0.2.5" as const;
+export const MAXMINI_HOST_VERSION = "0.2.6" as const;
 export const MAXMINI_BONJOUR_SERVICE_TYPE = "_maxmini._tcp" as const;
 
 export type AssignmentState =

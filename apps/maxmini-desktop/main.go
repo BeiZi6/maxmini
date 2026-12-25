@@ -85,7 +85,7 @@ func main() {
 		log.Fatalf("dataDir isolation error: %v", err)
 	}
 
-	// Start M3 remote desktop server IN-PROCESS inside Maxmini.exe (zero second Go process!)
+	// Start M3 remote desktop server IN-PROCESS inside Sunny.exe (zero second Go process!)
 	screenListen := fmt.Sprintf("127.0.0.1:%d", *screenPort)
 	embScreen := screen.NewEmbedded(screen.EmbeddedConfig{
 		ListenAddr: screenListen,

@@ -18,11 +18,11 @@ import (
 )
 
 func main() {
-	version := flag.String("version", "0.2.5", "Host release semver")
-	minDesktop := flag.String("min-desktop-version", "", "Minimum compatible Maxmini.exe version")
+	version := flag.String("version", "0.2.6", "Host release semver")
+	minDesktop := flag.String("min-desktop-version", "", "Minimum compatible Sunny.exe version")
 	tag := flag.String("tag", "", "GitHub release tag (default host-v<version>)")
 	baseURL := flag.String("base-url", "https://github.com/BeiZi6/maxmini/releases/download", "Base download URL")
-	notes := flag.String("notes", "Maxmini host & desktop release", "Release notes summary")
+	notes := flag.String("notes", "Sunny host & desktop release", "Release notes summary")
 	hostBundle := flag.String("host-bundle", "", "Path to maxmini-host-bundle-v<ver>.tgz")
 	desktopPortable := flag.String("desktop-portable", "", "Path to Maxmini-Desktop-win-x64-portable-v<ver>.zip")
 	nsisSetup := flag.String("nsis-setup", "", "Path to Maxmini-Desktop-win-x64-setup-v<ver>.exe")
