@@ -1,7 +1,7 @@
 {
   "name": "Maxmini Official Source",
   "identifier": "app.maxmini.sidestore.source",
-  "sourceURL": "https://github.com/OWNER_PLACEHOLDER/maxmini/releases/latest/download/sidestore-source.json",
+  "sourceURL": "https://github.com/BeiZi6/maxmini/releases/latest/download/sidestore-source.json",
   "apps": [
     {
       "name": "Maxmini",
@@ -9,14 +9,14 @@
       "developerName": "Maxmini",
       "subtitle": "Sunny AI Steward & E2E Remote Desktop",
       "localizedDescription": "Native iOS 26+ Liquid Glass client for Sunny agent orchestration, workbench tracking, native approvals, and low-latency E2E remote desktop.",
-      "iconURL": "https://raw.githubusercontent.com/OWNER_PLACEHOLDER/maxmini/main/ios/Maxmini/Resources/AppIcon-1024.png",
+      "iconURL": "https://raw.githubusercontent.com/BeiZi6/maxmini/main/ios/Maxmini/Resources/AppIcon-1024.png",
       "tintColor": "#38BDF8",
       "versions": [
         {
           "version": "0.1.0",
           "date": "2026-12-25T12:00:00Z",
           "localizedDescription": "M1 scaffold & initial SideStore 1-App-ID template (free personal Apple ID compatible).",
-          "downloadURL": "https://github.com/OWNER_PLACEHOLDER/maxmini/releases/download/v0.1.0/Maxmini-SideStore.ipa",
+          "downloadURL": "https://github.com/BeiZi6/maxmini/releases/download/v0.1.0/Maxmini-SideStore.ipa",
           "size": 0,
           "minOSVersion": "26.0"
         }
