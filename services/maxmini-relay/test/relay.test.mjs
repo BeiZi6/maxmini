@@ -176,3 +176,51 @@ test("maxmini-relay per-IP rate limiting blocks port-scan bursts", async () => {
     await relay.close();
   }
 });
+
+test("maxmini-relay reports host_offline without token_rejected or auth-failure rate-limit penalty when host is offline", async () => {
+  const relay = createMaxminiRelayServer({
+    host: "127.0.0.1",
+    port: 0,
+    role: "primary",
+    maxAuthFailuresPerWindow: 2,
+    maxConnectionsPerWindow: 20,
+  });
+  const addr = await relay.listen();
+  const open = [];
+  try {
+    const pairingSecret = "valid-secret-when-host-offline";
+    // Repeat 4 times (> maxAuthFailuresPerWindow=2): must return host_offline and NOT increment authFailLimiter
+    for (let i = 0; i < 4; i++) {
+      const ws = new WebSocket(
+        `${addr.wsOrigin}/ws/client/offline-host?clientId=ios-${i}&token=${encodeURIComponent(pairingSecret)}&mode=plain`
+      );
+      const q = createQueue(ws);
+      open.push(ws);
+      const msg = await q.next();
+      assert.equal(msg.relay, "host_offline");
+      assert.equal(msg.reason, "host_not_connected");
+      assert.equal(await waitClose(ws), 4404);
+    }
+
+    // Now bring the host online: the same IP must NOT be rate-limited and must connect cleanly
+    const hostWs = new WebSocket(`${addr.wsOrigin}/ws/host/offline-host?tokenHash=${hashRelayToken(pairingSecret)}`);
+    const hostQ = createQueue(hostWs);
+    open.push(hostWs);
+    const reg = await hostQ.next();
+    assert.equal(reg.relay, "registered");
+
+    const clientWs = new WebSocket(
+      `${addr.wsOrigin}/ws/client/offline-host?clientId=ios-online&token=${encodeURIComponent(pairingSecret)}&mode=plain`
+    );
+    const clientQ = createQueue(clientWs);
+    open.push(clientWs);
+    const ready = await clientQ.next();
+    assert.equal(ready.relay, "ready");
+    assert.equal(ready.hostOnline, true);
+  } finally {
+    for (const ws of open) {
+      try { ws.close(); } catch {}
+    }
+    await relay.close();
+  }
+});

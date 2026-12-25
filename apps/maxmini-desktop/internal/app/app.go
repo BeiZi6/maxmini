@@ -91,7 +91,8 @@ type App struct {
 	draftAttachments []string
 	lastUpClickAt    time.Time
 	optimizing       bool
-	chatInputHandle  ui.Handle
+	chatInputHandle         ui.Handle
+	clipboardMarkdownReader func(fallbackPlain func() string) (string, bool)
 
 	pairingBundle    hostclient.PairingBundle
 	setupPrompt      hostclient.SetupPromptResponse

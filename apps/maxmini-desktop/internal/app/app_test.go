@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -229,5 +230,72 @@ func TestSunnyBrandingInDesktopUI(t *testing.T) {
 	}
 	if _, ok := tester.Find("Maxmini v0.2.5"); ok {
 		t.Fatalf("unexpected legacy 'Maxmini' label in sidebar footer")
+	}
+}
+
+func TestChatComposerCtrlVDispatchesNativeMarkdownPaste(t *testing.T) {
+	a := New(Config{
+		HostOrigin:     "http://127.0.0.1:1",
+		DesktopVersion: "0.2.5",
+		AllowAutoStart: false,
+	})
+
+	cfhtml := "Version:0.9\r\nStartFragment:00000000\r\n<!--StartFragment-->" +
+		"<h2>Sprint Notes</h2>" +
+		"<p>Paste <strong>native</strong> <code>Markdown</code> and <a href=\"https://example.com\">link</a>.</p>" +
+		"<ul><li><input type=\"checkbox\" checked> OnTextKey wired</li></ul>" +
+		"<!--EndFragment-->"
+
+	var readerCalls int
+	var activeHTML string
+	a.clipboardMarkdownReader = func(fallbackPlain func() string) (string, bool) {
+		readerCalls++
+		return ResolveClipboardMarkdown(activeHTML, fallbackPlain())
+	}
+
+	tester := ui.NewTester(a.View, 1200, 820)
+	tester.Frame()
+
+	// Focus the real chat composer widget via click
+	if err := tester.Click("Message Sunny"); err != nil {
+		t.Fatalf("Click chat composer: %v", err)
+	}
+	tester.Type("Prefix: ")
+
+	// 1. Dispatch real Cmd/Ctrl+V with rich HTML clipboard -> must convert to Markdown instead of plain fallback
+	activeHTML = cfhtml
+	tester.SetClipboard("PLAIN_FALLBACK_SHOULD_NOT_BE_PASTED")
+	tester.Key(ui.Cmd, ui.KeyV)
+	tester.Frame()
+
+	if readerCalls != 1 {
+		t.Fatalf("expected handleNativeMarkdownPaste reader to be invoked once on Ctrl+V, got %d", readerCalls)
+	}
+	if strings.Contains(a.draftText, "PLAIN_FALLBACK_SHOULD_NOT_BE_PASTED") {
+		t.Fatalf("expected Ctrl+V to bypass default plain-text paste, got draftText=%q", a.draftText)
+	}
+	for _, want := range []string{"Prefix: ", "## Sprint Notes", "**native**", "`Markdown`", "[link](https://example.com)", "- [x] OnTextKey wired"} {
+		if !strings.Contains(a.draftText, want) {
+			t.Fatalf("expected draftText after Ctrl+V to contain %q, got %q", want, a.draftText)
+		}
+	}
+
+	// 2. Dispatch real Cmd/Ctrl+V with plain Markdown (no semantic HTML) -> must fall back safely & preserve raw Markdown
+	a.draftText = ""
+	tester.Frame()
+	if err := tester.Click("Message Sunny"); err != nil {
+		t.Fatalf("Click chat composer (second pass): %v", err)
+	}
+	activeHTML = "<!--StartFragment--><div style=\"color:#ccc\"><span># Raw MD</span></div><!--EndFragment-->"
+	rawMd := "# Raw MD\n\n- [ ] keep **verbatim**"
+	tester.SetClipboard(rawMd)
+	tester.Key(ui.Cmd, ui.KeyV)
+	tester.Frame()
+
+	if readerCalls != 2 {
+		t.Fatalf("expected handleNativeMarkdownPaste reader to be invoked on second Ctrl+V, got %d", readerCalls)
+	}
+	if a.draftText != rawMd {
+		t.Fatalf("expected lossless plain Markdown fallback %q, got %q", rawMd, a.draftText)
 	}
 }

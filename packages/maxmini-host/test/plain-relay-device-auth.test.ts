@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import WebSocket from "ws";
 import { createMaxminiRelayServer } from "@maxmini/relay";
+import { runCli } from "../src/cli.js";
 import { runDevicesList, runDeviceRevoke, runPair } from "../src/cli-commands.js";
 import { MaxminiHostStore } from "../src/db/host-store.js";
 import { generatePairingSecretB64Url } from "../src/e2e-crypto.js";
@@ -270,6 +271,36 @@ test("Two-layer plain-direct relay: Layer-1 admission, Layer-2 device_auth, HTTP
     outlet.dispose();
     hostStore.close();
     bridge.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI maxmini pair --relay alias populates primaryRelayOrigin and pairingUri", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "maxmini-cli-relay-"));
+  const origWrite = process.stdout.write.bind(process.stdout);
+  let captured = "";
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    captured += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    return true;
+  }) as typeof process.stdout.write;
+  try {
+    const exitCode = await runCli(["pair", "--relay", "ws://192.0.2.77:18787", "--json", "--data-dir", tmpDir]);
+    assert.equal(exitCode, 0);
+    const parsed = JSON.parse(captured) as {
+      ok: boolean;
+      primaryRelayOrigin: string;
+      pairingUri: string;
+      shortCode: string;
+    };
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.primaryRelayOrigin, "ws://192.0.2.77:18787");
+    const uri = new URL(parsed.pairingUri.replace("maxmini://", "https://maxmini.local/"));
+    assert.equal(uri.searchParams.get("u"), "ws://192.0.2.77:18787");
+    assert.equal(uri.searchParams.get("enc"), "0");
+    assert.equal(uri.searchParams.get("v"), "1");
+    assert.equal(uri.searchParams.get("code"), parsed.shortCode);
+  } finally {
+    process.stdout.write = origWrite;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

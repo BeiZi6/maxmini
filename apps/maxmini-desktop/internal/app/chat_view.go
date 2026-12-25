@@ -181,25 +181,49 @@ func (a *App) handleSmartScrollDown() {
 	a.chatList.ScrollToEnd()
 }
 
-func (a *App) handleNativeMarkdownPaste(svc ui.Services) {
-	pasted, fromHTML := readNativeClipboardMarkdown(func() string {
+func (a *App) readClipboardMarkdown(fallbackPlain func() string) (string, bool) {
+	if a.clipboardMarkdownReader != nil {
+		return a.clipboardMarkdownReader(fallbackPlain)
+	}
+	return readNativeClipboardMarkdown(fallbackPlain)
+}
+
+func replaceSelectionRunes(current string, start, end int, insertion string) string {
+	runes := []rune(current)
+	if start > end {
+		start, end = end, start
+	}
+	if start < 0 {
+		start = 0
+	}
+	if end < 0 {
+		end = 0
+	}
+	if start > len(runes) {
+		start = len(runes)
+	}
+	if end > len(runes) {
+		end = len(runes)
+	}
+	return string(runes[:start]) + insertion + string(runes[end:])
+}
+
+// handleNativeMarkdownPaste intercepts Cmd/Ctrl+V via TextAreaBase.OnTextKey before the editor's
+// default plain-text paste runs. When the clipboard contains semantic HTML (CF_HTML), it converts
+// it to clean GFM Markdown and writes directly via k.SetText; when there is no rich HTML, it returns
+// false so the editor performs lossless native plain-text Markdown paste with caret/undo intact.
+func (a *App) handleNativeMarkdownPaste(k ui.TextKey, svc ui.Services) bool {
+	pasted, fromHTML := a.readClipboardMarkdown(func() string {
 		return svc.ReadClipboard()
 	})
-	if pasted == "" {
-		return
+	if !fromHTML || pasted == "" {
+		return false
 	}
-	if a.draftText == "" {
-		a.draftText = pasted
-	} else if strings.HasSuffix(a.draftText, "\n") || strings.HasSuffix(a.draftText, " ") {
-		a.draftText += pasted
-	} else if strings.Contains(pasted, "\n") {
-		a.draftText += "\n" + pasted
-	} else {
-		a.draftText += " " + pasted
-	}
-	if fromHTML {
-		a.setToast("Pasted rich content as Markdown")
-	}
+	start, end := k.Selection()
+	updated := replaceSelectionRunes(k.Text(), start, end, pasted)
+	k.SetText(updated)
+	a.setToast("Pasted rich content as Markdown")
+	return true
 }
 
 func (a *App) viewApprovalCard(c *ui.Context, p Palette, req hostclient.PermissionRequest) {
@@ -332,17 +356,20 @@ func (a *App) viewComposerDock(c *ui.Context, p Palette) {
 
 			ui.TextAreaBase(c.Key("chat-composer"), &a.draftText).
 				Bind(&a.chatInputHandle).
+				Label("Message Sunny").
 				FillWidth().
 				MinHeight(42).
 				MaxHeight(120).
 				FontSize(13.5).
 				TextColor(p.Foreground).
 				PlaceholderColor(p.MutedFg).
-				Placeholder("Message Sunny...  (Ctrl+V pastes native Markdown · drop files to attach)")
-
-			a.chatInputHandle.OnShortcut(c, ui.Cmd, ui.KeyV, func() {
-				a.handleNativeMarkdownPaste(svc)
-			})
+				Placeholder("Message Sunny...  (Ctrl+V pastes native Markdown · drop files to attach)").
+				OnTextKey(func(k ui.TextKey) bool {
+					if k.Key != ui.KeyV || k.Mods != ui.Cmd || k.Composing() {
+						return false
+					}
+					return a.handleNativeMarkdownPaste(k, svc)
+				})
 
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				// Icon-only magic wand button (no "Optimize" text per user preference)

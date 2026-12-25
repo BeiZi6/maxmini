@@ -414,8 +414,12 @@ export function createMaxminiRelayServer(options = {}) {
         return;
       }
       if (!existingRoom || !hostOnline) {
-        authFailLimiter.checkAndRecord(remoteIp, now);
-        rejectClientSocket(ws, "host_offline", 4404);
+        safeSend(ws, JSON.stringify({ relay: "host_offline", reason: "host_not_connected", deviceId }));
+        try {
+          ws.close(4404, "host_not_connected");
+        } catch {
+          // ignore
+        }
         return;
       }
       if (existingRoom.allowedTokenHashes.size === 0) {
