@@ -1,0 +1,76 @@
+name: Release Maxmini Host (Decoupled Track)
+
+on:
+  push:
+    tags: ['host-v*']
+    branches: [main]
+    paths:
+      - 'packages/maxmini-host/**'
+      - 'protocol/**'
+      - 'docs/AGENT_SETUP_PROMPT.md'
+      - '.github/workflows/release-host.yml'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional host release tag (e.g. host-v0.2.5)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  host-verify-and-pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11"
+
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile || pnpm install
+
+      - name: Typecheck, Build & Unit Tests
+        run: |
+          pnpm run typecheck
+          pnpm run build
+          pnpm run test
+
+      - name: Compliance & Zero-Leak Gate
+        run: node scripts/compliance-check.mjs
+
+      - name: Smoke Test Idempotent JSON CLI
+        run: |
+          TMPDIR=$(mktemp -d)
+          node packages/maxmini-host/dist/packages/maxmini-host/src/cli.js setup --non-interactive --json --data-dir "$TMPDIR" --port 19788
+          node packages/maxmini-host/dist/packages/maxmini-host/src/cli.js doctor --json --data-dir "$TMPDIR" --port 19788 --skip-relay-probe
+          node packages/maxmini-host/dist/packages/maxmini-host/src/cli.js pair --qr --json --data-dir "$TMPDIR"
+          rm -rf "$TMPDIR"
+
+      - name: Pack Host Tarball Artifact
+        run: |
+          mkdir -p dist-release
+          (cd packages/maxmini-host && pnpm pack --pack-destination ../../dist-release)
+          ls -lh dist-release/
+
+      - name: Upload Maxmini Host Package Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Maxmini-Host-Package
+          path: dist-release/*.tgz
+          retention-days: 14
+
+      - name: Publish Decoupled Host Release
+        if: startsWith(github.ref, 'refs/tags/host-v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/host-v') && github.ref_name || inputs.tag }}
+        run: |
+          TARBALL=$(ls dist-release/*.tgz | head -n 1)
+          gh release upload "$RELEASE_TAG" "$TARBALL" docs/AGENT_SETUP_PROMPT.md --clobber || \
+          gh release create "$RELEASE_TAG" "$TARBALL" docs/AGENT_SETUP_PROMPT.md --generate-notes

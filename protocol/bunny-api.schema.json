@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://maxmini.app/schemas/bunny-api.v1.json",
-  "title": "Maxmini Host Direct Sunny / Bunny REST, Utility Model & WS Protocol v1.3",
+  "title": "Maxmini Host Direct Sunny / Bunny REST, Utility Model, Dynamic Modules & WS Protocol v2.0",
   "type": "object",
   "properties": {
     "endpoints": {
@@ -38,6 +38,14 @@
         "POST /api/v1/utility/git-commit",
         "POST /api/v1/utility/slug",
         "POST /api/v1/utility/extract",
+        "GET /api/v1/host/version",
+        "GET /api/v1/host/setup-prompt",
+        "GET /api/v1/discovery/beacon",
+        "POST /api/v1/pairing/short-code",
+        "POST /api/v1/pairing/redeem",
+        "GET /api/v1/dynamic/modules",
+        "PUT /api/v1/dynamic/config/:moduleId",
+        "POST /api/v1/dynamic/actions/:actionId",
         "WS /ws/bunny/events",
         "WS /ws/screen"
       ]
@@ -544,6 +552,212 @@
         },
         "payload": {
           "type": "object"
+        }
+      }
+    },
+    "ReleaseTracksInfo": {
+      "type": "object",
+      "required": [
+        "hostTrack",
+        "iosTrack",
+        "hostVersion",
+        "iosMinVersion",
+        "decoupledUpdates"
+      ],
+      "properties": {
+        "hostTrack": {
+          "type": "string",
+          "const": "host-v*"
+        },
+        "iosTrack": {
+          "type": "string",
+          "const": "ios-v*"
+        },
+        "hostVersion": {
+          "type": "string"
+        },
+        "iosMinVersion": {
+          "type": "string"
+        },
+        "decoupledUpdates": {
+          "type": "boolean"
+        }
+      }
+    },
+    "DynamicFieldSchema": {
+      "type": "object",
+      "required": [
+        "key",
+        "label",
+        "kind",
+        "value"
+      ],
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "boolean",
+            "enum",
+            "string",
+            "number"
+          ]
+        },
+        "value": {},
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "value",
+              "label"
+            ],
+            "properties": {
+              "value": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "placeholder": {
+          "type": "string"
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "step": {
+          "type": "number"
+        }
+      }
+    },
+    "DynamicActionSchema": {
+      "type": "object",
+      "required": [
+        "actionId",
+        "label"
+      ],
+      "properties": {
+        "actionId": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "style": {
+          "type": "string",
+          "enum": [
+            "primary",
+            "secondary",
+            "destructive"
+          ]
+        }
+      }
+    },
+    "DynamicModuleSchema": {
+      "type": "object",
+      "required": [
+        "moduleId",
+        "title",
+        "category",
+        "version",
+        "fields",
+        "actions"
+      ],
+      "properties": {
+        "moduleId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "minClientProtocolVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DynamicFieldSchema"
+          }
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DynamicActionSchema"
+          }
+        },
+        "updatedAtMs": {
+          "type": "integer"
+        }
+      }
+    },
+    "ProtocolCompatibilityContract": {
+      "type": "object",
+      "required": [
+        "protocolVersion",
+        "minClientProtocolVersion",
+        "hostVersion",
+        "capabilities",
+        "releaseTracks"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "minClientProtocolVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "hostVersion": {
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "releaseTracks": {
+          "$ref": "#/$defs/ReleaseTracksInfo"
+        },
+        "dynamicModules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DynamicModuleSchema"
+          }
         }
       }
     }

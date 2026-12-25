@@ -9,19 +9,29 @@
 
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
 import {
+  MAXMINI_BONJOUR_SERVICE_TYPE,
+  MAXMINI_HOST_VERSION,
+  MAXMINI_MIN_CLIENT_PROTOCOL_VERSION,
+  MAXMINI_PROTOCOL_VERSION,
   MAXMINI_STEWARD_NAME,
   type AskQuestionnaireReplyAnswer,
   type AssignmentState,
   type BunnyEventFrame,
   type PermissionDecision,
+  type ReleaseTracksInfo,
   type ScreenInputAckFrame,
   type ScreenStatusFrame,
   type WorkingStateKind,
 } from "../../../protocol/types.js";
+import { AGENT_SETUP_PROMPT_VERSION, getAgentSetupPrompt, mintPairingBundle, runDoctor } from "./cli-commands.js";
 import type { MaxminiHostStore } from "./db/host-store.js";
+import { DynamicModuleError, DynamicModuleRegistry } from "./dynamic-modules.js";
+import { detectLanIpv4Addresses } from "./lan-discovery.js";
+import { normalizeShortCode } from "./qr-ascii.js";
 import type { MaxminiRealtimeOutlet, OutboundChannelAdapter, OutboundMessageEnvelope } from "./realtime-outlet.js";
 import { LocalBunnyRuntimeBridge, SpaceContextConflictError } from "./runtime-bridge.js";
 import {
@@ -31,17 +41,37 @@ import {
 } from "./utility-model-service.js";
 import { WorkbenchProjector } from "./workbench-projector.js";
 
+export const HOST_CAPABILITIES: readonly string[] = [
+  "sunny.direct",
+  "workbench.hierarchy",
+  "utility.models",
+  "pairing.qr",
+  "pairing.short_code",
+  "pairing.lan_discovery",
+  "agent.setup_prompt",
+  "dynamic.modules.v1",
+  "protocol.forward_compat",
+  "relay.dual_e2e",
+  "im.wechat_fallback",
+];
+
 const RING_BUFFER_CAPACITY = 4096;
 
 export interface MaxminiHostServerOptions {
   host?: string;
   port?: number;
+  hostName?: string;
+  dataDir?: string;
   bridge: LocalBunnyRuntimeBridge;
   hostStore: MaxminiHostStore;
   projector: WorkbenchProjector;
   outlet: MaxminiRealtimeOutlet;
   utilityModel?: UtilityModelService;
+  dynamicModules?: DynamicModuleRegistry;
   workspaceRoot?: string;
+  protocolVersion?: number;
+  minClientProtocolVersion?: number;
+  hostVersion?: string;
 }
 
 export class MaxminiHostServer {
@@ -50,10 +80,17 @@ export class MaxminiHostServer {
   readonly projector: WorkbenchProjector;
   readonly outlet: MaxminiRealtimeOutlet;
   readonly utilityModel: UtilityModelService;
+  readonly dynamicModules: DynamicModuleRegistry;
 
   private readonly hostBind: string;
   private readonly portBind: number;
+  private readonly hostName: string;
+  private readonly dataDir?: string;
   private readonly workspaceRoot: string;
+  private readonly protocolVersion: number;
+  private readonly minClientProtocolVersion: number;
+  private readonly hostVersion: string;
+  private actualListenPort: number | null = null;
   private readonly server: http.Server;
   private readonly eventsWss: WebSocketServer;
   private readonly screenWss: WebSocketServer;
@@ -78,8 +115,46 @@ export class MaxminiHostServer {
     this.hostStore = options.hostStore;
     this.projector = options.projector;
     this.outlet = options.outlet;
+    this.hostName = options.hostName ?? os.hostname();
+    this.dataDir = options.dataDir;
+    this.protocolVersion = options.protocolVersion ?? MAXMINI_PROTOCOL_VERSION;
+    this.minClientProtocolVersion = options.minClientProtocolVersion ?? MAXMINI_MIN_CLIENT_PROTOCOL_VERSION;
+    this.hostVersion = options.hostVersion ?? MAXMINI_HOST_VERSION;
     this.utilityModel = options.utilityModel ?? new UtilityModelService({ hostStore: options.hostStore });
     this.workspaceRoot = options.workspaceRoot ?? process.cwd();
+    this.dynamicModules =
+      options.dynamicModules ??
+      new DynamicModuleRegistry({
+        hostStore: this.hostStore,
+        utilityModel: this.utilityModel,
+        onRunDoctor: async () => {
+          const report = await runDoctor({
+            dataDir: this.dataDir ?? path.dirname(this.hostStore.dbPath),
+            port: this.actualListenPort ?? (this.portBind || 18788),
+            hostStore: this.hostStore,
+            skipRelayProbe: true,
+            skipPortProbe: true,
+          });
+          return report as unknown as Record<string, unknown>;
+        },
+        onMintPairingCode: async () => {
+          const bundle = mintPairingBundle(this.hostStore, {
+            hostName: this.hostName,
+            lanAddress: this.computeLanAddress(),
+          });
+          return {
+            code: bundle.code,
+            formattedCode: bundle.formattedCode,
+            expiresAtMs: bundle.expiresAtMs,
+            ttlSeconds: bundle.ttlSeconds,
+            lanAddress: bundle.lanAddress,
+          };
+        },
+        onGetSetupPromptMeta: () => {
+          const p = getAgentSetupPrompt();
+          return { version: p.version, length: p.promptText.length, available: true };
+        },
+      });
 
     this.server = http.createServer((req, res) => {
       void this.handleHttpRequest(req, res);
@@ -329,9 +404,136 @@ export class MaxminiHostServer {
           ok: true,
           service: "maxmini-host",
           stewardName: MAXMINI_STEWARD_NAME,
+          hostName: this.hostName,
+          deviceId: this.hostStore.listPairedDevices()[0]?.deviceId ?? null,
+          lanAddress: this.computeLanAddress(),
+          pairingCodeActive: this.hostStore.hasActivePairingCode(),
+          ...this.getProtocolMeta(),
           channels: this.outlet.listChannels(),
           cursorSeq: this.seq,
         });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/host/version") {
+        this.sendJson(res, 200, {
+          ...this.getProtocolMeta(),
+          updateStatus: "up-to-date",
+          checkedAtMs: Date.now(),
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/host/setup-prompt") {
+        const promptInfo = getAgentSetupPrompt();
+        this.sendJson(res, 200, {
+          version: promptInfo.version,
+          promptText: promptInfo.promptText,
+          markdown: promptInfo.markdown,
+          hostVersion: this.hostVersion,
+          protocolVersion: this.protocolVersion,
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/discovery/beacon") {
+        this.sendJson(res, 200, {
+          service: MAXMINI_BONJOUR_SERVICE_TYPE,
+          hostName: this.hostName,
+          deviceId: this.hostStore.listPairedDevices()[0]?.deviceId ?? null,
+          lanAddress: this.computeLanAddress(),
+          hostVersion: this.hostVersion,
+          protocolVersion: this.protocolVersion,
+          minClientProtocolVersion: this.minClientProtocolVersion,
+          pairingReady: true,
+          pairingCodeActive: this.hostStore.hasActivePairingCode(),
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/pairing/short-code") {
+        const body = await this.readJsonBody(req);
+        const ttlSeconds = typeof body.ttlSeconds === "number" ? body.ttlSeconds : 600;
+        const bundle = mintPairingBundle(this.hostStore, {
+          hostName: this.hostName,
+          lanAddress: typeof body.lanAddress === "string" ? body.lanAddress : this.computeLanAddress(),
+          primaryRelayOrigin: typeof body.primaryRelayOrigin === "string" ? body.primaryRelayOrigin : undefined,
+          backupRelayOrigin: typeof body.backupRelayOrigin === "string" ? body.backupRelayOrigin : undefined,
+          ttlSeconds,
+        });
+        this.sendJson(res, 200, {
+          code: bundle.code,
+          formattedCode: bundle.formattedCode,
+          deviceId: bundle.deviceId,
+          hostName: bundle.hostName,
+          pairingUri: bundle.pairingUri,
+          primaryRelayOrigin: bundle.primaryRelayOrigin,
+          backupRelayOrigin: bundle.backupRelayOrigin ?? null,
+          lanAddress: bundle.lanAddress ?? null,
+          expiresAtMs: bundle.expiresAtMs,
+          ttlSeconds: bundle.ttlSeconds,
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/pairing/redeem") {
+        const body = await this.readJsonBody(req);
+        const rawCode = String(body.code ?? "");
+        const normalized = normalizeShortCode(rawCode);
+        if (normalized.length !== 6) {
+          this.sendJson(res, 400, { error: "invalid_short_code", message: "A 6-character pairing short code is required." });
+          return;
+        }
+        const redeemed = this.hostStore.redeemPairingCode(normalized);
+        if (!redeemed) {
+          this.sendJson(res, 404, { error: "pairing_code_invalid_or_expired", message: "Pairing code is invalid, expired, or already used." });
+          return;
+        }
+        this.sendJson(res, 200, {
+          hostDeviceId: redeemed.deviceId,
+          hostName: redeemed.hostName,
+          primaryRelayOrigin: redeemed.primaryRelay,
+          backupRelayOrigin: redeemed.backupRelay,
+          lanAddress: redeemed.lanAddress ?? this.computeLanAddress(),
+          pairingSecretB64Url: redeemed.pairingSecretB64Url,
+          pairingUri: redeemed.pairingUri,
+          protocolVersion: this.protocolVersion,
+          hostVersion: this.hostVersion,
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/dynamic/modules") {
+        this.sendJson(res, 200, {
+          ...this.getProtocolMeta(),
+          modules: this.dynamicModules.listModules(),
+        });
+        return;
+      }
+
+      const dynConfigMatch = pathname.match(/^\/api\/v1\/dynamic\/config\/([^/]+)$/);
+      if (method === "PUT" && dynConfigMatch && dynConfigMatch[1]) {
+        const moduleId = decodeURIComponent(dynConfigMatch[1]);
+        const body = await this.readJsonBody(req);
+        const patch =
+          body.values && typeof body.values === "object" && !Array.isArray(body.values)
+            ? (body.values as Record<string, unknown>)
+            : body;
+        const updated = this.dynamicModules.updateModuleConfig(moduleId, patch);
+        this.publishEvent("bunny.dynamic.modules_updated", {
+          moduleId,
+          module: updated,
+          modules: this.dynamicModules.listModules(),
+        });
+        this.sendJson(res, 200, updated);
+        return;
+      }
+
+      const dynActionMatch = pathname.match(/^\/api\/v1\/dynamic\/actions\/([^/]+)$/);
+      if (method === "POST" && dynActionMatch && dynActionMatch[1]) {
+        const actionId = decodeURIComponent(dynActionMatch[1]);
+        const result = await this.dynamicModules.executeAction(actionId);
+        this.sendJson(res, 200, result);
         return;
       }
 
@@ -340,8 +542,17 @@ export class MaxminiHostServer {
           stewardName: MAXMINI_STEWARD_NAME,
           directChannelPrimary: true,
           fallbackChannels: this.outlet.listChannels().filter((c) => c !== "ios_stream"),
+          ...this.getProtocolMeta(),
           routes: {
             bootstrap: "/api/v1/bunny/bootstrap",
+            hostVersion: "/api/v1/host/version",
+            setupPrompt: "/api/v1/host/setup-prompt",
+            discoveryBeacon: "/api/v1/discovery/beacon",
+            pairingShortCode: "/api/v1/pairing/short-code",
+            pairingRedeem: "/api/v1/pairing/redeem",
+            dynamicModules: "/api/v1/dynamic/modules",
+            dynamicConfig: "/api/v1/dynamic/config/:moduleId",
+            dynamicActions: "/api/v1/dynamic/actions/:actionId",
             workbench: "/api/v1/bunny/workbench",
             spaces: "/api/v1/bunny/spaces",
             workingState: "/api/v1/bunny/working-state",
@@ -393,6 +604,10 @@ export class MaxminiHostServer {
       if (method === "GET" && pathname === "/api/v1/bunny/bootstrap") {
         this.sendJson(res, 200, {
           stewardName: MAXMINI_STEWARD_NAME,
+          hostName: this.hostName,
+          ...this.getProtocolMeta(),
+          agentSetupPromptVersion: AGENT_SETUP_PROMPT_VERSION,
+          dynamicModules: this.dynamicModules.listModules(),
           mainSessionId: this.bridge.mainSessionId,
           permissionMode: this.bridge.permissionMode,
           activeModels: this.bridge.activeModels,
@@ -823,8 +1038,46 @@ export class MaxminiHostServer {
         });
         return;
       }
+      if (err instanceof DynamicModuleError) {
+        this.sendJson(res, err.statusCode, {
+          error: err.code,
+          message: err.message,
+        });
+        return;
+      }
       this.sendJson(res, 500, { error: err instanceof Error ? err.message : "internal_error" });
     }
+  }
+
+  private computeLanAddress(): string {
+    const port = this.actualListenPort ?? (this.portBind || 18788);
+    const ip =
+      this.hostBind === "0.0.0.0" || this.hostBind === "::"
+        ? (detectLanIpv4Addresses()[0] ?? "127.0.0.1")
+        : this.hostBind;
+    return `${ip}:${port}`;
+  }
+
+  private getProtocolMeta(): {
+    protocolVersion: number;
+    minClientProtocolVersion: number;
+    hostVersion: string;
+    capabilities: string[];
+    releaseTracks: ReleaseTracksInfo;
+  } {
+    return {
+      protocolVersion: this.protocolVersion,
+      minClientProtocolVersion: this.minClientProtocolVersion,
+      hostVersion: this.hostVersion,
+      capabilities: [...HOST_CAPABILITIES],
+      releaseTracks: {
+        hostTrack: "host-v*",
+        iosTrack: "ios-v*",
+        hostVersion: this.hostVersion,
+        iosMinVersion: "0.2.0",
+        decoupledUpdates: true,
+      },
+    };
   }
 
   async listen(): Promise<{ host: string; port: number; origin: string; wsOrigin: string }> {
@@ -837,6 +1090,7 @@ export class MaxminiHostServer {
     });
     const addr = this.server.address();
     const actualPort = typeof addr === "object" && addr ? addr.port : this.portBind;
+    this.actualListenPort = actualPort;
     return {
       host: this.hostBind,
       port: actualPort,

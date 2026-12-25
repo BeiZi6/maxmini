@@ -89,6 +89,32 @@ export class MaxminiHostStore {
         config_json TEXT NOT NULL,
         updated_at_ms INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS maxmini_host_config (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS maxmini_pairing_codes (
+        code TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL,
+        host_name TEXT NOT NULL,
+        pairing_uri TEXT NOT NULL,
+        pairing_secret_b64url TEXT NOT NULL,
+        primary_relay TEXT NOT NULL,
+        backup_relay TEXT,
+        lan_address TEXT,
+        expires_at_ms INTEGER NOT NULL,
+        redeemed_at_ms INTEGER,
+        created_at_ms INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS maxmini_dynamic_module_state (
+        module_id TEXT PRIMARY KEY,
+        config_json TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
     `);
   }
 
@@ -271,6 +297,140 @@ export class MaxminiHostStore {
          VALUES ('default', ?, ?)`
       )
       .run(JSON.stringify(config), config.updatedAtMs);
+  }
+
+  listPairedDevices(): PairedDeviceRow[] {
+    const rows = this.db
+      .prepare(`SELECT device_id, label, pairing_secret_b64url, created_at_ms, last_seen_at_ms FROM maxmini_paired_devices ORDER BY created_at_ms ASC`)
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      deviceId: String(row.device_id),
+      label: String(row.label),
+      pairingSecretB64Url: String(row.pairing_secret_b64url),
+      createdAtMs: Number(row.created_at_ms),
+      lastSeenAtMs: Number(row.last_seen_at_ms),
+    }));
+  }
+
+  getHostConfigValue<T = unknown>(key: string): T | null {
+    const row = this.db
+      .prepare(`SELECT value_json FROM maxmini_host_config WHERE key = ?`)
+      .get(key) as { value_json: string } | undefined;
+    if (!row) return null;
+    return JSON.parse(String(row.value_json)) as T;
+  }
+
+  setHostConfigValue(key: string, value: unknown, nowMs = Date.now()): void {
+    this.db
+      .prepare(`INSERT OR REPLACE INTO maxmini_host_config (key, value_json, updated_at_ms) VALUES (?, ?, ?)`)
+      .run(key, JSON.stringify(value), nowMs);
+  }
+
+  getAllHostConfig(): Record<string, unknown> {
+    const rows = this.db
+      .prepare(`SELECT key, value_json FROM maxmini_host_config ORDER BY key ASC`)
+      .all() as Array<{ key: string; value_json: string }>;
+    const out: Record<string, unknown> = {};
+    for (const row of rows) {
+      out[String(row.key)] = JSON.parse(String(row.value_json));
+    }
+    return out;
+  }
+
+  savePairingCode(entry: {
+    code: string;
+    deviceId: string;
+    hostName: string;
+    pairingUri: string;
+    pairingSecretB64Url: string;
+    primaryRelay: string;
+    backupRelay?: string | null;
+    lanAddress?: string | null;
+    expiresAtMs: number;
+    createdAtMs?: number;
+  }): void {
+    const now = entry.createdAtMs ?? Date.now();
+    this.db.prepare(`DELETE FROM maxmini_pairing_codes WHERE expires_at_ms < ?`).run(now);
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO maxmini_pairing_codes
+         (code, device_id, host_name, pairing_uri, pairing_secret_b64url, primary_relay, backup_relay, lan_address, expires_at_ms, redeemed_at_ms, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
+      )
+      .run(
+        entry.code,
+        entry.deviceId,
+        entry.hostName,
+        entry.pairingUri,
+        entry.pairingSecretB64Url,
+        entry.primaryRelay,
+        entry.backupRelay ?? null,
+        entry.lanAddress ?? null,
+        entry.expiresAtMs,
+        now
+      );
+  }
+
+  redeemPairingCode(code: string, nowMs = Date.now()): {
+    code: string;
+    deviceId: string;
+    hostName: string;
+    pairingUri: string;
+    pairingSecretB64Url: string;
+    primaryRelay: string;
+    backupRelay: string | null;
+    lanAddress: string | null;
+    expiresAtMs: number;
+  } | null {
+    const row = this.db
+      .prepare(
+        `SELECT code, device_id, host_name, pairing_uri, pairing_secret_b64url, primary_relay, backup_relay, lan_address, expires_at_ms, redeemed_at_ms
+         FROM maxmini_pairing_codes WHERE code = ?`
+      )
+      .get(code) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    if (row.redeemed_at_ms != null) return null;
+    if (Number(row.expires_at_ms) < nowMs) {
+      this.db.prepare(`DELETE FROM maxmini_pairing_codes WHERE code = ?`).run(code);
+      return null;
+    }
+    this.db.prepare(`UPDATE maxmini_pairing_codes SET redeemed_at_ms = ? WHERE code = ?`).run(nowMs, code);
+    return {
+      code: String(row.code),
+      deviceId: String(row.device_id),
+      hostName: String(row.host_name),
+      pairingUri: String(row.pairing_uri),
+      pairingSecretB64Url: String(row.pairing_secret_b64url),
+      primaryRelay: String(row.primary_relay),
+      backupRelay: row.backup_relay == null ? null : String(row.backup_relay),
+      lanAddress: row.lan_address == null ? null : String(row.lan_address),
+      expiresAtMs: Number(row.expires_at_ms),
+    };
+  }
+
+  hasActivePairingCode(nowMs = Date.now()): boolean {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM maxmini_pairing_codes WHERE redeemed_at_ms IS NULL AND expires_at_ms >= ?`)
+      .get(nowMs) as { cnt: number };
+    return Number(row?.cnt ?? 0) > 0;
+  }
+
+  getDynamicModuleState(moduleId: string): Record<string, boolean | string | number> | null {
+    const row = this.db
+      .prepare(`SELECT config_json FROM maxmini_dynamic_module_state WHERE module_id = ?`)
+      .get(moduleId) as { config_json: string } | undefined;
+    if (!row) return null;
+    return JSON.parse(String(row.config_json)) as Record<string, boolean | string | number>;
+  }
+
+  saveDynamicModuleState(
+    moduleId: string,
+    state: Record<string, boolean | string | number>,
+    nowMs = Date.now()
+  ): void {
+    this.db
+      .prepare(`INSERT OR REPLACE INTO maxmini_dynamic_module_state (module_id, config_json, updated_at_ms) VALUES (?, ?, ?)`)
+      .run(moduleId, JSON.stringify(state), nowMs);
   }
 
   close(): void {

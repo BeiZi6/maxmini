@@ -74,6 +74,14 @@ extension View {
         )
     }
 
+    func maxminiFloatingGlass<S: Shape>(
+        in shape: S,
+        interactive: Bool = false,
+        tint: Color? = nil
+    ) -> some View {
+        modifier(FloatingGlassSurfaceModifier(shape: shape, interactive: interactive, tint: tint))
+    }
+
     func maxminiFloatingCapsuleGlass(interactive: Bool = true, tint: Color? = nil) -> some View {
         modifier(FloatingGlassSurfaceModifier(shape: Capsule(), interactive: interactive, tint: tint))
     }

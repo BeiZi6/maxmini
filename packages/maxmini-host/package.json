@@ -1,8 +1,11 @@
 {
   "name": "@maxmini/host",
-  "version": "0.1.0",
+  "version": "0.2.5",
   "private": true,
   "type": "module",
+  "bin": {
+    "maxmini": "./dist/packages/maxmini-host/src/cli.js"
+  },
   "engines": {
     "node": ">=22.0.0"
   },

@@ -37,12 +37,61 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("AI Agent 一键配置（推荐）") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("把完整配置指令交给电脑上的 Claude Code / Codex / Cursor / MiniMax Code，全自动完成宿主机安装与自检，无需手动填复杂参数。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            Button {
+                                store.copyAgentSetupPrompt()
+                                store.showPairingSheet = true
+                                dismiss()
+                            } label: {
+                                Label("复制 Prompt 并进入配对", systemImage: "doc.on.doc.fill")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(MaxminiPalette.iceBlue)
+
+                            Button {
+                                dismiss()
+                                store.showPairingSheet = true
+                            } label: {
+                                Text("手动配置")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section("Host Capabilities & Decoupled Updates") {
+                    NavigationLink {
+                        DynamicCapabilitiesView()
+                            .environment(store)
+                    } label: {
+                        LabeledContent("Dynamic Host Modules") {
+                            Text("\(store.dynamicModules.count) modules · Host v\(store.hostVersion)")
+                                .font(.caption)
+                                .foregroundStyle(MaxminiPalette.iceBlue)
+                        }
+                    }
+
+                    LabeledContent("Release Tracks") {
+                        Text("\(store.releaseTracks.hostTrack) / \(store.releaseTracks.iosTrack)")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("Connection & Fallback Channels") {
                     Button {
                         dismiss()
                         store.showPairingSheet = true
                     } label: {
-                        Label("Pair Computer (QR / maxmini://connect)", systemImage: "qrcode.viewfinder")
+                        Label("Orbital Handshake (LAN Orbs / QR / 6-Digit Code)", systemImage: "sparkles.tv")
                     }
 
                     NavigationLink {

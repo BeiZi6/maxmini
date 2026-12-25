@@ -1,0 +1,183 @@
+#!/usr/bin/env node
+/**
+ * Maxmini Host CLI (`maxmini`).
+ * Subcommands:
+ *   maxmini doctor [--json] [--data-dir <dir>] [--port <n>]
+ *   maxmini setup [--non-interactive] [--json] [--data-dir <dir>] [--port <n>] [--host <ip>]
+ *   maxmini config get [key] [--json] [--data-dir <dir>]
+ *   maxmini config set <key> <value> [--json] [--data-dir <dir>]
+ *   maxmini pair [--qr] [--json] [--data-dir <dir>] [--ttl-seconds <n>]
+ *   maxmini prompt [--json]
+ *   maxmini start [--data-dir <dir>] [--host <ip>] [--port <n>]
+ */
+
+import path from "node:path";
+import {
+  getAgentSetupPrompt,
+  runConfigGet,
+  runConfigSet,
+  runDoctor,
+  runPair,
+  runSetup,
+} from "./cli-commands.js";
+import { startHostDaemon } from "./index.js";
+
+function parseFlag(args: string[], flag: string): string | undefined {
+  const idx = args.indexOf(flag);
+  return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : undefined;
+}
+
+function hasFlag(args: string[], flag: string): boolean {
+  return args.includes(flag);
+}
+
+export async function runCli(argv: string[]): Promise<number> {
+  const cmd = argv[0] ?? "help";
+  const asJson = hasFlag(argv, "--json");
+  const dataDir = parseFlag(argv, "--data-dir");
+
+  const emit = (payload: unknown, humanText?: string) => {
+    if (asJson) {
+      process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+    } else if (humanText) {
+      process.stdout.write(`${humanText}\n`);
+    } else {
+      process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+    }
+  };
+
+  try {
+    if (cmd === "doctor") {
+      const portRaw = parseFlag(argv, "--port");
+      const report = await runDoctor({
+        dataDir,
+        port: portRaw ? Number(portRaw) : undefined,
+        primaryRelayOrigin: parseFlag(argv, "--relay-primary"),
+        skipRelayProbe: hasFlag(argv, "--skip-relay-probe"),
+      });
+      const lines = [
+        `Maxmini Doctor (host v${report.hostVersion}, protocol v${report.protocolVersion})`,
+        ...report.checks.map((c) => `  [${c.status.toUpperCase()}] ${c.label}: ${c.detail}${c.hint ? ` (${c.hint})` : ""}`),
+      ];
+      emit(report, lines.join("\n"));
+      return report.ok ? 0 : 1;
+    }
+
+    if (cmd === "setup") {
+      const portRaw = parseFlag(argv, "--port");
+      const result = await runSetup({
+        dataDir,
+        host: parseFlag(argv, "--host"),
+        port: portRaw ? Number(portRaw) : undefined,
+        hostName: parseFlag(argv, "--host-name"),
+        primaryRelayOrigin: parseFlag(argv, "--relay-primary"),
+        backupRelayOrigin: parseFlag(argv, "--relay-backup"),
+        rotateSecret: hasFlag(argv, "--rotate-secret"),
+        skipRelayProbe: true,
+      });
+      emit(
+        result,
+        `Maxmini setup ${result.idempotentReused ? "verified (reused existing keys)" : "initialized"}: deviceId=${result.deviceId}, dataDir=${result.dataDir}, listen=${result.host}:${result.port}`
+      );
+      return result.ok ? 0 : 1;
+    }
+
+    if (cmd === "config") {
+      const action = argv[1];
+      if (action === "get") {
+        const key = argv[2] && !argv[2].startsWith("--") ? argv[2] : undefined;
+        const res = runConfigGet({ dataDir, key });
+        emit(res);
+        return 0;
+      }
+      if (action === "set") {
+        const key = argv[2];
+        const rawValue = argv[3];
+        if (!key || rawValue === undefined || key.startsWith("--")) {
+          throw new Error("Usage: maxmini config set <key> <value> [--json]");
+        }
+        const res = runConfigSet({ dataDir, key, rawValue });
+        emit(res, `Updated ${res.key} = ${JSON.stringify(res.value)}`);
+        return 0;
+      }
+      throw new Error("Usage: maxmini config <get|set> ...");
+    }
+
+    if (cmd === "pair") {
+      const ttlRaw = parseFlag(argv, "--ttl-seconds");
+      const wantQr = hasFlag(argv, "--qr") || !asJson;
+      const res = await runPair({
+        dataDir,
+        qr: wantQr,
+        ttlSeconds: ttlRaw ? Number(ttlRaw) : undefined,
+        primaryRelayOrigin: parseFlag(argv, "--relay-primary"),
+        backupRelayOrigin: parseFlag(argv, "--relay-backup"),
+        lanAddress: parseFlag(argv, "--lan"),
+      });
+      const human = [
+        `Maxmini Pairing Ready (${res.hostName} / ${res.deviceId})`,
+        `6-Digit Magnet Short Code: ${res.formattedShortCode} (valid ${Math.round(res.ttlSeconds / 60)} min)`,
+        `LAN Direct: http://${res.lanAddress ?? "127.0.0.1:18788"}`,
+        `Deep Link: ${res.pairingUri}`,
+        ...(res.asciiQr ? ["", res.asciiQr] : []),
+      ].join("\n");
+      emit(res, human);
+      return 0;
+    }
+
+    if (cmd === "prompt") {
+      const p = getAgentSetupPrompt();
+      emit(p, p.promptText);
+      return 0;
+    }
+
+    if (cmd === "start") {
+      const portRaw = parseFlag(argv, "--port");
+      await startHostDaemon({
+        dataDir,
+        host: parseFlag(argv, "--host"),
+        port: portRaw ? Number(portRaw) : undefined,
+        primaryRelay: parseFlag(argv, "--relay-primary"),
+        backupRelay: parseFlag(argv, "--relay-backup"),
+        deviceId: parseFlag(argv, "--device-id"),
+      });
+      return 0;
+    }
+
+    emit(
+      {
+        ok: true,
+        usage: [
+          "maxmini doctor [--json] [--data-dir <dir>] [--port <n>]",
+          "maxmini setup [--non-interactive] [--json] [--data-dir <dir>] [--port <n>]",
+          "maxmini config get [key] [--json] [--data-dir <dir>]",
+          "maxmini config set <key> <value> [--json] [--data-dir <dir>]",
+          "maxmini pair [--qr] [--json] [--data-dir <dir>] [--ttl-seconds <n>]",
+          "maxmini prompt [--json]",
+          "maxmini start [--data-dir <dir>] [--host <ip>] [--port <n>]",
+        ],
+      },
+      "Maxmini CLI — commands: doctor, setup, config get|set, pair, prompt, start"
+    );
+    return 0;
+  } catch (err) {
+    const code = (err as { code?: string })?.code ?? "CLI_ERROR";
+    const message = err instanceof Error ? err.message : String(err);
+    if (asJson) {
+      process.stdout.write(`${JSON.stringify({ ok: false, error: { code, message } }, null, 2)}\n`);
+    } else {
+      process.stderr.write(`[maxmini] Error (${code}): ${message}\n`);
+    }
+    return 1;
+  }
+}
+
+const isMain =
+  process.argv[1] &&
+  import.meta.url.endsWith(path.resolve(process.argv[1]).replace(/\\/g, "/"));
+if (isMain) {
+  const code = await runCli(process.argv.slice(2));
+  if (process.argv[2] !== "start") {
+    process.exit(code);
+  }
+}

@@ -13,6 +13,15 @@ struct SunnyChatView: View {
     @State private var promptGoalInput = ""
     @State private var promptKind = "task"
     @State private var isGeneratingPrompt = false
+    @State private var scrollMetrics: SmartScrollMetrics = .initial
+    @State private var latestAssistantHeight: CGFloat = 0
+    @State private var autoFollowBottom: Bool = true
+    @State private var scrollActionToken = UUID()
+    @State private var pendingScrollTarget: (id: String, anchor: UnitPoint)?
+
+    private var latestAssistantMessageId: String? {
+        store.messages.last(where: { $0.role == "assistant" })?.id ?? store.messages.last?.id
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -24,28 +33,86 @@ struct SunnyChatView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 14) {
+                            Color.clear
+                                .frame(height: 1)
+                                .id("__chat_top__")
+
                             ForEach(Array(store.messages.enumerated()), id: \.element.id) { index, msg in
                                 messageRow(msg, index: index)
                                     .id(msg.id)
+                                    .onGeometryChange(for: CGFloat.self) { geo in
+                                        geo.size.height
+                                    } action: { newHeight in
+                                        if msg.id == latestAssistantMessageId {
+                                            latestAssistantHeight = newHeight
+                                        }
+                                    }
                             }
-                            Color.clear.frame(height: 112)
+
+                            Color.clear
+                                .frame(height: 132)
+                                .id("__chat_bottom__")
                         }
                         .padding(.horizontal, 16)
                         .padding(.top, 10)
                     }
+                    .onScrollGeometryChange(for: SmartScrollMetrics.self) { geo in
+                        SmartScrollMetrics(
+                            offsetY: geo.contentOffset.y + geo.contentInsets.top,
+                            contentHeight: geo.contentSize.height,
+                            containerHeight: geo.containerSize.height
+                        )
+                    } action: { _, newMetrics in
+                        scrollMetrics = newMetrics
+                        if newMetrics.isNearBottom {
+                            autoFollowBottom = true
+                        } else if newMetrics.distanceFromBottom > 80 {
+                            autoFollowBottom = false
+                        }
+                    }
                     .scrollEdgeEffectStyle(.soft, for: .top)
                     .scrollEdgeEffectStyle(.soft, for: .bottom)
                     .onChange(of: store.messages.count) { _, _ in
-                        if let last = store.messages.last {
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                proxy.scrollTo(last.id, anchor: .bottom)
-                            }
+                        guard autoFollowBottom else { return }
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            proxy.scrollTo("__chat_bottom__", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: scrollActionToken) { _, _ in
+                        guard let target = pendingScrollTarget else { return }
+                        withAnimation(.easeInOut(duration: 0.28)) {
+                            proxy.scrollTo(target.id, anchor: target.anchor)
                         }
                     }
                 }
             }
 
-            floatingComposerBar
+            VStack(spacing: 10) {
+                SmartScrollJumpButton(
+                    metrics: scrollMetrics,
+                    latestReplyOverflowsViewport: latestAssistantHeight > max(scrollMetrics.containerHeight * 0.65, 220),
+                    hasAssistantReply: latestAssistantMessageId != nil,
+                    onJumpToAnswerStart: {
+                        autoFollowBottom = false
+                        if let answerId = latestAssistantMessageId {
+                            pendingScrollTarget = (answerId, .top)
+                            scrollActionToken = UUID()
+                        }
+                    },
+                    onJumpToTop: {
+                        autoFollowBottom = false
+                        pendingScrollTarget = ("__chat_top__", .top)
+                        scrollActionToken = UUID()
+                    },
+                    onJumpToBottom: {
+                        autoFollowBottom = true
+                        pendingScrollTarget = ("__chat_bottom__", .bottom)
+                        scrollActionToken = UUID()
+                    }
+                )
+
+                floatingComposerBar
+            }
         }
         .sheet(isPresented: $showVoiceSheet) {
             VoiceInputSheet { text in

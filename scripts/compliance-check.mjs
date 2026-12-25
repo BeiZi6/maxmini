@@ -58,6 +58,7 @@ function isAllowedIpv4(a, b, c, d) {
   if (a === 192 && b === 0 && c === 2) return true; // TEST-NET-1
   if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
   if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+  if (a === 224 && b === 0 && c === 0 && d === 251) return true; // RFC 6762 mDNS link-local multicast
   return false;
 }
 

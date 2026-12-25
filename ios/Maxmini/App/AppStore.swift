@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftUI
+import UIKit
 
 enum AppTab: Hashable {
     case workbench
@@ -35,6 +36,19 @@ final class AppStore {
     var hostFiles: [HostFileEntryDTO] = []
     var terminalSessions: [TerminalSessionDTO] = []
     var utilityConfig: UtilityModelConfigDTO = .defaultLocal
+    var hostVersion: String = "0.2.5"
+    var hostProtocolVersion: Int = MaxminiProtocolConstants.clientProtocolVersion
+    var hostMinClientProtocolVersion: Int = 1
+    var hostCapabilities: [String] = []
+    var releaseTracks: ReleaseTracksDTO = ReleaseTracksDTO()
+    var compatibilityStatus: HostCompatibilityStatus = .unknown
+    var dynamicModules: [DynamicModuleDTO] = AppStore.previewDynamicModules
+    var agentSetupPromptText: String = AgentSetupPromptTemplate.canonicalPrompt
+    var hasCompletedOnboarding: Bool = UserDefaults.standard.bool(forKey: "maxmini.hasCompletedOnboarding") {
+        didSet {
+            UserDefaults.standard.set(hasCompletedOnboarding, forKey: "maxmini.hasCompletedOnboarding")
+        }
+    }
 
     var messages: [ChatMessageItem] = AppStore.previewMessages
     var liveTranslateEnabled: Bool = false
@@ -93,6 +107,103 @@ final class AppStore {
         Task { await connectAndSync() }
     }
 
+    func copyAgentSetupPrompt() {
+        UIPasteboard.general.string = agentSetupPromptText
+    }
+
+    func applyPairingLinkAndWait(_ link: MaxminiPairingLink, rawURI: String) async -> Bool {
+        pairingLink = link
+        if let lan = link.lanBaseURL?.absoluteString {
+            lanHostInput = lan
+            UserDefaults.standard.set(lan, forKey: "maxmini.lanHostURL")
+        }
+        UserDefaults.standard.set(rawURI, forKey: "maxmini.pairingLink")
+        await connectAndSync()
+        return routeKind != .disconnected
+    }
+
+    func connectDiscoveredLanHost(_ host: DiscoveredLanHost) async -> Bool {
+        guard let url = host.baseURL else { return false }
+        lanHostInput = url.absoluteString
+        hostDisplayName = host.name
+        UserDefaults.standard.set(url.absoluteString, forKey: "maxmini.lanHostURL")
+        await connectAndSync()
+        return routeKind != .disconnected
+    }
+
+    func redeemShortCodeAndConnect(code: String, hostBaseURL: URL) async -> (ok: Bool, hostLabel: String, errorMessage: String?) {
+        do {
+            let redeemed = try await client.redeemShortCode(code, at: hostBaseURL)
+            let link = MaxminiPairingLink(
+                primaryRelayOrigin: redeemed.primaryRelayOrigin,
+                backupRelayOrigin: redeemed.backupRelayOrigin,
+                hostDeviceId: redeemed.hostDeviceId,
+                pairingSecretB64Url: redeemed.pairingSecretB64Url,
+                lanAddress: redeemed.lanAddress ?? hostBaseURL.absoluteString
+            )
+            hostDisplayName = redeemed.hostName
+            let ok = await applyPairingLinkAndWait(link, rawURI: redeemed.pairingUri)
+            return (ok, redeemed.hostName, ok ? nil : "Short code redeemed, but host handshake did not complete.")
+        } catch {
+            return (false, "", error.localizedDescription)
+        }
+    }
+
+    func refreshDynamicModules() async {
+        guard routeKind != .disconnected else { return }
+        if let res = try? await client.listDynamicModules() {
+            dynamicModules = res.modules
+            hostVersion = res.hostVersion
+            hostProtocolVersion = res.protocolVersion
+            hostMinClientProtocolVersion = res.minClientProtocolVersion
+            compatibilityStatus = HostCompatibilityStatus.evaluate(
+                hostProtocol: res.protocolVersion,
+                minClientProtocol: res.minClientProtocolVersion,
+                hostVersion: res.hostVersion
+            )
+        }
+    }
+
+    func updateDynamicField(moduleId: String, key: String, value: DynamicValueDTO) async {
+        // Optimistic local update for responsive UI (including offline preview)
+        if let mIdx = dynamicModules.firstIndex(where: { $0.moduleId == moduleId }),
+           let fIdx = dynamicModules[mIdx].fields.firstIndex(where: { $0.key == key }) {
+            dynamicModules[mIdx].fields[fIdx].value = value
+        }
+        guard routeKind != .disconnected else { return }
+        do {
+            let updated = try await client.updateDynamicModule(moduleId: moduleId, values: [key: value])
+            if let mIdx = dynamicModules.firstIndex(where: { $0.moduleId == moduleId }) {
+                dynamicModules[mIdx] = updated
+            }
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    func runDynamicAction(_ actionId: String) async -> DynamicActionResultDTO {
+        guard routeKind != .disconnected else {
+            return DynamicActionResultDTO(
+                ok: true,
+                actionId: actionId,
+                moduleId: "preview",
+                message: "Offline preview mode: pair your host to run '\(actionId)' live.",
+                executedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+            )
+        }
+        do {
+            return try await client.executeDynamicAction(actionId: actionId)
+        } catch {
+            return DynamicActionResultDTO(
+                ok: false,
+                actionId: actionId,
+                moduleId: "unknown",
+                message: error.localizedDescription,
+                executedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+            )
+        }
+    }
+
     func connectAndSync() async {
         personaActivity = .thinking
         UserDefaults.standard.set(lanHostInput, forKey: "maxmini.lanHostURL")
@@ -114,8 +225,27 @@ final class AppStore {
             pendingPermissions = boot.pendingPermissions
             pendingQuestionnaires = boot.pendingQuestionnaires
             cursorSeq = boot.cursorSeq
+            if let hn = boot.hostName, !hn.isEmpty {
+                hostDisplayName = hn
+            }
+            hostVersion = boot.hostVersion
+            hostProtocolVersion = boot.protocolVersion
+            hostMinClientProtocolVersion = boot.minClientProtocolVersion
+            hostCapabilities = boot.capabilities
+            releaseTracks = boot.releaseTracks
+            compatibilityStatus = HostCompatibilityStatus.evaluate(
+                hostProtocol: boot.protocolVersion,
+                minClientProtocol: boot.minClientProtocolVersion,
+                hostVersion: boot.hostVersion
+            )
+            if !boot.dynamicModules.isEmpty {
+                dynamicModules = boot.dynamicModules
+            }
             if let util = boot.utilityModel {
                 utilityConfig = util
+            }
+            if let promptResp = try? await client.fetchAgentSetupPrompt(), !promptResp.promptText.isEmpty {
+                agentSetupPromptText = promptResp.promptText
             }
             if let routes = try? await client.hostRoutes() {
                 fallbackChannels = routes.fallbackChannels
@@ -168,12 +298,14 @@ final class AppStore {
         }
         let payload = obj["payload"] as? [String: Any] ?? [:]
 
-        switch type {
-        case "bunny.thread.title_updated":
+        // Forward-compatible event dispatch: unknown future WS event types are silently ignored
+        // so upgrading maxmini-host never crashes or disconnects older iOS builds.
+        switch BunnyEventKind(rawValue: type) {
+        case .threadTitleUpdated:
             if let t = payload["title"] as? String, !t.isEmpty {
                 conversationTitle = t
             }
-        case "bunny.message.committed":
+        case .messageCommitted:
             if let md = payload["markdown"] as? String {
                 let id = "sunny_\(cursorSeq)"
                 var item = ChatMessageItem(
@@ -195,18 +327,23 @@ final class AppStore {
                 messages.append(item)
                 personaActivity = .idle
             }
-        case "bunny.workbench.space_updated", "bunny.workbench.task_updated":
+        case .workbenchSpaceUpdated, .workbenchTaskUpdated:
             if let wb = try? await client.workbench() {
                 workbench = wb
             }
-        case "bunny.typing":
+        case .typing:
             let active = (payload["active"] as? Bool) ?? false
             personaActivity = active ? .thinking : .idle
-        case "bunny.utility.config_updated":
+        case .utilityConfigUpdated:
             if let cfg = try? await client.getUtilityConfig() {
                 utilityConfig = cfg
             }
-        default:
+        case .dynamicModulesUpdated:
+            await refreshDynamicModules()
+        case .messageDelta, .deliverablesAttached, .permissionAsk, .permissionResolved, .questionnaireAsk, .questionnaireState, .seqExpired:
+            break
+        case .unknown:
+            // Silently ignore future host event frames without disconnecting WebSocket
             break
         }
     }
@@ -426,6 +563,52 @@ final class AppStore {
             translatedMarkdown: nil,
             suggestions: ["查看当前进行中事项", "配置独立工具模型"],
             createdAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+        )
+    ]
+
+    static let previewDynamicModules: [DynamicModuleDTO] = [
+        DynamicModuleDTO(
+            moduleId: "host-ops-doctor",
+            title: "Host Diagnostics & Maintenance",
+            subtitle: "Run live host health checks, toggle LAN discovery, and mint pairing short codes.",
+            category: "Operations",
+            icon: "stethoscope",
+            version: "1.0.0",
+            fields: [
+                DynamicFieldDTO(key: "autoReconnectRelay", label: "Auto-Reconnect Dual Relays", kind: .boolean, value: .bool(true)),
+                DynamicFieldDTO(key: "lanDiscoveryBroadcast", label: "LAN Orb Discovery (_maxmini._tcp)", kind: .boolean, value: .bool(true)),
+                DynamicFieldDTO(
+                    key: "logLevel",
+                    label: "Host Diagnostic Verbosity",
+                    kind: .enumField,
+                    value: .string("info"),
+                    options: [
+                        DynamicFieldOptionDTO(value: "warn", label: "Minimal (Warn)"),
+                        DynamicFieldOptionDTO(value: "info", label: "Standard (Info)"),
+                        DynamicFieldOptionDTO(value: "debug", label: "Verbose (Debug)")
+                    ]
+                )
+            ],
+            actions: [
+                DynamicActionDTO(actionId: "run-host-doctor", label: "Run Host Self-Check", icon: "checkmark.shield", style: .primary),
+                DynamicActionDTO(actionId: "mint-pairing-code", label: "Mint 6-Digit Pairing Code", icon: "sparkles", style: .secondary)
+            ]
+        ),
+        DynamicModuleDTO(
+            moduleId: "sunny-quick-automation",
+            title: "Sunny Shortcuts & Guardrails",
+            subtitle: "Server-driven host controls rendered automatically without updating iOS.",
+            category: "Automation",
+            icon: "wand.and.stars",
+            version: "1.0.0",
+            fields: [
+                DynamicFieldDTO(key: "autoTitleNewThreads", label: "Auto-Title New Threads", kind: .boolean, value: .bool(true)),
+                DynamicFieldDTO(key: "streamWeChatParallel", label: "WeChat Parallel Fallback Delivery", kind: .boolean, value: .bool(true)),
+                DynamicFieldDTO(key: "defaultWorkspaceSubdir", label: "Default Workspace Subfolder", kind: .string, value: .string("."), placeholder: ".")
+            ],
+            actions: [
+                DynamicActionDTO(actionId: "preview-agent-setup-prompt", label: "Check Agent Setup Prompt Version", icon: "doc.text.magnifyingglass", style: .secondary)
+            ]
         )
     ]
 }

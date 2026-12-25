@@ -8,6 +8,8 @@ struct WorkbenchView: View {
     @State private var isSearching = false
     @State private var collapsedSpaces: Set<String> = []
     @State private var selectedSpaceForEnded: SpaceWorkbenchCardDTO?
+    @State private var selectedTaskForDetail: ActiveTaskNodeDTO?
+    @State private var copiedPromptInline = false
 
     private var filteredInProgress: [SpaceWorkbenchCardDTO] {
         guard !searchText.trimmingCharacters(in: .whitespaces).isEmpty else {
@@ -95,6 +97,11 @@ struct WorkbenchView: View {
                             .padding(.horizontal, 18)
                     }
 
+                    if store.routeKind == .disconnected {
+                        unpairedAgentOnboardingBanner
+                            .padding(.horizontal, 16)
+                    }
+
                     if !filteredInProgress.isEmpty {
                         Text("In progress")
                             .font(.subheadline.weight(.medium))
@@ -125,6 +132,9 @@ struct WorkbenchView: View {
                                     store.conversationTitle = space.name
                                     store.selectedTab = .sunny
                                     Task { await store.sendMessageToSunny(step, spaceId: space.spaceId) }
+                                },
+                                onTapTask: { task in
+                                    selectedTaskForDetail = task
                                 },
                                 onTapEnded: {
                                     selectedSpaceForEnded = space
@@ -216,6 +226,58 @@ struct WorkbenchView: View {
             }
             .presentationDetents([.medium])
         }
+        .sheet(item: $selectedTaskForDetail) { task in
+            TaskSessionDetailSheet(task: task)
+                .environment(store)
+        }
+    }
+
+    private var unpairedAgentOnboardingBanner: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(MaxminiPalette.iceBlue)
+                Text("交给电脑上的 AI Agent 一键配置")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(MaxminiPalette.primaryText)
+                Spacer()
+                Text("推荐")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(MaxminiPalette.iceBlue)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(MaxminiPalette.iceBlue.opacity(0.16), in: Capsule())
+            }
+            Text("一键复制 Prompt 交给 Claude Code / Codex / Cursor / MiniMax Code 自动配好宿主机，再通过「双星引力对接」扫码、浮球或 6 位短码秒连。")
+                .font(.caption)
+                .foregroundStyle(MaxminiPalette.secondaryText)
+            HStack(spacing: 10) {
+                Button {
+                    store.copyAgentSetupPrompt()
+                    copiedPromptInline = true
+                    store.showPairingSheet = true
+                } label: {
+                    Label(copiedPromptInline ? "已复制 · 进入配对" : "一键复制 Prompt", systemImage: "doc.on.doc.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.glassProminent)
+                .tint(MaxminiPalette.iceBlue)
+
+                Button {
+                    store.showPairingSheet = true
+                } label: {
+                    Text("双星对接 / 手动配置")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.glass)
+            }
+        }
+        .padding(14)
+        .background(MaxminiPalette.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(MaxminiPalette.iceBlue.opacity(0.28), lineWidth: 1)
+        )
     }
 
     private var topGlassHeader: some View {
@@ -333,6 +395,7 @@ private struct WorkbenchSpaceCard: View {
     let onToggleCollapse: () -> Void
     let onOpenSpace: () -> Void
     let onTapNextStep: (String) -> Void
+    let onTapTask: (ActiveTaskNodeDTO) -> Void
     let onTapEnded: () -> Void
 
     var body: some View {
@@ -416,7 +479,9 @@ private struct WorkbenchSpaceCard: View {
                     VStack(spacing: 0) {
                         ForEach(Array(space.activeTasks.enumerated()), id: \.element.id) { idx, task in
                             let isLast = idx == space.activeTasks.count - 1
-                            Button(action: onOpenSpace) {
+                            Button {
+                                onTapTask(task)
+                            } label: {
                                 HStack(alignment: .center, spacing: 10) {
                                     SubtaskTreeBranch(isFirst: idx == 0, isLast: isLast)
                                         .frame(width: 14, height: 50)
@@ -517,6 +582,139 @@ private struct SubtaskTreeBranch: View {
                 )
             }
             ctx.stroke(path, with: .color(MaxminiPalette.treeTrunkLine), lineWidth: 1.0)
+        }
+    }
+}
+
+/// Subtask / Session Detail sheet with MiniMax Code style SmartScrollJumpButton.
+private struct TaskSessionDetailSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    let task: ActiveTaskNodeDTO
+
+    @State private var scrollMetrics: SmartScrollMetrics = .initial
+    @State private var latestBlockHeight: CGFloat = 0
+    @State private var scrollActionToken = UUID()
+    @State private var pendingScrollTarget: (id: String, anchor: UnitPoint)?
+
+    var body: some View {
+        NavigationStack {
+            ZStack(alignment: .bottom) {
+                MaxminiPalette.canvasBackground.ignoresSafeArea()
+
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Color.clear.frame(height: 1).id("__task_top__")
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    SunnyOrbView(orbState: task.orbState, size: .px20, displaySize: 18)
+                                    Text(task.state.uppercased())
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(MaxminiPalette.iceBlue)
+                                    Spacer()
+                                    if let model = task.model {
+                                        Text(model)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(MaxminiPalette.secondaryText)
+                                    }
+                                }
+                                if let ws = task.workspaceDir {
+                                    Label(ws, systemImage: "folder")
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(MaxminiPalette.secondaryText)
+                                }
+                                if let deliv = task.latestDeliverableName {
+                                    Label("Latest Deliverable: \(deliv)", systemImage: "doc.text.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(MaxminiPalette.listeningGreen)
+                                }
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(MaxminiPalette.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("LATEST EXECUTION TRACE")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(MaxminiPalette.secondaryText)
+                                ProseFlowView(
+                                    markdown: "### \(task.title)\n\n- **Session ID**: `\(task.sessionId)`\n- **State**: `\(task.state)`\n- **Host Version**: `v\(store.hostVersion)` (Protocol `v\(store.hostProtocolVersion)`)\n\nSunny is tracking this subtask in real time via `/ws/bunny/events`. Tap **Open in Sunny** below to send follow-up instructions or inspect deliverables directly.",
+                                    isStreaming: task.stateKind == .running
+                                )
+                            }
+                            .id("__task_latest_answer__")
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(MaxminiPalette.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                                latestBlockHeight = h
+                            }
+
+                            Color.clear.frame(height: 110).id("__task_bottom__")
+                        }
+                        .padding(16)
+                    }
+                    .onScrollGeometryChange(for: SmartScrollMetrics.self) { geo in
+                        SmartScrollMetrics(
+                            offsetY: geo.contentOffset.y + geo.contentInsets.top,
+                            contentHeight: geo.contentSize.height,
+                            containerHeight: geo.containerSize.height
+                        )
+                    } action: { _, m in
+                        scrollMetrics = m
+                    }
+                    .onChange(of: scrollActionToken) { _, _ in
+                        guard let target = pendingScrollTarget else { return }
+                        withAnimation(.easeInOut(duration: 0.28)) {
+                            proxy.scrollTo(target.id, anchor: target.anchor)
+                        }
+                    }
+                }
+
+                VStack(spacing: 10) {
+                    SmartScrollJumpButton(
+                        metrics: scrollMetrics,
+                        latestReplyOverflowsViewport: latestBlockHeight > max(scrollMetrics.containerHeight * 0.65, 220),
+                        hasAssistantReply: true,
+                        onJumpToAnswerStart: {
+                            pendingScrollTarget = ("__task_latest_answer__", .top)
+                            scrollActionToken = UUID()
+                        },
+                        onJumpToTop: {
+                            pendingScrollTarget = ("__task_top__", .top)
+                            scrollActionToken = UUID()
+                        },
+                        onJumpToBottom: {
+                            pendingScrollTarget = ("__task_bottom__", .bottom)
+                            scrollActionToken = UUID()
+                        }
+                    )
+
+                    Button {
+                        store.conversationTitle = task.title
+                        store.selectedTab = .sunny
+                        dismiss()
+                    } label: {
+                        Label("Open in Sunny Chat", systemImage: "sparkles")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(MaxminiPalette.iceBlue)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                }
+            }
+            .navigationTitle(task.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
         }
     }
 }

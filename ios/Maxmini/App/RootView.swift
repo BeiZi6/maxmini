@@ -24,6 +24,31 @@ struct RootView: View {
             .tabBarMinimizeBehavior(.onScrollDown)
             .tint(MaxminiPalette.iceBlue)
 
+            if case .upgradeRequired(let minProto, let hostVer) = store.compatibilityStatus {
+                VStack {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.down.app.fill")
+                            .foregroundStyle(MaxminiPalette.awaitingCoral)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Host v\(hostVer) requires protocol v\(minProto)")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(MaxminiPalette.primaryText)
+                            Text("Please update Maxmini .ipa in SideStore to unlock breaking changes.")
+                                .font(.caption2)
+                                .foregroundStyle(MaxminiPalette.secondaryText)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .maxminiFloatingGlass(cornerRadius: 16, tint: MaxminiPalette.awaitingCoral)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 56)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+            }
+
             if store.showScreenPIP && store.selectedTab != .desktop {
                 ScreenPIPCard(
                     status: store.screenStatus,

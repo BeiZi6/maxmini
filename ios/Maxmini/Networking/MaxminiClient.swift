@@ -300,6 +300,64 @@ actor MaxminiClient {
         return try await request(method: "POST", path: "/api/v1/utility/extract", body: body)
     }
 
+    // MARK: - M2.5 Decoupled Updates, Dynamic Modules & Short-Code Pairing
+
+    func hostVersionStatus() async throws -> HostVersionStatusDTO {
+        try await request(method: "GET", path: "/api/v1/host/version")
+    }
+
+    func fetchAgentSetupPrompt() async throws -> AgentSetupPromptResponseDTO {
+        try await request(method: "GET", path: "/api/v1/host/setup-prompt")
+    }
+
+    func listDynamicModules() async throws -> DynamicModulesResponseDTO {
+        try await request(method: "GET", path: "/api/v1/dynamic/modules")
+    }
+
+    func updateDynamicModule(moduleId: String, values: [String: DynamicValueDTO]) async throws -> DynamicModuleDTO {
+        struct Payload: Encodable { let values: [String: DynamicValueDTO] }
+        let body = try encoder.encode(Payload(values: values))
+        let encodedId = moduleId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? moduleId
+        return try await request(method: "PUT", path: "/api/v1/dynamic/config/\(encodedId)", body: body)
+    }
+
+    func executeDynamicAction(actionId: String) async throws -> DynamicActionResultDTO {
+        let encodedId = actionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? actionId
+        return try await request(method: "POST", path: "/api/v1/dynamic/actions/\(encodedId)", body: Data("{}".utf8))
+    }
+
+    func probeBeacon(at hostBaseURL: URL) async throws -> DiscoveryBeaconDTO {
+        guard let url = URL(string: "/api/v1/discovery/beacon", relativeTo: hostBaseURL) else {
+            throw MaxminiClientError.invalidResponse(0, "Invalid beacon URL")
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 4.0
+        let (data, resp) = try await session.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else {
+            throw MaxminiClientError.invalidResponse(code, "Beacon unavailable")
+        }
+        return try decoder.decode(DiscoveryBeaconDTO.self, from: data)
+    }
+
+    func redeemShortCode(_ rawCode: String, at hostBaseURL: URL) async throws -> PairingRedeemResponseDTO {
+        struct Payload: Encodable { let code: String }
+        guard let url = URL(string: "/api/v1/pairing/redeem", relativeTo: hostBaseURL) else {
+            throw MaxminiClientError.invalidResponse(0, "Invalid redeem URL")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try encoder.encode(Payload(code: MaxminiPairingLink.normalizeShortCode(rawCode)))
+        let (data, resp) = try await session.data(for: req)
+        let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(statusCode) else {
+            let snippet = String(data: data.prefix(240), encoding: .utf8) ?? "Invalid or expired short code"
+            throw MaxminiClientError.invalidResponse(statusCode, snippet)
+        }
+        return try decoder.decode(PairingRedeemResponseDTO.self, from: data)
+    }
+
     // MARK: - WebSocket Streams
 
     func openEventsWebSocket(afterSeq: Int) -> URLSessionWebSocketTask? {

@@ -7,6 +7,10 @@
 export const MAXMINI_E2E_MARKER = "__maxmini_e2e__" as const;
 export const MAXMINI_STEWARD_NAME = "Sunny" as const;
 export const INTERNAL_BUNNY_AGENT_NAME = "bunny" as const;
+export const MAXMINI_PROTOCOL_VERSION = 2 as const;
+export const MAXMINI_MIN_CLIENT_PROTOCOL_VERSION = 1 as const;
+export const MAXMINI_HOST_VERSION = "0.2.5" as const;
+export const MAXMINI_BONJOUR_SERVICE_TYPE = "_maxmini._tcp" as const;
 
 export type AssignmentState =
   | "queued"
@@ -216,7 +220,9 @@ export interface BunnyEventFrame<TPayload = Record<string, unknown>> {
     | "bunny.typing"
     | "bunny.seq_expired"
     | "bunny.thread.title_updated"
-    | "bunny.utility.config_updated";
+    | "bunny.utility.config_updated"
+    | "bunny.dynamic.modules_updated"
+    | (string & {});
   idempotencyKey?: string;
   payload: TPayload;
 }
@@ -480,4 +486,120 @@ export interface UtilityExtractResult extends UtilityMeta {
   memories: Array<{ kind: WorkingStateKind; content: string }>;
   skillCandidates: Array<{ name: string; trigger: string; summary: string }>;
   bashRisk?: { level: "low" | "medium" | "high"; reason: string } | null;
+}
+
+// ============================================================================
+// M2.5 Decoupled Updates, Capabilities, Dynamic Schema Modules & CLI / Pairing
+// ============================================================================
+
+export interface ReleaseTracksInfo {
+  hostTrack: "host-v*";
+  iosTrack: "ios-v*";
+  hostVersion: string;
+  iosMinVersion: string;
+  decoupledUpdates: boolean;
+}
+
+export type DynamicFieldKind = "boolean" | "enum" | "string" | "number";
+
+export interface DynamicFieldOption {
+  value: string;
+  label: string;
+}
+
+export interface DynamicFieldSchema {
+  key: string;
+  label: string;
+  description?: string;
+  kind: DynamicFieldKind;
+  value: boolean | string | number;
+  options?: DynamicFieldOption[];
+  placeholder?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+}
+
+export interface DynamicActionSchema {
+  actionId: string;
+  label: string;
+  description?: string;
+  icon?: string;
+  style?: "primary" | "secondary" | "destructive";
+}
+
+export interface DynamicModuleSchema {
+  moduleId: string;
+  title: string;
+  subtitle?: string;
+  category: string;
+  icon?: string;
+  version: string;
+  minClientProtocolVersion: number;
+  fields: DynamicFieldSchema[];
+  actions: DynamicActionSchema[];
+  updatedAtMs: number;
+}
+
+export interface DynamicActionExecutionResult {
+  ok: boolean;
+  actionId: string;
+  moduleId: string;
+  message: string;
+  data?: Record<string, unknown>;
+  executedAtMs: number;
+}
+
+export interface PairingShortCodePayload {
+  code: string;
+  formattedCode: string;
+  deviceId: string;
+  hostName: string;
+  pairingUri: string;
+  primaryRelayOrigin: string;
+  backupRelayOrigin?: string | null;
+  lanAddress?: string | null;
+  expiresAtMs: number;
+  ttlSeconds: number;
+}
+
+export interface PairingRedeemResult {
+  hostDeviceId: string;
+  hostName: string;
+  primaryRelayOrigin: string;
+  backupRelayOrigin?: string | null;
+  lanAddress?: string | null;
+  pairingSecretB64Url: string;
+  pairingUri: string;
+  protocolVersion: number;
+  hostVersion: string;
+}
+
+export interface HostVersionStatus {
+  hostVersion: string;
+  protocolVersion: number;
+  minClientProtocolVersion: number;
+  capabilities: string[];
+  releaseTracks: ReleaseTracksInfo;
+  updateStatus: "up-to-date" | "update-available";
+  checkedAtMs: number;
+}
+
+export interface DoctorCheckItem {
+  id: string;
+  label: string;
+  status: "ok" | "warn" | "fail";
+  detail: string;
+  hint?: string;
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  hostVersion: string;
+  protocolVersion: number;
+  platform: string;
+  nodeVersion: string;
+  dataDir: string;
+  checks: DoctorCheckItem[];
+  checkedAtMs: number;
 }

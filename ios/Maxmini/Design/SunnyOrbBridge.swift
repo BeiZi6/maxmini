@@ -23,6 +23,7 @@ struct SunnyOrbView: View {
         case .listening: return .listening
         case .weaving: return .weaving
         case .composing: return .composing
+        case .unknown: return .working
         }
     }
 

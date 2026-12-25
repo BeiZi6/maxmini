@@ -20,6 +20,7 @@ export interface PairingDeepLinkParams {
   pairingSecretB64Url: string;
   lanAddress?: string;
   tailscaleAddress?: string;
+  shortCode?: string;
 }
 
 export function buildPairingDeepLink(params: PairingDeepLinkParams): string {
@@ -30,6 +31,7 @@ export function buildPairingDeepLink(params: PairingDeepLinkParams): string {
   query.set("k", params.pairingSecretB64Url);
   if (params.lanAddress) query.set("lan", params.lanAddress);
   if (params.tailscaleAddress) query.set("ts", params.tailscaleAddress);
+  if (params.shortCode) query.set("code", params.shortCode);
   query.set("v", "1");
   return `maxmini://connect?${query.toString()}`;
 }
