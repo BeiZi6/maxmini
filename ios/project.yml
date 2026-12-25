@@ -67,6 +67,7 @@ targets:
             CFBundleURLSchemes:
               - maxmini
         NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true
         NSCameraUsageDescription: "Maxmini uses the camera to scan the pairing QR code shown on your computer."
         NSMicrophoneUsageDescription: "Maxmini listens so you can dictate voice instructions to Sunny or your computer."

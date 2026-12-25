@@ -1,18 +1,20 @@
 import SwiftUI
 import ThinkingOrbsKit
+import UIKit
 
 /// Sunny Chat styled directly on Alma's `ChatView`, `MessageRow`, and `AgentComposerCard` (MIT):
-/// - Assistant prose is flat and full-width directly on `Theme.Surface.background` (no heavy box)
-/// - User messages are right-aligned quiet pill bubbles (`Theme.Bubble.user`, zero neon stroke)
-/// - Floating 2-row Liquid Glass composer card in `.safeAreaInset(edge: .bottom)` so text never
-///   gets squeezed horizontally or collides with bottom navigation chrome
-/// - Restrained MarqueeGlow strictly gated by `store.marqueeOnSunnyThinking` and hidden when idle
+/// - Assistant prose is flat and full-width directly on `Theme.Surface.canvas` (full Markdown + LaTeX + syntax coloring)
+/// - User messages are right-aligned quiet pill bubbles (`Theme.Bubble.user`, zero neon stroke) with native Markdown copy
+/// - Top & bottom soft `Theme.Surface.canvas` gradient masks prevent scrolled content from bleeding behind status/tab bars
+/// - Single-contour `RoundedRectangle(cornerRadius: 22, style: .continuous)` Liquid Glass composer with icon-only wand,
+///   native Markdown paste (`MarkdownPasteTextView`), and in-place B-version dark-graphite dot-wave voice capsule
 struct SunnyChatView: View {
     @Environment(AppStore.self) private var store
 
     @State private var draft = ""
     @State private var optimizer = PromptOptimizer()
-    @State private var showVoiceSheet = false
+    @State private var isVoiceCapsuleOpen = false
+    @State private var copiedMessageId: String? = nil
     @State private var showPromptGeneratorSheet = false
     @State private var showSummarySheet = false
     @State private var sessionSummaryResult: UtilitySummarizeResultDTO?
@@ -25,6 +27,8 @@ struct SunnyChatView: View {
     @State private var scrollActionToken = UUID()
     @State private var pendingScrollTarget: (id: String, anchor: UnitPoint)?
 
+    private let composerShape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+
     private var latestAssistantMessageId: String? {
         store.messages.last(where: { $0.role == "assistant" })?.id ?? store.messages.last?.id
     }
@@ -35,6 +39,10 @@ struct SunnyChatView: View {
 
     private var isComposerMarqueeActive: Bool {
         store.marqueeOnSunnyThinking && composerMarqueeActivity.isMarqueeActive
+    }
+
+    private var showingVoiceCapsule: Bool {
+        isVoiceCapsuleOpen || store.showVoiceInputSheet
     }
 
     var body: some View {
@@ -58,13 +66,13 @@ struct SunnyChatView: View {
                     }
 
                     Color.clear
-                        .frame(height: 12)
+                        .frame(height: 16)
                         .id("__chat_bottom__")
                 }
                 .padding(.horizontal, Theme.Spacing.gutter)
-                .padding(.top, 8)
+                .padding(.top, 10)
             }
-            .background(Theme.Surface.background.ignoresSafeArea())
+            .background(Theme.Surface.canvas.ignoresSafeArea())
             .onScrollGeometryChange(for: SmartScrollMetrics.self) { geo in
                 SmartScrollMetrics(
                     offsetY: geo.contentOffset.y + geo.contentInsets.top,
@@ -96,36 +104,89 @@ struct SunnyChatView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             chatTopBar
+                .background {
+                    LinearGradient(
+                        stops: [
+                            .init(color: Theme.Surface.canvas, location: 0.0),
+                            .init(color: Theme.Surface.canvas.opacity(0.95), location: 0.62),
+                            .init(color: Theme.Surface.canvas.opacity(0.0), location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+                }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
-                SmartScrollJumpButton(
-                    metrics: scrollMetrics,
-                    latestReplyOverflowsViewport: latestAssistantHeight > max(scrollMetrics.containerHeight * 0.60, 220),
-                    hasAssistantReply: latestAssistantMessageId != nil,
-                    onJumpToAnswerStart: {
-                        autoFollowBottom = false
-                        if let answerId = latestAssistantMessageId {
-                            pendingScrollTarget = (answerId, .top)
+                // Positioned cleanly at the top-right clear zone above the composer (never covers prose/code center)
+                HStack {
+                    Spacer(minLength: 0)
+                    SmartScrollJumpButton(
+                        metrics: scrollMetrics,
+                        latestReplyOverflowsViewport: latestAssistantHeight > max(scrollMetrics.containerHeight * 0.60, 220),
+                        hasAssistantReply: latestAssistantMessageId != nil,
+                        onJumpToAnswerStart: {
+                            autoFollowBottom = false
+                            if let answerId = latestAssistantMessageId {
+                                pendingScrollTarget = (answerId, .top)
+                                scrollActionToken = UUID()
+                            }
+                        },
+                        onJumpToTop: {
+                            autoFollowBottom = false
+                            pendingScrollTarget = ("__chat_top__", .top)
+                            scrollActionToken = UUID()
+                        },
+                        onJumpToBottom: {
+                            autoFollowBottom = true
+                            pendingScrollTarget = ("__chat_bottom__", .bottom)
                             scrollActionToken = UUID()
                         }
-                    },
-                    onJumpToTop: {
-                        autoFollowBottom = false
-                        pendingScrollTarget = ("__chat_top__", .top)
-                        scrollActionToken = UUID()
-                    },
-                    onJumpToBottom: {
-                        autoFollowBottom = true
-                        pendingScrollTarget = ("__chat_bottom__", .bottom)
-                        scrollActionToken = UUID()
-                    }
-                )
+                    )
+                }
+                .padding(.horizontal, Theme.Spacing.gutter)
 
-                almaTwoRowComposerBar
+                if showingVoiceCapsule {
+                    VoiceDotWaveCapsuleView(
+                        onInsertText: { text in
+                            if draft.isEmpty { draft = text } else { draft += "\n" + text }
+                        },
+                        onSendText: { text in
+                            optimizer.clearUndo()
+                            Task { await store.sendMessageToSunny(text) }
+                        },
+                        onDismiss: {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                isVoiceCapsuleOpen = false
+                                store.showVoiceInputSheet = false
+                            }
+                        }
+                    )
+                    .padding(.horizontal, Theme.Spacing.gutter)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .bottom)))
+                } else {
+                    almaTwoRowComposerBar
+                        .transition(.opacity)
+                }
             }
-            .padding(.top, 4)
+            .padding(.top, 8)
             .padding(.bottom, 6)
+            .background {
+                LinearGradient(
+                    stops: [
+                        .init(color: Theme.Surface.canvas.opacity(0.0), location: 0.0),
+                        .init(color: Theme.Surface.canvas.opacity(0.88), location: 0.30),
+                        .init(color: Theme.Surface.canvas, location: 0.72),
+                        .init(color: Theme.Surface.canvas, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+            }
         }
         .onAppear {
             if store.isUIAuditFixtureMode && store.auditPromptOptimizerPreview && draft.isEmpty {
@@ -134,18 +195,6 @@ struct SunnyChatView: View {
                 draft = rewritten
                 optimizer.setDemoUndoState(originalDraft: raw, optimizedDraft: rewritten)
             }
-        }
-        .sheet(isPresented: Binding(
-            get: { showVoiceSheet || store.showVoiceInputSheet },
-            set: { val in
-                showVoiceSheet = val
-                store.showVoiceInputSheet = val
-            }
-        )) {
-            VoiceInputSheet { text in
-                if draft.isEmpty { draft = text } else { draft += " " + text }
-            }
-            .environment(store)
         }
         .sheet(isPresented: $showPromptGeneratorSheet) {
             promptGeneratorSheet
@@ -257,10 +306,17 @@ struct SunnyChatView: View {
                         Theme.Bubble.user,
                         in: RoundedRectangle(cornerRadius: 20, style: .continuous)
                     )
+                    .contextMenu {
+                        Button {
+                            copyMarkdown(msg)
+                        } label: {
+                            Label("Copy Markdown", systemImage: "doc.on.doc")
+                        }
+                    }
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                // Subtle assistant header
+                // Subtle assistant header with one-tap Markdown copy
                 HStack(spacing: 7) {
                     PersonaAvatarView(size: 20, activity: msg.isStreaming ? .thinking : .idle, showRing: false)
                     Text(msg.stewardName)
@@ -270,6 +326,18 @@ struct SunnyChatView: View {
                         SunnyOrbView(orbState: .composing, size: .px20, displaySize: 13)
                     }
                     Spacer()
+                    Button {
+                        copyMarkdown(msg)
+                    } label: {
+                        Image(systemName: copiedMessageId == msg.id ? "checkmark" : "doc.on.doc")
+                            .font(.caption)
+                            .foregroundStyle(copiedMessageId == msg.id ? Theme.Status.done : Theme.Text.tertiary)
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Copy Markdown")
+
                     if store.utilityConfig.features.liveTranslate {
                         Button {
                             Task { await store.translateMessage(at: index) }
@@ -277,12 +345,15 @@ struct SunnyChatView: View {
                             Image(systemName: "translate")
                                 .font(.caption)
                                 .foregroundStyle(Theme.Text.tertiary)
+                                .frame(width: 26, height: 26)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Translate Message")
                     }
                 }
 
-                // Compact Alma-style ActivitySegment row (merges thinking + tool summary quietly)
+                // Compact Alma-style ActivitySegment row
                 if (msg.thinkingSummary?.isEmpty == false) || (msg.toolGroupLabel?.isEmpty == false) {
                     DisclosureGroup {
                         VStack(alignment: .leading, spacing: 4) {
@@ -313,8 +384,15 @@ struct SunnyChatView: View {
                     .background(Theme.Surface.code, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
 
-                // Flat full-width prose directly on canvas (exact Alma pattern)
+                // Flat full-width full-format Markdown directly on canvas
                 ProseFlowView(markdown: msg.markdown, isStreaming: msg.isStreaming)
+                    .contextMenu {
+                        Button {
+                            copyMarkdown(msg)
+                        } label: {
+                            Label("Copy Markdown", systemImage: "doc.on.doc")
+                        }
+                    }
 
                 if let translated = msg.translatedMarkdown, !translated.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
@@ -361,7 +439,18 @@ struct SunnyChatView: View {
         }
     }
 
-    // MARK: - Alma 2-Row AgentComposerCard (Full-width field on top, quiet tools + graphite send below)
+    private func copyMarkdown(_ msg: ChatMessageItem) {
+        UIPasteboard.general.string = msg.markdown
+        copiedMessageId = msg.id
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            if copiedMessageId == msg.id {
+                copiedMessageId = nil
+            }
+        }
+    }
+
+    // MARK: - Alma 2-Row AgentComposerCard (Unified 22pt Continuous Contour, Icon-Only Wand, Native MD Paste)
 
     private var almaTwoRowComposerBar: some View {
         let canSend = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -396,20 +485,31 @@ struct SunnyChatView: View {
             }
 
             GlassEffectContainer(spacing: 6) {
-                VStack(alignment: .leading, spacing: 6) {
-                    // Row 1: Full-width vertical TextField (never squeezed by buttons)
-                    TextField("Message Sunny…", text: $draft, axis: .vertical)
-                        .font(.body)
-                        .lineLimit(1...5)
-                        .foregroundStyle(Theme.Text.primary)
-                        .padding(.horizontal, 6)
-                        .padding(.top, 4)
-                        .onChange(of: draft) { _, newValue in
-                            StreamPacer.noteTyping()
-                            optimizer.syncDraft(newValue)
+                VStack(alignment: .leading, spacing: 4) {
+                    // Row 1: Full-width auto-growing input supporting lossless HTML/RTF -> Markdown paste
+                    ZStack(alignment: .topLeading) {
+                        if draft.isEmpty {
+                            Text("Message Sunny…")
+                                .font(.body)
+                                .foregroundStyle(Theme.Text.tertiary)
+                                .padding(.horizontal, 6)
+                                .padding(.top, 6)
+                                .allowsHitTesting(false)
                         }
+                        MarkdownPasteTextView(
+                            text: $draft,
+                            placeholder: "Message Sunny…",
+                            minLines: 1,
+                            maxLines: 5,
+                            onTextChange: { newValue in
+                                StreamPacer.noteTyping()
+                                optimizer.syncDraft(newValue)
+                            }
+                        )
+                    }
+                    .padding(.horizontal, 2)
 
-                    // Row 2: Quiet monochrome tool glyphs on left, single filled graphite send on right
+                    // Row 2: Clean monochrome icon-only tools on left, single filled graphite send on right
                     HStack(spacing: 4) {
                         if store.utilityConfig.features.promptOptimize || store.utilityConfig.features.promptGenerate {
                             Menu {
@@ -436,24 +536,22 @@ struct SunnyChatView: View {
                                     if optimizer.isOptimizing {
                                         ProgressView().controlSize(.small)
                                     } else {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "wand.and.stars")
-                                                .font(.system(size: 13, weight: .medium))
-                                            Text("Optimize")
-                                                .font(.caption.weight(.medium))
-                                        }
+                                        Image(systemName: "wand.and.stars")
+                                            .font(.system(size: 15, weight: .medium))
                                     }
                                 }
                                 .foregroundStyle(Theme.Palette.control)
-                                .padding(.horizontal, 8)
-                                .frame(height: 32)
-                                .contentShape(Capsule())
+                                .frame(width: 32, height: 32)
+                                .contentShape(Circle())
                             }
+                            .accessibilityLabel("Optimize Prompt")
+                            .accessibilityIdentifier("chat.composer.optimize")
                         }
 
                         Button {
-                            showVoiceSheet = true
-                            store.showVoiceInputSheet = true
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                isVoiceCapsuleOpen = true
+                            }
                         } label: {
                             Image(systemName: "mic")
                                 .font(.system(size: 15, weight: .medium))
@@ -462,6 +560,7 @@ struct SunnyChatView: View {
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Voice Dictation")
                         .accessibilityIdentifier("chat.composer.mic")
 
                         Spacer()
@@ -497,8 +596,8 @@ struct SunnyChatView: View {
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .maxminiFloatingGlass(cornerRadius: 22)
+                .padding(.vertical, 8)
+                .maxminiFloatingGlass(in: composerShape)
                 .maxminiMarqueeGlow(
                     activity: composerMarqueeActivity,
                     isEnabled: store.marqueeOnSunnyThinking,
@@ -627,20 +726,21 @@ struct SunnyChatView: View {
                         Section("Suggested Next Steps") {
                             ForEach(res.suggestedNextSteps, id: \.self) { step in
                                 Button(step) {
+                                    draft = step
                                     showSummarySheet = false
-                                    Task { await store.sendMessageToSunny(step) }
                                 }
+                                .font(.caption)
                             }
                         }
                     }
                 } else {
-                    ProgressView("Summarizing conversation…")
+                    ProgressView("Generating summary…")
                 }
             }
-            .navigationTitle("Session Summary & Compact")
+            .navigationTitle("Session Summary")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { showSummarySheet = false }
                 }
             }
@@ -649,7 +749,7 @@ struct SunnyChatView: View {
     }
 }
 
-/// Alma-styled Questionnaire Sheet (`QuestionCard.swift` typography & monochrome selection).
+/// Clean Alma-styled Questionnaire Sheet for `ask_user` interactive decisions.
 struct QuestionnaireWaveSheet: View {
     let questionnaire: PendingQuestionnaireDTO
     let onSubmit: ([QuestionnaireReplyAnswerDTO]) -> Void

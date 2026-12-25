@@ -1,7 +1,7 @@
 import Foundation
 
-/// Parses `maxmini://connect?...` pairing URIs.
-/// Accepts both canonical host parameters (`u`, `u2`, `id`, `k`, `lan`, `ts`, `code`)
+/// Parses `maxmini://connect?...` pairing URIs and constructs Layer-1 plain-direct relay WebSocket URLs.
+/// Accepts both canonical host parameters (`u`, `u2`, `id`, `k`, `lan`, `ts`, `code`, `t`)
 /// and legacy shorthand aliases (`r`, `r2`, `d`, `k`, `lan`) for full forward/backward compatibility.
 struct MaxminiPairingLink: Codable, Sendable, Equatable {
     let primaryRelayOrigin: String
@@ -11,6 +11,7 @@ struct MaxminiPairingLink: Codable, Sendable, Equatable {
     let lanAddress: String?
     let tailscaleAddress: String?
     let shortCode: String?
+    let preissuedClientToken: String?
 
     init(
         primaryRelayOrigin: String,
@@ -19,7 +20,8 @@ struct MaxminiPairingLink: Codable, Sendable, Equatable {
         pairingSecretB64Url: String,
         lanAddress: String? = nil,
         tailscaleAddress: String? = nil,
-        shortCode: String? = nil
+        shortCode: String? = nil,
+        preissuedClientToken: String? = nil
     ) {
         self.primaryRelayOrigin = primaryRelayOrigin
         self.backupRelayOrigin = backupRelayOrigin
@@ -28,6 +30,7 @@ struct MaxminiPairingLink: Codable, Sendable, Equatable {
         self.lanAddress = lanAddress
         self.tailscaleAddress = tailscaleAddress
         self.shortCode = shortCode
+        self.preissuedClientToken = preissuedClientToken
     }
 
     var lanBaseURL: URL? {
@@ -36,6 +39,79 @@ struct MaxminiPairingLink: Codable, Sendable, Equatable {
             return URL(string: lanAddress)
         }
         return URL(string: "http://\(lanAddress)")
+    }
+
+    /// Normalizes a user-provided relay origin (`ws://ip:18787`, `http://ip:18787`, `https://...`, or bare `ip:18787`)
+    /// into a clean WebSocket origin (`ws://...` or `wss://...`) with no trailing slash or path.
+    static func normalizeRelayOrigin(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        if s.hasPrefix("http://") {
+            s = "ws://" + s.dropFirst("http://".count)
+        } else if s.hasPrefix("https://") {
+            s = "wss://" + s.dropFirst("https://".count)
+        } else if !s.hasPrefix("ws://") && !s.hasPrefix("wss://") {
+            s = "ws://" + s
+        }
+        if var comps = URLComponents(string: s), let host = comps.host, !host.isEmpty {
+            comps.path = ""
+            comps.query = nil
+            comps.fragment = nil
+            if let normalized = comps.url?.absoluteString {
+                return normalized.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            }
+        }
+        return s.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    /// Layer-1 Relay Admission WebSocket URL:
+    /// `ws://<relayOrigin>/ws/client/<hostDeviceId>?clientId=<clientDeviceId>&token=<authToken>&mode=plain`
+    static func plainRelayClientWebSocketURL(
+        relayOrigin: String,
+        hostDeviceId: String,
+        clientDeviceId: String,
+        authToken: String
+    ) -> URL? {
+        let normalized = normalizeRelayOrigin(relayOrigin)
+        guard !normalized.isEmpty, var comps = URLComponents(string: normalized) else {
+            return nil
+        }
+        let safeHostId = hostDeviceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? hostDeviceId
+        comps.path = "/ws/client/\(safeHostId)"
+        comps.queryItems = [
+            URLQueryItem(name: "clientId", value: clientDeviceId),
+            URLQueryItem(name: "token", value: authToken),
+            URLQueryItem(name: "mode", value: "plain")
+        ]
+        return comps.url
+    }
+
+    func toConnectURI() -> String {
+        var comps = URLComponents()
+        comps.scheme = "maxmini"
+        comps.host = "connect"
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "u", value: primaryRelayOrigin),
+            URLQueryItem(name: "id", value: hostDeviceId),
+            URLQueryItem(name: "k", value: pairingSecretB64Url)
+        ]
+        if let backupRelayOrigin, !backupRelayOrigin.isEmpty {
+            items.append(URLQueryItem(name: "u2", value: backupRelayOrigin))
+        }
+        if let lanAddress, !lanAddress.isEmpty {
+            items.append(URLQueryItem(name: "lan", value: lanAddress))
+        }
+        if let tailscaleAddress, !tailscaleAddress.isEmpty {
+            items.append(URLQueryItem(name: "ts", value: tailscaleAddress))
+        }
+        if let shortCode, !shortCode.isEmpty {
+            items.append(URLQueryItem(name: "code", value: shortCode))
+        }
+        if let preissuedClientToken, !preissuedClientToken.isEmpty {
+            items.append(URLQueryItem(name: "t", value: preissuedClientToken))
+        }
+        comps.queryItems = items
+        return comps.url?.absoluteString ?? "maxmini://connect"
     }
 
     static func normalizeShortCode(_ raw: String) -> String {
@@ -71,12 +147,13 @@ struct MaxminiPairingLink: Codable, Sendable, Equatable {
         }
         return MaxminiPairingLink(
             primaryRelayOrigin: primary,
-            backupRelayOrigin: map["u2"] ?? map["r2"],
+            backupRelayOrigin: map["u2"] ?? map["r2"] ?? map["b"],
             hostDeviceId: deviceId,
             pairingSecretB64Url: secret,
             lanAddress: map["lan"],
             tailscaleAddress: map["ts"],
-            shortCode: map["code"]
+            shortCode: map["code"],
+            preissuedClientToken: map["t"] ?? map["token"]
         )
     }
 }

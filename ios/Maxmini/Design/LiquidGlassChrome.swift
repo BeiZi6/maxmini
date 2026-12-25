@@ -43,14 +43,20 @@ struct AlmaCardModifier<S: InsettableShape>: ViewModifier {
     let fill: Color
 
     func body(content: Content) -> some View {
-        content.background {
-            shape
-                .fill(fill)
-                .overlay { shape.strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5) }
-        }
+        content
+            .background {
+                shape
+                    .fill(fill)
+                    .overlay { shape.strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5) }
+            }
+            .clipShape(shape)
+            .contentShape(shape)
     }
 }
 
+/// Unified single-contour iOS 26 Liquid Glass surface modifier.
+/// Strictly shares one shape for clipping, hit-testing, and `.glassEffect` (no stacked inner
+/// `.background(shape.fill(...))` layer that causes double-corner artifacts on continuous curves).
 struct FloatingGlassSurfaceModifier<S: Shape>: ViewModifier {
     let shape: S
     let interactive: Bool
@@ -62,24 +68,25 @@ struct FloatingGlassSurfaceModifier<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         if reduceTransparency {
             content
-                .background(
+                .background {
                     shape
                         .fill(Theme.Personal.glass)
                         .overlay(shape.stroke(Theme.Personal.glassEdge, lineWidth: 0.5))
-                )
+                }
+                .clipShape(shape)
+                .contentShape(shape)
         } else {
-            let scrim = colorScheme == .dark ? Color.black.opacity(0.14) : Color.white.opacity(0.32)
             content
-                .background(shape.fill(scrim))
+                .clipShape(shape)
+                .contentShape(shape)
                 .glassEffect(resolvedGlass, in: shape)
         }
     }
 
     private var resolvedGlass: Glass {
         var glass: Glass = .regular
-        if let tint {
-            glass = glass.tint(tint)
-        }
+        let effectiveTint = tint ?? (colorScheme == .dark ? Color.black.opacity(0.10) : Color.white.opacity(0.22))
+        glass = glass.tint(effectiveTint)
         if interactive {
             glass = glass.interactive()
         }

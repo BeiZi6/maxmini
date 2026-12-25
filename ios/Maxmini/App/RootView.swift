@@ -11,8 +11,15 @@ struct RootView: View {
                 Tab("My items", systemImage: "square.stack.3d.up", value: AppTab.workbench) {
                     WorkbenchView()
                 }
-                Tab("Sunny", systemImage: "bubble.left.and.text.bubble.right", value: AppTab.sunny) {
+                Tab(value: AppTab.sunny) {
                     SunnyChatView()
+                } label: {
+                    Label {
+                        Text("Sunny")
+                    } icon: {
+                        Image(uiImage: SunnyTabIcon.tabBarImage)
+                            .renderingMode(.template)
+                    }
                 }
                 Tab("Workspace", systemImage: "folder", value: AppTab.workspace) {
                     WorkspaceHubView()

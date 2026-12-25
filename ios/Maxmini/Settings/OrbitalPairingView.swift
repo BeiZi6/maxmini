@@ -27,6 +27,10 @@ struct OrbitalPairingView: View {
     @State private var isShowingScanner = false
     @State private var shortCodeDigits = ""
     @State private var manualURI = ""
+    @State private var manualRelayOrigin = ""
+    @State private var manualHostDeviceId = ""
+    @State private var manualRelaySecret = ""
+    @State private var relayTestMessage: String?
     @State private var errorMessage: String?
 
     @State private var orbMergeProgress: CGFloat = 0
@@ -65,6 +69,11 @@ struct OrbitalPairingView: View {
             }
             .onAppear {
                 prepareHaptics()
+                if let link = store.pairingLink {
+                    if manualRelayOrigin.isEmpty { manualRelayOrigin = link.primaryRelayOrigin }
+                    if manualHostDeviceId.isEmpty { manualHostDeviceId = link.hostDeviceId }
+                    if manualRelaySecret.isEmpty { manualRelaySecret = link.pairingSecretB64Url }
+                }
                 if store.isUIAuditFixtureMode {
                     discovery.discoveredHosts = store.auditSimulatedLanHosts
                     discovery.statusNote = "Found \(store.auditSimulatedLanHosts.count) nearby host orbs on local Wi-Fi"
@@ -480,6 +489,66 @@ struct OrbitalPairingView: View {
                         .background(Theme.Palette.primary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(.plain)
+
+                Rectangle().fill(Theme.Surface.separator).frame(height: 0.5)
+
+                Text("VPS 裸 IP 直通中继 (Plain Relay · 双层设备校验)")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Theme.Text.secondary)
+
+                TextField("ws://203.0.113.10:18787", text: $manualRelayOrigin)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.caption.monospaced())
+                    .foregroundStyle(Theme.Text.primary)
+                    .padding(11)
+                    .background(Theme.Personal.well, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5))
+                    .accessibilityIdentifier("pairing.relayOrigin")
+
+                TextField("宿主机设备 ID (hostDeviceId)", text: $manualHostDeviceId)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.caption.monospaced())
+                    .foregroundStyle(Theme.Text.primary)
+                    .padding(11)
+                    .background(Theme.Personal.well, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5))
+                    .accessibilityIdentifier("pairing.relayHostId")
+
+                SecureField("配对密钥或设备令牌 (pairingSecret / token)", text: $manualRelaySecret)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.caption.monospaced())
+                    .foregroundStyle(Theme.Text.primary)
+                    .padding(11)
+                    .background(Theme.Personal.well, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.Personal.glassEdge, lineWidth: 0.5))
+                    .accessibilityIdentifier("pairing.relaySecret")
+
+                if let relayTestMessage {
+                    Text(relayTestMessage)
+                        .font(.caption2)
+                        .foregroundStyle(store.routeKind == .disconnected ? Theme.Status.failed : Theme.Status.done)
+                }
+
+                Button {
+                    Task { await dockViaManualRelay() }
+                } label: {
+                    Label("测试并连接裸 IP 中继", systemImage: "antenna.radiowaves.left.and.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.Palette.primaryForeground)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 38)
+                        .background(Theme.Palette.primary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(
+                    manualRelayOrigin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || manualHostDeviceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || manualRelaySecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+                .accessibilityIdentifier("pairing.relayConnect")
             }
         } label: {
             Label("手动配置 (深链 / LAN 直连 / 双中继)", systemImage: "slider.horizontal.3")
@@ -576,7 +645,7 @@ struct OrbitalPairingView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(Theme.Text.secondary)
                 ProseFlowView(
-                    markdown: "你好，我是 **Sunny**。端到端加密通道已建立，你可以直接在 **My items** 工作台查看全部事项或随时让我接管任务。",
+                    markdown: "你好，我是 **Sunny**。双层设备校验通道已建立，你可以直接在 **My items** 工作台查看全部事项或随时让我接管任务。",
                     isStreaming: true
                 )
             }
@@ -663,13 +732,35 @@ struct OrbitalPairingView: View {
 
     private func dockViaManualLan() async {
         errorMessage = nil
+        relayTestMessage = nil
         stage = .docking(hostLabel: store.lanHostInput)
         await store.connectAndSync()
         if store.routeKind != .disconnected {
             await triggerSuccessRitual(hostLabel: store.hostDisplayName)
         } else {
             stage = .orbitalField
-            errorMessage = "无法访问 \(store.lanHostInput)/healthz。"
+            errorMessage = store.lastErrorBanner ?? "无法访问 \(store.lanHostInput)/healthz。"
+        }
+    }
+
+    private func dockViaManualRelay() async {
+        errorMessage = nil
+        relayTestMessage = nil
+        let label = manualHostDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        stage = .docking(hostLabel: label.isEmpty ? manualRelayOrigin : label)
+        let result = await store.connectPlainRelay(
+            relayOrigin: manualRelayOrigin,
+            hostDeviceId: manualHostDeviceId,
+            secretOrToken: manualRelaySecret
+        )
+        if result.ok {
+            relayTestMessage = "已通过双层设备校验（\(store.routeKind.label)）"
+            await triggerSuccessRitual(hostLabel: store.hostDisplayName)
+        } else {
+            stage = .orbitalField
+            let msg = result.errorMessage ?? "无法连通裸 IP 中继或设备校验未通过。"
+            relayTestMessage = msg
+            errorMessage = msg
         }
     }
 

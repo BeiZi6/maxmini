@@ -293,16 +293,48 @@ final class AppStore {
         }
     }
 
+    func connectPlainRelay(relayOrigin: String, hostDeviceId: String, secretOrToken: String) async -> (ok: Bool, errorMessage: String?) {
+        let normalizedOrigin = MaxminiPairingLink.normalizeRelayOrigin(relayOrigin)
+        let cleanHostId = hostDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSecret = secretOrToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedOrigin.isEmpty, !cleanHostId.isEmpty, !cleanSecret.isEmpty else {
+            return (false, "请填写完整的中继地址、宿主机 ID 与配对密钥/令牌。")
+        }
+        let link = MaxminiPairingLink(
+            primaryRelayOrigin: normalizedOrigin,
+            backupRelayOrigin: pairingLink?.backupRelayOrigin,
+            hostDeviceId: cleanHostId,
+            pairingSecretB64Url: cleanSecret,
+            lanAddress: pairingLink?.lanAddress ?? (lanHostInput.isEmpty ? nil : lanHostInput),
+            tailscaleAddress: pairingLink?.tailscaleAddress,
+            shortCode: pairingLink?.shortCode
+        )
+        pairingLink = link
+        UserDefaults.standard.set(link.toConnectURI(), forKey: "maxmini.pairingLink")
+        await connectAndSync()
+        if routeKind != .disconnected {
+            return (true, nil)
+        }
+        return (false, lastErrorBanner ?? "无法连通裸 IP 中继或设备校验未通过。")
+    }
+
     func connectAndSync() async {
         personaActivity = .thinking
+        lastErrorBanner = nil
         UserDefaults.standard.set(lanHostInput, forKey: "maxmini.lanHostURL")
         let url = URL(string: lanHostInput.trimmingCharacters(in: .whitespacesAndNewlines))
-        await client.configure(lanURL: url, pairing: pairingLink)
+        let deviceName = UIDevice.current.name
+        await client.configure(lanURL: url, pairing: pairingLink, clientName: deviceName)
         let route = await client.probeAndConnect()
         routeKind = route
 
         guard route != .disconnected else {
-            personaActivity = .idle
+            if let authErr = await client.latestAuthError() {
+                lastErrorBanner = authErr
+                personaActivity = .attention
+            } else {
+                personaActivity = .idle
+            }
             return
         }
 
@@ -358,8 +390,17 @@ final class AppStore {
 
     private func startEventLoop() {
         eventsTask?.cancel()
+        let currentRoute = routeKind
         eventsTask = Task { [weak self] in
             guard let self else { return }
+            if currentRoute == .primaryVPSRelay || currentRoute == .backupWorkersRelay {
+                let stream = await self.client.openRelayEventsStream(afterSeq: self.cursorSeq)
+                for await raw in stream {
+                    guard !Task.isCancelled else { break }
+                    await self.processEventFrame(raw)
+                }
+                return
+            }
             guard let ws = await self.client.openEventsWebSocket(afterSeq: self.cursorSeq) else { return }
             while !Task.isCancelled {
                 do {
