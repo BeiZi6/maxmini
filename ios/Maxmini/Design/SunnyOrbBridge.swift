@@ -27,8 +27,10 @@ struct SunnyOrbView: View {
         }
     }
 
+    private static let isUIAuditMode = ProcessInfo.processInfo.arguments.contains("--ui-audit-fixture")
+
     private var effectivePaused: Bool {
-        paused || orbState == .idle || orbState == .done || orbState == .error
+        Self.isUIAuditMode || paused || orbState == .idle || orbState == .done || orbState == .error
     }
 
     private var speed: Double {
