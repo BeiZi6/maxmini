@@ -1,0 +1,16 @@
+# Append this block to your existing Caddyfile using an IN-PLACE write (e.g. `tee`),
+# NEVER `mv` or `sed -i` if Caddy mounts the Caddyfile as a single-file :ro bind-mount.
+# Always run `docker exec <caddy> caddy validate --config /etc/caddy/Caddyfile` before reload.
+#
+# Replace `relay.example.com` with your confirmed relay subdomain.
+relay.example.com {
+    reverse_proxy 127.0.0.1:18787 {
+        flush_interval -1
+        transport http {
+            read_buffer 65536
+            write_buffer 65536
+            read_timeout 0
+            write_timeout 0
+        }
+    }
+}

@@ -1,0 +1,41 @@
+# Third-Party Notices and License Attributions
+
+Maxmini incorporates, integrates with, or derives compatible open-source components from the following projects. All upstream copyright notices and license conditions are preserved below.
+
+---
+
+## 1. MiniMax-AI/minimax-code (v0.8.5)
+- **Repository**: https://github.com/MiniMax-AI/minimax-code
+- **Reference Commit**: `83d6ef829e`
+- **License**: MIT License (`packages/local-runtime-v2`, `packages/local-runtime`, `packages/harness`, `packages/agent-tools`, `packages/shared`); Apache License 2.0 (`sandbox-runtime`)
+- **Usage in Maxmini**: Open-source AI Harness, Bunny Coordinator, `bunny.sqlite` 15-table storage contract, Spaces/Worklines, Assignments, Working-State ledger, Permissions, Questionnaires (`ask_user`), and Deliverables catalog.
+
+## 2. yetone/alma
+- **Repository**: https://github.com/yetone/alma
+- **Reference Commit**: `2cdc8866e5`
+- **License**: MIT License
+- **Usage in Maxmini**: Clean-room-adapted remote desktop architecture, E2E cryptographic model, and iOS 26.0+ native client base (fully rebranded as Maxmini; original avatars, anime assets, and non-MIT optional dependencies excluded).
+- **Excluded Dependencies**: `Strudel` (AGPL-3.0) and `elkjs` (EPL-2.0) are strictly excluded and verified absent by automated compliance gates.
+
+## 3. yetone/alma-relay
+- **Repository**: https://github.com/yetone/alma-relay
+- **License**: MIT License
+- **Usage in Maxmini**: Dual-deployment zero-knowledge E2E relay design (`services/maxmini-relay`), supporting both self-hosted Docker and Cloudflare Workers Durable Objects with WebSocket Hibernation.
+
+## 4. Jakubantalik/Libraries.dev — ThinkingOrbsKit
+- **Repository**: https://github.com/Jakubantalik/Libraries.dev
+- **Reference Commit**: `3ea7a872c6`
+- **License**: MIT License
+- **Usage in Maxmini**: Nine-state dot-matrix thinking orb animation system (`ThinkingOrbsKit`) for Sunny status headers and active workbench sub-task rows in the iOS 26.0+ client.
+
+## 5. Jakubantalik/Libraries.dev — DistortionWavesKit
+- **Repository**: https://github.com/Jakubantalik/Libraries.dev
+- **Reference Commit**: `3ea7a872c6`
+- **License**: MIT License
+- **Usage in Maxmini**: Metal distortion wave transition effect (`DistortionWavesKit`) for iOS 26.0+ transitions and opaque approval card surfaces.
+
+---
+
+## Clean-Room & Exclusion Policy
+- **Zero Proprietary Code**: Maxmini contains **zero source code, binaries, schemas, or assets** from proprietary or non-commercial repositories (including `challmy/Sharkode`, licensed under Personal Non-Commercial License v1.0). All frame-epoch geometry guards (`epochId`), ordered non-replayable input acknowledgments (`InputAckLane`), and IME pre-edit protocols in Maxmini are independently designed and implemented from scratch.
+- **Zero Copyleft Contamination**: No AGPL-3.0 (`Strudel`) or EPL-2.0 (`elkjs`) packages or source files are included.

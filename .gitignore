@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build artifacts
+dist/
+build/
+*.tsbuildinfo
+*.ipa
+*.xcarchive
+
+# Local runtime & SQLite databases
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.maxmini-data/
+.tmp/
+
+# Python temporary environments
+.venv*/
+__pycache__/
+*.pyc
+
+# Secrets & local env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.mobileprovision
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json

@@ -1,0 +1,14 @@
+services:
+  maxmini-relay:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: maxmini-relay
+    restart: unless-stopped
+    environment:
+      MAXMINI_RELAY_HOST: "0.0.0.0"
+      MAXMINI_RELAY_PORT: "8787"
+      MAXMINI_RELAY_ROLE: "primary"
+    ports:
+      # Strictly bind loopback port 18787; never touch :80 or :443 on shared production hosts.
+      - "127.0.0.1:18787:8787"

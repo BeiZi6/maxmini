@@ -1,0 +1,19 @@
+{
+  "name": "@maxmini/host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "start": "node dist/packages/maxmini-host/src/index.js",
+    "test": "tsc && node --test dist/packages/maxmini-host/test/*.test.js"
+  },
+  "dependencies": {
+    "@maxmini/relay": "workspace:*",
+    "ws": "^8.18.1"
+  }
+}

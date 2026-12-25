@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maxmini.local/protocol/screen-ws.schema.json",
+  "title": "Maxmini /ws/screen Remote Desktop Control & FrameFlow Schema",
+  "version": "1.0.0",
+  "description": "Clean-room FrameFlow, epochId geometry binding (display vs window coordinate spaces), InputAckLane (3500ms timeout), Unicode IME text_commit, key_chord, and WebRTC signaling contract.",
+  "$defs": {
+    "TargetDescriptor": {
+      "type": "object",
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["display", "window"] },
+        "id": { "type": ["integer", "string"] },
+        "appName": { "type": "string" },
+        "title": { "type": "string" }
+      }
+    },
+    "StatusFrame": {
+      "type": "object",
+      "required": ["type", "epochId", "target", "sourceSize", "secureDesktop", "cursorHiddenInStream", "codecs"],
+      "properties": {
+        "type": { "const": "status" },
+        "epochId": { "type": "integer", "minimum": 1 },
+        "target": { "$ref": "#/$defs/TargetDescriptor" },
+        "sourceSize": {
+          "type": "object",
+          "required": ["w", "h", "scale"],
+          "properties": {
+            "w": { "type": "integer", "minimum": 1 },
+            "h": { "type": "integer", "minimum": 1 },
+            "scale": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "secureDesktop": { "type": "boolean" },
+        "cursorHiddenInStream": { "type": "boolean" },
+        "codecs": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["video/H265", "video/H264", "image/jpeg"] }
+        }
+      }
+    },
+    "PointerInput": {
+      "type": "object",
+      "required": ["type", "seq", "epochId", "action", "x", "y"],
+      "properties": {
+        "type": { "const": "pointer" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "epochId": { "type": "integer", "minimum": 1 },
+        "action": { "type": "string", "enum": ["move", "down", "up", "click", "double_click", "right_click", "scroll"] },
+        "x": { "type": "number", "minimum": 0, "maximum": 1 },
+        "y": { "type": "number", "minimum": 0, "maximum": 1 },
+        "dx": { "type": "number" },
+        "dy": { "type": "number" }
+      }
+    },
+    "TextCommitInput": {
+      "type": "object",
+      "required": ["type", "seq", "epochId", "text"],
+      "properties": {
+        "type": { "const": "text_commit" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "epochId": { "type": "integer", "minimum": 1 },
+        "text": { "type": "string", "minLength": 1 }
+      }
+    },
+    "KeyChordInput": {
+      "type": "object",
+      "required": ["type", "seq", "epochId", "key", "mods"],
+      "properties": {
+        "type": { "const": "key_chord" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "epochId": { "type": "integer", "minimum": 1 },
+        "key": { "type": "string", "minLength": 1 },
+        "mods": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["cmd", "ctrl", "alt", "shift"] }
+        }
+      }
+    },
+    "InputAck": {
+      "type": "object",
+      "required": ["type", "seq"],
+      "properties": {
+        "type": { "const": "input_ack" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "dropped": { "type": "string", "enum": ["epoch_mismatch", "secure_desktop_blocked", "timeout"] },
+        "currentEpochId": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "Heartbeat": {
+      "type": "object",
+      "required": ["type", "t"],
+      "properties": {
+        "type": { "type": "string", "enum": ["ping", "pong"] },
+        "t": { "type": "integer" }
+      }
+    }
+  }
+}

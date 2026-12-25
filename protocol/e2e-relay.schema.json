@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maxmini.local/protocol/e2e-relay.schema.json",
+  "title": "Maxmini __maxmini_e2e__ Handshake & Dual-Relay Contract",
+  "version": "1.0.0",
+  "pairingDeepLinkFormat": "maxmini://connect?u=<primary_vps_relay_origin>&u2=<cf_workers_backup_origin>&id=<host_device_id>&k=<256bit_base64url_secret>&lan=<lan_ip:port>&ts=<tailscale_ip:port>&v=1",
+  "kdfInfoPrefix": "maxmini-e2e-v1",
+  "aeadAlgorithm": "AES-256-GCM",
+  "$defs": {
+    "InitiatorHi": {
+      "type": "object",
+      "required": ["marker", "type", "v", "deviceId", "epk_i", "n_i"],
+      "properties": {
+        "marker": { "const": "__maxmini_e2e__" },
+        "type": { "const": "hi" },
+        "v": { "const": 1 },
+        "deviceId": { "type": "string" },
+        "epk_i": { "type": "string", "description": "Base64url X25519 SPKI public key" },
+        "n_i": { "type": "string", "description": "Base64url 16-byte initiator nonce" }
+      }
+    },
+    "ResponderHi": {
+      "type": "object",
+      "required": ["marker", "type", "v", "hostName", "stewardName", "epk_r", "n_r", "cr"],
+      "properties": {
+        "marker": { "const": "__maxmini_e2e__" },
+        "type": { "const": "hi" },
+        "v": { "const": 1 },
+        "hostName": { "type": "string" },
+        "stewardName": { "const": "Sunny" },
+        "epk_r": { "type": "string" },
+        "n_r": { "type": "string" },
+        "cr": { "type": "string", "description": "HMAC-SHA256(K_confirm, 'responder' || transcript)" }
+      }
+    },
+    "InitiatorOk": {
+      "type": "object",
+      "required": ["marker", "type", "ci"],
+      "properties": {
+        "marker": { "const": "__maxmini_e2e__" },
+        "type": { "const": "ok" },
+        "ci": { "type": "string", "description": "HMAC-SHA256(K_confirm, 'initiator' || transcript)" }
+      }
+    },
+    "EncryptedEnvelope": {
+      "type": "object",
+      "required": ["marker", "type", "nonce", "ct", "tag"],
+      "properties": {
+        "marker": { "const": "__maxmini_e2e__" },
+        "type": { "const": "data" },
+        "nonce": { "type": "integer", "minimum": 1, "description": "Strictly monotonic 64-bit sequence counter" },
+        "ct": { "type": "string", "description": "Base64url ciphertext" },
+        "tag": { "type": "string", "description": "Base64url 16-byte GCM auth tag" }
+      }
+    }
+  }
+}

@@ -1,0 +1,630 @@
+/**
+ * Maxmini Host HTTP REST + WebSocket Router (bound strictly to 127.0.0.1 by default).
+ * Exposes:
+ *   - Direct Sunny / Bunny APIs (`/api/v1/bunny/*`)
+ *   - Native mobile route mapping (`/api/v1/host/routes`, files, terminal stub)
+ *   - Unified incremental event stream (`WS /ws/bunny/events?afterSeq=` with 4,096 ring buffer)
+ *   - Screen control contract proxy (`WS /ws/screen` with `epochId` geometry guard & `InputAckLane`)
+ */
+
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { WebSocketServer, WebSocket } from "ws";
+import {
+  MAXMINI_STEWARD_NAME,
+  type AskQuestionnaireReplyAnswer,
+  type AssignmentState,
+  type BunnyEventFrame,
+  type PermissionDecision,
+  type ScreenInputAckFrame,
+  type ScreenStatusFrame,
+  type WorkingStateKind,
+} from "../../../protocol/types.js";
+import type { MaxminiHostStore } from "./db/host-store.js";
+import type { MaxminiRealtimeOutlet, OutboundChannelAdapter, OutboundMessageEnvelope } from "./realtime-outlet.js";
+import { LocalBunnyRuntimeBridge, SpaceContextConflictError } from "./runtime-bridge.js";
+import { WorkbenchProjector } from "./workbench-projector.js";
+
+const RING_BUFFER_CAPACITY = 4096;
+
+export interface MaxminiHostServerOptions {
+  host?: string;
+  port?: number;
+  bridge: LocalBunnyRuntimeBridge;
+  hostStore: MaxminiHostStore;
+  projector: WorkbenchProjector;
+  outlet: MaxminiRealtimeOutlet;
+  workspaceRoot?: string;
+}
+
+export class MaxminiHostServer {
+  readonly bridge: LocalBunnyRuntimeBridge;
+  readonly hostStore: MaxminiHostStore;
+  readonly projector: WorkbenchProjector;
+  readonly outlet: MaxminiRealtimeOutlet;
+
+  private readonly hostBind: string;
+  private readonly portBind: number;
+  private readonly workspaceRoot: string;
+  private readonly server: http.Server;
+  private readonly eventsWss: WebSocketServer;
+  private readonly screenWss: WebSocketServer;
+
+  private seq = 0;
+  private readonly ringBuffer: BunnyEventFrame[] = [];
+  private screenEpochId = 1;
+  private screenStatus: ScreenStatusFrame = {
+    type: "status",
+    epochId: 1,
+    target: { kind: "display", id: 0, appName: "Desktop", title: "Primary Display" },
+    sourceSize: { w: 1920, h: 1080, scale: 1.0 },
+    secureDesktop: false,
+    cursorHiddenInStream: true,
+    codecs: ["video/H265", "video/H264", "image/jpeg"],
+  };
+
+  constructor(options: MaxminiHostServerOptions) {
+    this.hostBind = options.host ?? "127.0.0.1";
+    this.portBind = options.port ?? 0;
+    this.bridge = options.bridge;
+    this.hostStore = options.hostStore;
+    this.projector = options.projector;
+    this.outlet = options.outlet;
+    this.workspaceRoot = options.workspaceRoot ?? process.cwd();
+
+    this.server = http.createServer((req, res) => {
+      void this.handleHttpRequest(req, res);
+    });
+    this.eventsWss = new WebSocketServer({ noServer: true });
+    this.screenWss = new WebSocketServer({ noServer: true });
+
+    this.server.on("upgrade", (req, socket, head) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/ws/bunny/events") {
+        this.eventsWss.handleUpgrade(req, socket, head, (ws) => this.handleEventsWs(ws, url));
+      } else if (url.pathname === "/ws/screen") {
+        this.screenWss.handleUpgrade(req, socket, head, (ws) => this.handleScreenWs(ws));
+      } else {
+        socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+        socket.destroy();
+      }
+    });
+
+    this.outlet.registerChannel(this.createIosStreamAdapter());
+    this.wireRuntimeEvents();
+  }
+
+  get currentSeq(): number {
+    return this.seq;
+  }
+
+  private createIosStreamAdapter(): OutboundChannelAdapter {
+    return {
+      channelId: "ios_stream",
+      sendMessage: async (msg: OutboundMessageEnvelope) => {
+        this.bridge.appendMessage({
+          id: `msg_${msg.toolCallId}_${msg.segmentIndex}`,
+          sessionId: msg.sessionId,
+          turnId: msg.turnId,
+          role: "assistant",
+          stewardName: MAXMINI_STEWARD_NAME,
+          markdown: msg.markdown,
+          createdAtMs: Date.now(),
+        });
+        this.publishEvent(
+          "bunny.message.committed",
+          {
+            sessionId: msg.sessionId,
+            turnId: msg.turnId,
+            toolCallId: msg.toolCallId,
+            segmentIndex: msg.segmentIndex,
+            role: "assistant",
+            stewardName: MAXMINI_STEWARD_NAME,
+            markdown: msg.markdown,
+            quoteQuestion: msg.quoteQuestion ?? false,
+            endTurn: msg.endTurn,
+            linkedTaskIds: msg.linkedTaskIds ?? [],
+          },
+          `${msg.sessionId}:${msg.turnId}:${msg.toolCallId}:${msg.segmentIndex}`
+        );
+      },
+      sendDeliverables: async ({ sessionId, turnId, deliverables }) => {
+        this.publishEvent("bunny.deliverables.attached", {
+          sessionId,
+          turnId,
+          deliverables,
+        });
+      },
+      typing: {
+        start: (sessionId, turnId) => {
+          this.publishEvent("bunny.typing", { sessionId, turnId, active: true });
+        },
+        end: (sessionId, turnId) => {
+          this.publishEvent("bunny.typing", { sessionId, turnId, active: false });
+        },
+      },
+    };
+  }
+
+  private wireRuntimeEvents(): void {
+    this.bridge.on("workline.updated", ({ spaceId }: { spaceId: string }) => {
+      const card = this.projector.projectSpaceCard(spaceId);
+      if (card) {
+        this.publishEvent("bunny.workbench.space_updated", { space: card });
+      }
+    });
+    this.bridge.on("assignment.updated", (task) => {
+      const node = this.projector.projectTaskNode(task);
+      this.publishEvent("bunny.workbench.task_updated", { spaceId: task.spaceId, task: node });
+      if (task.spaceId) {
+        const card = this.projector.projectSpaceCard(task.spaceId);
+        if (card) this.publishEvent("bunny.workbench.space_updated", { space: card });
+      }
+    });
+    this.bridge.on("artifact.recorded", (artifact) => {
+      const task = this.bridge.getAssignment(artifact.sessionId);
+      if (task) {
+        this.publishEvent("bunny.workbench.task_updated", {
+          spaceId: task.spaceId,
+          task: this.projector.projectTaskNode(task),
+        });
+      }
+    });
+    this.bridge.on("permission.ask", (req) => {
+      this.publishEvent("bunny.permission.ask", req);
+    });
+    this.bridge.on("permission.resolved", (res) => {
+      this.publishEvent("bunny.permission.resolved", res);
+    });
+    this.bridge.on("questionnaire.ask", (q) => {
+      this.publishEvent("bunny.questionnaire.ask", q);
+    });
+    this.bridge.on("questionnaire.state", (state) => {
+      this.publishEvent("bunny.questionnaire.state", state);
+    });
+  }
+
+  publishEvent<T extends Record<string, unknown>>(
+    type: BunnyEventFrame<T>["type"],
+    payload: T,
+    idempotencyKey?: string
+  ): BunnyEventFrame<T> {
+    this.seq += 1;
+    const frame: BunnyEventFrame<T> = {
+      seq: this.seq,
+      ts: Date.now(),
+      type,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+      payload,
+    };
+    this.ringBuffer.push(frame as BunnyEventFrame);
+    if (this.ringBuffer.length > RING_BUFFER_CAPACITY) {
+      this.ringBuffer.shift();
+    }
+    const raw = JSON.stringify(frame);
+    for (const ws of this.eventsWss.clients) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(raw);
+      }
+    }
+    return frame;
+  }
+
+  publishMessageDelta(sessionId: string, turnId: string, deltaText: string): BunnyEventFrame {
+    return this.publishEvent("bunny.message.delta", {
+      sessionId,
+      turnId,
+      stewardName: MAXMINI_STEWARD_NAME,
+      deltaText,
+    });
+  }
+
+  bumpScreenEpoch(next: Partial<Omit<ScreenStatusFrame, "type" | "epochId">>): ScreenStatusFrame {
+    this.screenEpochId += 1;
+    this.screenStatus = {
+      ...this.screenStatus,
+      ...next,
+      type: "status",
+      epochId: this.screenEpochId,
+    };
+    const raw = JSON.stringify(this.screenStatus);
+    for (const ws of this.screenWss.clients) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(raw);
+    }
+    return this.screenStatus;
+  }
+
+  private handleEventsWs(ws: WebSocket, url: URL): void {
+    const afterSeqParam = url.searchParams.get("afterSeq");
+    if (afterSeqParam !== null) {
+      const afterSeq = Number(afterSeqParam);
+      if (Number.isFinite(afterSeq) && afterSeq >= 0 && afterSeq < this.seq) {
+        const oldestSeq = this.ringBuffer[0]?.seq ?? this.seq;
+        if (afterSeq > 0 && afterSeq < oldestSeq - 1) {
+          ws.send(
+            JSON.stringify({
+              seq: this.seq,
+              ts: Date.now(),
+              type: "bunny.seq_expired",
+              payload: { requestedAfterSeq: afterSeq, oldestAvailableSeq: oldestSeq, currentSeq: this.seq },
+            })
+          );
+        } else {
+          for (const frame of this.ringBuffer) {
+            if (frame.seq > afterSeq) {
+              ws.send(JSON.stringify(frame));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private handleScreenWs(ws: WebSocket): void {
+    ws.send(JSON.stringify(this.screenStatus));
+    ws.on("message", (raw) => {
+      const text = typeof raw === "string" ? raw : raw.toString("utf8");
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (msg.type === "ping") {
+        ws.send(JSON.stringify({ type: "pong", t: msg.t ?? Date.now() }));
+        return;
+      }
+      if (msg.type === "pointer" || msg.type === "text_commit" || msg.type === "key_chord") {
+        const seq = Number(msg.seq ?? 0);
+        const epochId = Number(msg.epochId ?? -1);
+        if (epochId !== this.screenEpochId) {
+          const ack: ScreenInputAckFrame = {
+            type: "input_ack",
+            seq,
+            dropped: "epoch_mismatch",
+            currentEpochId: this.screenEpochId,
+          };
+          ws.send(JSON.stringify(ack));
+          return;
+        }
+        const ack: ScreenInputAckFrame = { type: "input_ack", seq };
+        ws.send(JSON.stringify(ack));
+      }
+    });
+  }
+
+  private async readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+    }
+    if (chunks.length === 0) return {};
+    const raw = Buffer.concat(chunks).toString("utf8").trim();
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, unknown>;
+  }
+
+  private sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+    res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify(body));
+  }
+
+  private async handleHttpRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const method = req.method ?? "GET";
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const pathname = url.pathname;
+
+    try {
+      if (method === "GET" && pathname === "/healthz") {
+        this.sendJson(res, 200, {
+          ok: true,
+          service: "maxmini-host",
+          stewardName: MAXMINI_STEWARD_NAME,
+          channels: this.outlet.listChannels(),
+          cursorSeq: this.seq,
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/host/routes") {
+        this.sendJson(res, 200, {
+          stewardName: MAXMINI_STEWARD_NAME,
+          directChannelPrimary: true,
+          fallbackChannels: this.outlet.listChannels().filter((c) => c !== "ios_stream"),
+          routes: {
+            bootstrap: "/api/v1/bunny/bootstrap",
+            workbench: "/api/v1/bunny/workbench",
+            spaces: "/api/v1/bunny/spaces",
+            workingState: "/api/v1/bunny/working-state",
+            assignments: "/api/v1/bunny/assignments",
+            messages: "/api/v1/bunny/sessions/:sessionId/messages",
+            permissionsReply: "/api/v1/bunny/permissions/reply",
+            questionnaireReply: "/api/v1/bunny/questionnaires/:requestId/reply",
+            artifacts: "/api/v1/bunny/artifacts",
+            files: "/api/v1/host/files",
+            terminal: "/api/v1/host/terminal/sessions",
+            eventsWs: "/ws/bunny/events",
+            screenWs: "/ws/screen",
+          },
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/host/files") {
+        const rel = url.searchParams.get("dir") ?? "";
+        const resolved = path.resolve(this.workspaceRoot, rel);
+        if (!resolved.startsWith(path.resolve(this.workspaceRoot))) {
+          this.sendJson(res, 403, { error: "path_outside_workspace" });
+          return;
+        }
+        const entries = fs.existsSync(resolved)
+          ? fs.readdirSync(resolved, { withFileTypes: true }).map((e) => ({
+              name: e.name,
+              kind: e.isDirectory() ? "dir" : "file",
+            }))
+          : [];
+        this.sendJson(res, 200, { dir: rel, entries });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/bunny/bootstrap") {
+        this.sendJson(res, 200, {
+          stewardName: MAXMINI_STEWARD_NAME,
+          mainSessionId: this.bridge.mainSessionId,
+          permissionMode: this.bridge.permissionMode,
+          activeModels: this.bridge.activeModels,
+          workbench: this.projector.snapshot(this.seq),
+          pendingPermissions: this.bridge.listPendingPermissions(),
+          pendingQuestionnaires: this.bridge.listPendingQuestionnaires(),
+          cursorSeq: this.seq,
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/bunny/workbench") {
+        this.sendJson(res, 200, this.projector.snapshot(this.seq));
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/bunny/spaces") {
+        this.sendJson(res, 200, { spaces: this.bridge.listSpaces() });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/bunny/spaces") {
+        const body = await this.readJsonBody(req);
+        if (typeof body.name !== "string" || !body.name.trim()) {
+          this.sendJson(res, 400, { error: "name_required" });
+          return;
+        }
+        const space = this.bridge.createSpace({
+          name: body.name.trim(),
+          goal: typeof body.goal === "string" ? body.goal : "",
+          uiColor: typeof body.uiColor === "string" ? body.uiColor : null,
+          projects: Array.isArray(body.projects) ? (body.projects as string[]) : [],
+          initialContextMd: typeof body.initialContextMd === "string" ? body.initialContextMd : undefined,
+        });
+        this.sendJson(res, 201, space);
+        return;
+      }
+
+      const spacePatchMatch = /^\/api\/v1\/bunny\/spaces\/([^/]+)$/.exec(pathname);
+      if (method === "PATCH" && spacePatchMatch) {
+        const body = await this.readJsonBody(req);
+        const updated = this.bridge.updateSpace(decodeURIComponent(spacePatchMatch[1]!), {
+          name: typeof body.name === "string" ? body.name : undefined,
+          goal: typeof body.goal === "string" ? body.goal : undefined,
+          uiColor: body.uiColor === null || typeof body.uiColor === "string" ? body.uiColor : undefined,
+          projects: Array.isArray(body.projects) ? (body.projects as string[]) : undefined,
+        });
+        if (!updated) {
+          this.sendJson(res, 404, { error: "space_not_found" });
+          return;
+        }
+        this.sendJson(res, 200, updated);
+        return;
+      }
+
+      const ctxMatch = /^\/api\/v1\/bunny\/spaces\/([^/]+)\/context$/.exec(pathname);
+      if (ctxMatch) {
+        const spaceId = decodeURIComponent(ctxMatch[1]!);
+        if (method === "GET") {
+          this.sendJson(res, 200, this.bridge.readSpaceContext(spaceId));
+          return;
+        }
+        if (method === "PUT") {
+          const body = await this.readJsonBody(req);
+          if (typeof body.content !== "string" || typeof body.expectedRevision !== "number") {
+            this.sendJson(res, 400, { error: "content_and_expectedRevision_required" });
+            return;
+          }
+          const updated = this.bridge.writeSpaceContext(spaceId, body.content, body.expectedRevision);
+          this.sendJson(res, 200, updated);
+          return;
+        }
+      }
+
+      if (method === "GET" && pathname === "/api/v1/bunny/working-state") {
+        this.sendJson(res, 200, { entries: this.bridge.listWorkingState() });
+        return;
+      }
+      if (method === "POST" && pathname === "/api/v1/bunny/working-state") {
+        const body = await this.readJsonBody(req);
+        const entry = this.bridge.addWorkingState(
+          (body.kind as WorkingStateKind) ?? "constraint",
+          String(body.content ?? "")
+        );
+        this.sendJson(res, 201, entry);
+        return;
+      }
+      const wsDelMatch = /^\/api\/v1\/bunny\/working-state\/([^/]+)$/.exec(pathname);
+      if (method === "DELETE" && wsDelMatch) {
+        const closed = this.bridge.closeWorkingState(decodeURIComponent(wsDelMatch[1]!));
+        this.sendJson(res, closed ? 200 : 404, { closed });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/bunny/assignments") {
+        const spaceId = url.searchParams.get("spaceId") ?? undefined;
+        const state = (url.searchParams.get("state") ?? undefined) as AssignmentState | undefined;
+        this.sendJson(res, 200, { assignments: this.bridge.listAssignments({ spaceId, state }) });
+        return;
+      }
+
+      const assignStopMatch = /^\/api\/v1\/bunny\/assignments\/([^/]+)\/stop$/.exec(pathname);
+      if (method === "POST" && assignStopMatch) {
+        const stopped = this.bridge.stopAssignment(decodeURIComponent(assignStopMatch[1]!));
+        this.sendJson(res, stopped ? 200 : 404, stopped ?? { error: "assignment_not_found" });
+        return;
+      }
+
+      const assignGetMatch = /^\/api\/v1\/bunny\/assignments\/([^/]+)$/.exec(pathname);
+      if (method === "GET" && assignGetMatch) {
+        const found = this.bridge.getAssignment(decodeURIComponent(assignGetMatch[1]!));
+        this.sendJson(res, found ? 200 : 404, found ?? { error: "assignment_not_found" });
+        return;
+      }
+
+      const sessMsgMatch = /^\/api\/v1\/bunny\/sessions\/([^/]+)\/messages$/.exec(pathname);
+      if (sessMsgMatch) {
+        const sessionId = decodeURIComponent(sessMsgMatch[1]!);
+        if (method === "GET") {
+          this.sendJson(res, 200, { sessionId, messages: this.bridge.listMessages(sessionId) });
+          return;
+        }
+        if (method === "POST") {
+          const body = await this.readJsonBody(req);
+          const clientMsgId = typeof body.clientMsgId === "string" ? body.clientMsgId : "";
+          const text = typeof body.text === "string" ? body.text : "";
+          if (!clientMsgId || !text.trim()) {
+            this.sendJson(res, 400, { error: "clientMsgId_and_text_required" });
+            return;
+          }
+          const cached = this.hostStore.getClientMessageIdempotency(clientMsgId);
+          if (cached) {
+            this.sendJson(res, 200, { ...cached, deduplicated: true });
+            return;
+          }
+          const result = this.bridge.enqueueUserMessage({
+            sessionId,
+            clientMsgId,
+            text,
+            spaceId: typeof body.spaceId === "string" ? body.spaceId : undefined,
+            attachments: Array.isArray(body.attachments) ? (body.attachments as Array<{ name: string }>) : undefined,
+          });
+          const responsePayload = { accepted: true, deduplicated: false, ...result };
+          this.hostStore.saveClientMessageIdempotency(clientMsgId, sessionId, responsePayload);
+          this.sendJson(res, 202, responsePayload);
+          return;
+        }
+      }
+
+      if (method === "POST" && pathname === "/api/v1/bunny/permissions/reply") {
+        const body = await this.readJsonBody(req);
+        const requestIds = Array.isArray(body.requestIds) ? (body.requestIds as string[]) : [];
+        const decision = body.decision as PermissionDecision;
+        if (requestIds.length === 0 || !["allowOnce", "allowAlways", "deny"].includes(decision)) {
+          this.sendJson(res, 400, { error: "invalid_permission_reply" });
+          return;
+        }
+        const result = this.bridge.replyPermissions(requestIds, decision);
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      const qReplyMatch = /^\/api\/v1\/bunny\/questionnaires\/([^/]+)\/reply$/.exec(pathname);
+      if (method === "POST" && qReplyMatch) {
+        const body = await this.readJsonBody(req);
+        const ok = this.bridge.replyQuestionnaire(
+          decodeURIComponent(qReplyMatch[1]!),
+          (body.answers as AskQuestionnaireReplyAnswer[]) ?? [],
+          typeof body.submittedAt === "number" ? body.submittedAt : Date.now()
+        );
+        this.sendJson(res, ok ? 200 : 404, { ok });
+        return;
+      }
+
+      const qDismissMatch = /^\/api\/v1\/bunny\/questionnaires\/([^/]+)\/dismiss$/.exec(pathname);
+      if (method === "POST" && qDismissMatch) {
+        const ok = this.bridge.dismissQuestionnaire(decodeURIComponent(qDismissMatch[1]!));
+        this.sendJson(res, ok ? 200 : 404, { ok });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/bunny/artifacts") {
+        const spaceId = url.searchParams.get("spaceId") ?? undefined;
+        const sessionId = url.searchParams.get("sessionId") ?? undefined;
+        const artifacts = this.bridge.listArtifacts({ spaceId, sessionId });
+        this.sendJson(res, 200, { artifacts, nextCursor: null });
+        return;
+      }
+
+      const artContentMatch = /^\/api\/v1\/bunny\/artifacts\/([^/]+)\/content$/.exec(pathname);
+      if (method === "GET" && artContentMatch) {
+        const art = this.bridge.getArtifact(decodeURIComponent(artContentMatch[1]!));
+        if (!art || !fs.existsSync(art.path)) {
+          this.sendJson(res, 404, { error: "artifact_not_found" });
+          return;
+        }
+        const data = fs.readFileSync(art.path);
+        res.writeHead(200, {
+          "content-type": art.mimeType || "application/octet-stream",
+          "content-length": String(data.byteLength),
+        });
+        res.end(data);
+        return;
+      }
+
+      this.sendJson(res, 404, { error: "not_found", path: pathname });
+    } catch (err) {
+      if (err instanceof SpaceContextConflictError) {
+        this.sendJson(res, 409, {
+          error: "space_context_conflict",
+          expectedRevision: err.expectedRevision,
+          actualRevision: err.actualRevision,
+        });
+        return;
+      }
+      this.sendJson(res, 500, { error: err instanceof Error ? err.message : "internal_error" });
+    }
+  }
+
+  async listen(): Promise<{ host: string; port: number; origin: string; wsOrigin: string }> {
+    await new Promise<void>((resolve, reject) => {
+      this.server.once("error", reject);
+      this.server.listen(this.portBind, this.hostBind, () => {
+        this.server.off("error", reject);
+        resolve();
+      });
+    });
+    const addr = this.server.address();
+    const actualPort = typeof addr === "object" && addr ? addr.port : this.portBind;
+    return {
+      host: this.hostBind,
+      port: actualPort,
+      origin: `http://${this.hostBind}:${actualPort}`,
+      wsOrigin: `ws://${this.hostBind}:${actualPort}`,
+    };
+  }
+
+  async close(): Promise<void> {
+    for (const ws of this.eventsWss.clients) {
+      try {
+        ws.close(1001, "host_shutdown");
+      } catch {
+        // ignore
+      }
+    }
+    for (const ws of this.screenWss.clients) {
+      try {
+        ws.close(1001, "host_shutdown");
+      } catch {
+        // ignore
+      }
+    }
+    await new Promise<void>((resolve) => this.eventsWss.close(() => resolve()));
+    await new Promise<void>((resolve) => this.screenWss.close(() => resolve()));
+    await new Promise<void>((resolve) => this.server.close(() => resolve()));
+  }
+}
