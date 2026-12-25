@@ -68,7 +68,18 @@ struct OrbitalPairingView: View {
             }
             .onAppear {
                 prepareHaptics()
-                discovery.start()
+                if store.isUIAuditFixtureMode {
+                    discovery.discoveredHosts = store.auditSimulatedLanHosts
+                    discovery.statusNote = "Found \(store.auditSimulatedLanHosts.count) nearby host orbs on local Wi-Fi"
+                    if !store.auditInitialShortCode.isEmpty {
+                        shortCodeDigits = store.auditInitialShortCode
+                    }
+                    if store.auditExpandManualPairing {
+                        showManualPanel = true
+                    }
+                } else {
+                    discovery.start()
+                }
             }
             .onDisappear {
                 discovery.stop()
@@ -169,16 +180,16 @@ struct OrbitalPairingView: View {
                         .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.glass)
+                .accessibilityIdentifier("pairing.manualToggle")
             }
         }
         .padding(18)
         .background(MaxminiPalette.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .maxminiMarqueeGlow(
-            activity: promptCopied ? .listening : .idle,
-            cornerRadius: 22,
-            lineWidth: 2.0,
-            glowFalloff: 7.0
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(promptCopied ? MaxminiPalette.listeningGreen.opacity(0.45) : MaxminiPalette.cardBorder, lineWidth: 1)
         )
+        .accessibilityIdentifier("pairing.agentSetupCard")
     }
 
     private var orbitalGravityFieldCard: some View {
@@ -247,9 +258,10 @@ struct OrbitalPairingView: View {
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(MaxminiPalette.primaryText)
                                 .lineLimit(1)
-                                .padding(.horizontal, 6)
+                                .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(Color.black.opacity(0.65), in: Capsule())
+                                .background(MaxminiPalette.cardSurface.opacity(0.92), in: Capsule())
+                                .overlay(Capsule().stroke(MaxminiPalette.cardBorder, lineWidth: 0.75))
                         }
                     }
                     .buttonStyle(.plain)
@@ -301,12 +313,20 @@ struct OrbitalPairingView: View {
         .padding(18)
         .frame(maxWidth: .infinity)
         .background(MaxminiPalette.cardSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .maxminiMarqueeGlow(
-            activity: isDocking ? .thinking : (promptCopied ? .listening : .awaiting),
-            cornerRadius: 24,
-            lineWidth: 2.2,
-            glowFalloff: 8.5
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(MaxminiPalette.cardBorder, lineWidth: 1)
         )
+        .maxminiMarqueeGlow(
+            activity: isDocking ? .thinking : .idle,
+            isEnabled: store.marqueeOnSunnyThinking,
+            cornerRadius: 24,
+            lineWidth: 1.75,
+            glowFalloff: 6.5
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pairing.orbitalCard")
+        .accessibilityValue((isDocking && store.marqueeOnSunnyThinking) ? "marquee:active" : "marquee:idle")
     }
 
     private var qrScannerIsolatedCard: some View {

@@ -93,6 +93,7 @@ struct SmartScrollJumpButton: View {
                             }
                             .buttonStyle(.plain)
                             .maxminiFloatingGlass(in: Circle(), interactive: true)
+                            .accessibilityIdentifier("chat.scrollJump.up")
                             .accessibilityLabel("单击跳到回答开头，双击回到顶部")
                             .accessibilityHint("Click to jump to start of answer, double-click to jump to top")
                             .simultaneousGesture(
@@ -113,6 +114,7 @@ struct SmartScrollJumpButton: View {
                             }
                             .buttonStyle(.plain)
                             .maxminiFloatingGlass(in: Circle(), interactive: true)
+                            .accessibilityIdentifier("chat.scrollJump.down")
                             .accessibilityLabel("单击直达底部")
                             .accessibilityHint("Click to jump to bottom")
                             .simultaneousGesture(

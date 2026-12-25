@@ -91,12 +91,22 @@ struct RemoteDesktopView: View {
             handleHardwareKeyPress(press)
         }
         .onAppear {
-            if !ctrl.isConnected && store.routeKind != .disconnected {
+            if !ctrl.isConnected && store.routeKind != .disconnected && !store.isUIAuditFixtureMode {
                 ctrl.connect(store: store)
             }
             if let pending = store.pendingDesktopTargetHint {
                 store.pendingDesktopTargetHint = nil
                 ctrl.selectWindowMatching(hint: pending)
+            }
+            if store.isUIAuditFixtureMode {
+                if store.auditDesktopMagnifierDemo {
+                    pointerPos = CGPoint(x: 0.44, y: 0.42)
+                    magnifierTouchInView = CGPoint(x: 185, y: 215)
+                    showMagnifier = true
+                }
+                if store.auditDesktopIMEDemo {
+                    showSoftKeyboardBar = true
+                }
             }
         }
     }
@@ -164,6 +174,7 @@ struct RemoteDesktopView: View {
                         .frame(width: 32, height: 32)
                 }
                 .buttonStyle(.glass)
+                .accessibilityIdentifier("desktop.button.pointerMode")
                 .accessibilityLabel(pointerMode.rawValue)
 
                 // Privacy Curtain toggle (<200ms auto-restore watchdog on host)
@@ -175,13 +186,16 @@ struct RemoteDesktopView: View {
                         .frame(width: 32, height: 32)
                 }
                 .buttonStyle(.glass)
+                .accessibilityIdentifier("desktop.button.curtain")
                 .accessibilityLabel("Privacy Curtain")
 
                 // Soft keyboard Chinese IME toggle
                 Button {
                     withAnimation(.snappy) {
                         showSoftKeyboardBar.toggle()
-                        imeFocused = showSoftKeyboardBar
+                        if !store.isUIAuditFixtureMode {
+                            imeFocused = showSoftKeyboardBar
+                        }
                     }
                 } label: {
                     Image(systemName: showSoftKeyboardBar ? "keyboard.chevron.compact.down" : "keyboard")
@@ -189,6 +203,7 @@ struct RemoteDesktopView: View {
                         .frame(width: 32, height: 32)
                 }
                 .buttonStyle(.glass)
+                .accessibilityIdentifier("desktop.button.ime")
 
                 // Enter floating ScreenPIP in Sunny Chat
                 Button {
@@ -282,6 +297,7 @@ struct RemoteDesktopView: View {
                         normalizedPoint: pointerPos,
                         sourceSize: store.screenStatus.sourceSize
                     )
+                    .accessibilityIdentifier("desktop.magnifierLens")
                     .position(
                         x: min(max(magnifierTouchInView.x, 70), max(70, geo.size.width - 70)),
                         y: max(74, magnifierTouchInView.y - 92)

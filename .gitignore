@@ -15,6 +15,9 @@ build/
 *.sqlite-shm
 .maxmini-data/
 .tmp/
+.ui-audit-final/
+.ui-audit-round*/
+ui-audit-screenshots/
 
 # Python temporary environments
 .venv*/

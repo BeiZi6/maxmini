@@ -8,12 +8,14 @@ struct MaxminiApp: App {
         WindowGroup {
             RootView()
                 .environment(store)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(store.resolvedColorScheme)
                 .onOpenURL { url in
                     store.handleIncomingURL(url)
                 }
                 .task {
-                    await store.connectAndSync()
+                    if !store.isUIAuditFixtureMode {
+                        await store.connectAndSync()
+                    }
                 }
         }
     }

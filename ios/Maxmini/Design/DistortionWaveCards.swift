@@ -172,6 +172,7 @@ struct ApprovalWaveCard: View {
     let request: PendingPermissionDTO
     let onDecide: (String) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isApprovedReceipt = false
     @State private var decisionLabel = "Approved"
     @State private var buttonRect: CGRect = CGRect(x: 24, y: 240, width: 280, height: 48)
@@ -188,7 +189,7 @@ struct ApprovalWaveCard: View {
             isRevealed: isApprovedReceipt,
             source: buttonRect,
             style: waveStyle,
-            appearance: .dark
+            appearance: colorScheme == .dark ? .dark : .light
         ) {
             opaqueApprovalBody
         } revealed: {
@@ -205,6 +206,7 @@ struct ApprovalWaveCard: View {
                         isApprovedReceipt = true
                     }
                     .buttonStyle(.glass)
+                    .accessibilityIdentifier("approval.button.deny")
 
                     Button("Allow Once") {
                         decisionLabel = "Approved Once"
@@ -213,6 +215,7 @@ struct ApprovalWaveCard: View {
                     }
                     .buttonStyle(.glassProminent)
                     .tint(MaxminiPalette.iceBlue)
+                    .accessibilityIdentifier("approval.button.allowOnce")
 
                     Button("Always") {
                         decisionLabel = "Always Allowed"
@@ -220,6 +223,7 @@ struct ApprovalWaveCard: View {
                         isApprovedReceipt = true
                     }
                     .buttonStyle(.glass)
+                    .accessibilityIdentifier("approval.button.always")
                 }
                 .padding(.horizontal, 18)
                 .padding(.bottom, 18)

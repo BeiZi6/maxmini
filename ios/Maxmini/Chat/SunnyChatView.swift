@@ -23,6 +23,14 @@ struct SunnyChatView: View {
         store.messages.last(where: { $0.role == "assistant" })?.id ?? store.messages.last?.id
     }
 
+    private var composerMarqueeActivity: PersonaActivityState {
+        (store.isSunnyActivelyThinkingOrStreaming || optimizer.isOptimizing) ? .thinking : .idle
+    }
+
+    private var isComposerMarqueeActive: Bool {
+        store.marqueeOnSunnyThinking && composerMarqueeActivity.isMarqueeActive
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             MaxminiPalette.canvasBackground.ignoresSafeArea()
@@ -114,7 +122,21 @@ struct SunnyChatView: View {
                 floatingComposerBar
             }
         }
-        .sheet(isPresented: $showVoiceSheet) {
+        .onAppear {
+            if store.isUIAuditFixtureMode && store.auditPromptOptimizerPreview && draft.isEmpty {
+                let raw = "帮我把远程桌面放大镜和跑马灯开关都测一遍"
+                let rewritten = "目标：在 iOS 26 模拟器端到端验收 Maxmini 远程桌面放大镜、中文预编辑与两项独立跑马灯开关。\n要求：核对静止态零跑马灯常驻，并输出逐页高清截图对比报告。"
+                draft = rewritten
+                optimizer.setDemoUndoState(originalDraft: raw, optimizedDraft: rewritten)
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { showVoiceSheet || store.showVoiceInputSheet },
+            set: { val in
+                showVoiceSheet = val
+                store.showVoiceInputSheet = val
+            }
+        )) {
             VoiceInputSheet { text in
                 if draft.isEmpty { draft = text } else { draft += " " + text }
             }
@@ -284,12 +306,12 @@ struct SunnyChatView: View {
             }
             .padding(14)
             .background(
-                isUser ? MaxminiPalette.iceBlue.opacity(0.22) : MaxminiPalette.cardSurface,
+                isUser ? MaxminiPalette.userBubbleFill : MaxminiPalette.cardSurface,
                 in: RoundedRectangle(cornerRadius: 18, style: .continuous)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(isUser ? MaxminiPalette.iceBlue.opacity(0.35) : MaxminiPalette.cardBorder, lineWidth: 1)
+                    .stroke(isUser ? MaxminiPalette.userBubbleStroke : MaxminiPalette.cardBorder, lineWidth: 1)
             )
 
             if !isUser && !msg.suggestions.isEmpty {
@@ -329,6 +351,7 @@ struct SunnyChatView: View {
                             .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.glass)
+                    .accessibilityIdentifier("chat.optimizer.undo")
                     Spacer()
                 }
                 .padding(.horizontal, 16)
@@ -390,12 +413,14 @@ struct SunnyChatView: View {
 
                     Button {
                         showVoiceSheet = true
+                        store.showVoiceInputSheet = true
                     } label: {
                         Image(systemName: "mic.fill")
                             .font(.subheadline)
                             .frame(width: 34, height: 34)
                     }
                     .buttonStyle(.glass)
+                    .accessibilityIdentifier("chat.composer.mic")
 
                     Button {
                         let toSend = draft
@@ -410,11 +435,19 @@ struct SunnyChatView: View {
                     .buttonStyle(.glassProminent)
                     .tint(MaxminiPalette.iceBlue)
                     .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("chat.composer.send")
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .maxminiFloatingGlass(cornerRadius: 24)
-                .maxminiMarqueeGlow(activity: store.personaActivity, cornerRadius: 24)
+                .maxminiMarqueeGlow(
+                    activity: composerMarqueeActivity,
+                    isEnabled: store.marqueeOnSunnyThinking,
+                    cornerRadius: 24
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("chat.composer.container")
+                .accessibilityValue(isComposerMarqueeActive ? "marquee:active" : "marquee:idle")
                 .padding(.horizontal, 12)
                 .padding(.bottom, 10)
             }
@@ -628,6 +661,7 @@ struct QuestionnaireWaveSheet: View {
                         }
                         onSubmit(answers)
                     }
+                    .accessibilityIdentifier("questionnaire.submit")
                 }
             }
         }

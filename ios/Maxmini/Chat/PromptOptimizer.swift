@@ -25,6 +25,11 @@ final class PromptOptimizer {
         undoOptimized = nil
     }
 
+    func setDemoUndoState(originalDraft: String, optimizedDraft: String) {
+        undoOriginal = originalDraft
+        undoOptimized = optimizedDraft
+    }
+
     func cancel(clearUndo: Bool = false) {
         task?.cancel()
         task = nil

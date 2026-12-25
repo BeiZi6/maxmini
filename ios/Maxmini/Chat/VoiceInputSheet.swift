@@ -17,37 +17,63 @@ struct VoiceInputSheet: View {
     @State private var recognitionTask: SFSpeechRecognitionTask?
     @State private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
 
+    private var isVoiceMarqueeActive: Bool {
+        isRecording && store.marqueeOnVoiceListening
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 22) {
                 Spacer(minLength: 12)
 
-                SunnyOrbView(
-                    orbState: isRecording ? .listening : .idle,
-                    size: .px64,
-                    paused: !isRecording
-                )
-                .frame(width: 96, height: 96)
+                VStack(spacing: 12) {
+                    SunnyOrbView(
+                        orbState: isRecording ? .listening : .idle,
+                        size: .px64,
+                        paused: !isRecording
+                    )
+                    .frame(width: 88, height: 88)
 
-                Text(statusText)
-                    .font(.subheadline)
-                    .foregroundStyle(MaxminiPalette.secondaryText)
+                    Text(statusText)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(isRecording ? MaxminiPalette.listeningGreen : MaxminiPalette.secondaryText)
+
+                    if isRecording {
+                        Text(store.marqueeOnVoiceListening ? "语音聆听跑马灯已开启" : "语音聆听跑马灯已关闭（静音克制模式）")
+                            .font(.caption2)
+                            .foregroundStyle(MaxminiPalette.mutedText)
+                    }
+                }
 
                 TextEditor(text: $transcript)
                     .scrollContentBackground(.hidden)
-                    .padding(12)
-                    .frame(minHeight: 120, maxHeight: 180)
-                    .background(MaxminiPalette.innerRecessedSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .foregroundStyle(MaxminiPalette.primaryText)
+                    .padding(14)
+                    .frame(minHeight: 128, maxHeight: 184)
+                    .background(MaxminiPalette.innerRecessedSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .stroke(MaxminiPalette.cardBorder, lineWidth: 1)
                     )
-                    .padding(.horizontal, 20)
+                    .maxminiMarqueeGlow(
+                        activity: isRecording ? .listening : .idle,
+                        isEnabled: store.marqueeOnVoiceListening,
+                        cornerRadius: 18,
+                        lineWidth: 1.75,
+                        glowFalloff: 6.5,
+                        audioLevel: isRecording ? 0.55 : 0.0
+                    )
+                    .accessibilityIdentifier("voice.transcript.card")
+                    .accessibilityValue(isVoiceMarqueeActive ? "marquee:active" : "marquee:idle")
+                    .padding(.horizontal, 24)
 
                 HStack(spacing: 12) {
                     Button {
                         if isRecording {
                             stopRecording()
+                        } else if store.isUIAuditFixtureMode {
+                            isRecording = true
+                            statusText = "Listening… tap Stop when done"
                         } else {
                             startRecording()
                         }
@@ -57,6 +83,7 @@ struct VoiceInputSheet: View {
                     }
                     .buttonStyle(.glassProminent)
                     .tint(isRecording ? MaxminiPalette.awaitingCoral : MaxminiPalette.listeningGreen)
+                    .accessibilityIdentifier("voice.toggleRecord")
 
                     if store.utilityConfig.features.dictationPolish {
                         Button {
@@ -69,7 +96,7 @@ struct VoiceInputSheet: View {
                         .disabled(transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isPolishing)
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 24)
 
                 Spacer()
             }
@@ -82,6 +109,7 @@ struct VoiceInputSheet: View {
                         stopRecording()
                         dismiss()
                     }
+                    .accessibilityIdentifier("voice.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Insert") {
@@ -90,6 +118,15 @@ struct VoiceInputSheet: View {
                         dismiss()
                     }
                     .disabled(transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear {
+                if store.isUIAuditFixtureMode && store.auditVoiceListeningActive {
+                    isRecording = true
+                    statusText = "Listening… 正在聆听语音指令"
+                    if transcript.isEmpty {
+                        transcript = "Sunny，帮我核验 iOS 26 暗色和亮色模式的工作台卡片层次，并确认静止态没有任何常驻跑马灯。"
+                    }
                 }
             }
             .onDisappear { stopRecording() }
@@ -167,12 +204,12 @@ struct VoiceInputSheet: View {
         guard !raw.isEmpty else { return }
         isPolishing = true
         defer { isPolishing = false }
-        if store.routeKind == .disconnected {
+        if store.routeKind == .disconnected || store.isUIAuditFixtureMode {
             transcript = raw
                 .replacingOccurrences(of: "嗯，", with: "")
                 .replacingOccurrences(of: "那个，", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            statusText = "Polished locally (offline fallback)"
+            statusText = "Polished locally"
             return
         }
         do {

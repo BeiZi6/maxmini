@@ -170,6 +170,9 @@ struct WorkbenchView: View {
                                             Text("· \(item.totalTaskCount)")
                                                 .font(.subheadline.weight(.medium))
                                                 .foregroundStyle(MaxminiPalette.mutedText)
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(MaxminiPalette.mutedText)
                                         }
                                         Spacer(minLength: 8)
                                         Text(relativeTimeLabel(item.lastActivityAtMs))
@@ -290,13 +293,13 @@ struct WorkbenchView: View {
                     store.showStewardStatusCard = true
                 } label: {
                     HStack(spacing: 8) {
-                        PersonaAvatarView(size: 26, activity: store.personaActivity, showRing: true)
-                        Text("Maxmini")
+                        PersonaAvatarView(size: 24, activity: store.personaActivity, showRing: true)
+                        Text("Sunny workbench")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(MaxminiPalette.primaryText)
                         Circle()
                             .fill(store.routeKind == .disconnected ? MaxminiPalette.awaitingGold : MaxminiPalette.listeningGreen)
-                            .frame(width: 7, height: 7)
+                            .frame(width: 6, height: 6)
                     }
                     .padding(.leading, 6)
                     .padding(.trailing, 12)
@@ -313,18 +316,20 @@ struct WorkbenchView: View {
                     } label: {
                         Image(systemName: "qrcode.viewfinder")
                             .font(.subheadline.weight(.medium))
-                            .frame(width: 36, height: 36)
+                            .frame(width: 34, height: 34)
                     }
                     .buttonStyle(.glass)
+                    .accessibilityIdentifier("workbench.button.pairing")
 
                     Button {
                         store.showSettingsSheet = true
                     } label: {
                         Image(systemName: "gearshape")
                             .font(.subheadline.weight(.medium))
-                            .frame(width: 36, height: 36)
+                            .frame(width: 34, height: 34)
                     }
                     .buttonStyle(.glass)
+                    .accessibilityIdentifier("workbench.button.settings")
                 }
             }
             .padding(.horizontal, 16)
@@ -362,6 +367,7 @@ struct WorkbenchView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("workbench.pending.approval")
             }
 
             ForEach(store.pendingQuestionnaires) { q in
@@ -387,6 +393,7 @@ struct WorkbenchView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("workbench.pending.questionnaire")
             }
         }
     }
@@ -420,6 +427,7 @@ private struct WorkbenchSpaceCard: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("workbench.collapse.\(space.spaceId)")
 
                 Spacer(minLength: 8)
 
@@ -428,24 +436,19 @@ private struct WorkbenchSpaceCard: View {
                         SunnyOrbView(
                             orbState: space.awaitingCount > 0 ? .awaiting : .weaving,
                             size: .px20,
-                            displaySize: 14
+                            displaySize: 13
                         )
                         Text(space.awaitingCount > 0 ? "\(space.awaitingCount) awaiting" : "\(space.runningCount) running")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(space.awaitingCount > 0 ? MaxminiPalette.awaitingGold : MaxminiPalette.secondaryText)
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                     Text(relativeTimeLabel(space.lastActivityAtMs))
                         .font(.caption)
                         .foregroundStyle(MaxminiPalette.mutedText)
-                    Button(action: onOpenRemoteWindow) {
-                        Image(systemName: "macwindow.on.rectangle")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(MaxminiPalette.iceBlue)
-                            .frame(width: 26, height: 26)
-                            .background(MaxminiPalette.iceBlue.opacity(0.14), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Open Single-Window Remote Desktop")
+                        .lineLimit(1)
+                        .fixedSize()
                 }
             }
 
@@ -555,6 +558,7 @@ private struct WorkbenchSpaceCard: View {
                         .background(MaxminiPalette.footerBarSurface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("workbench.ended.\(space.spaceId)")
                 }
             }
         }

@@ -82,6 +82,23 @@ targets:
       - package: LibrariesDev
         product: DistortionWavesKit
 
+  MaxminiUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: MaxminiUITests
+    settings:
+      base:
+        PRODUCT_NAME: MaxminiUITests
+        PRODUCT_BUNDLE_IDENTIFIER: app.maxmini.uitests
+        TEST_TARGET_NAME: Maxmini-SideStore
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: minimal
+    dependencies:
+      - target: Maxmini-SideStore
+
 schemes:
   Maxmini-SideStore:
     build:
@@ -91,3 +108,13 @@ schemes:
       config: Debug
     archive:
       config: Release
+
+  Maxmini-UI-Audit:
+    build:
+      targets:
+        Maxmini-SideStore: [run, test]
+        MaxminiUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - MaxminiUITests

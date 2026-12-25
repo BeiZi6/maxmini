@@ -10,11 +10,13 @@ enum PersonaActivityState: String, Sendable, CaseIterable {
     case completed
     case attention
 
+    /// Only transient active moments may ever illuminate a MarqueeGlow.
+    /// Idle/browsing/completed states strictly return false.
     var isMarqueeActive: Bool {
         switch self {
-        case .listening, .thinking, .executing, .awaiting, .attention:
+        case .listening, .thinking, .executing:
             return true
-        case .idle, .completed:
+        case .idle, .completed, .awaiting, .attention:
             return false
         }
     }
@@ -44,7 +46,7 @@ struct PersonaAvatarView: View {
         case .listening: return MaxminiPalette.listeningGreen
         case .awaiting, .attention: return MaxminiPalette.awaitingGold
         case .thinking, .executing: return MaxminiPalette.iceBlue
-        case .idle, .completed: return Color.white.opacity(0.18)
+        case .idle, .completed: return MaxminiPalette.cardBorder
         }
     }
 
@@ -57,7 +59,7 @@ struct PersonaAvatarView: View {
             .overlay {
                 if showRing {
                     Circle()
-                        .strokeBorder(ringColor, lineWidth: activity.isMarqueeActive ? 1.8 : 1.0)
+                        .strokeBorder(ringColor, lineWidth: activity.isMarqueeActive ? 1.5 : 1.0)
                 }
             }
             .accessibilityLabel("Sunny")

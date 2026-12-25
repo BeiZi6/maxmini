@@ -4,7 +4,16 @@ struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
+    private var enabledUtilityFeatureCount: Int {
+        let f = store.utilityConfig.features
+        return [f.autoTitle, f.promptOptimize, f.promptGenerate, f.quickSuggestions,
+                f.sessionSummary, f.dictationPolish, f.liveTranslate, f.toolGroupSummary,
+                f.gitCommitAndSlug, f.memoryAndSkillExtract].filter { $0 }.count
+    }
+
     var body: some View {
+        @Bindable var app = store
+
         NavigationStack {
             List {
                 Section {
@@ -24,16 +33,81 @@ struct SettingsView: View {
                     .padding(.vertical, 4)
                 }
 
+                Section {
+                    Picker("Appearance", selection: $app.appearanceMode) {
+                        ForEach(AppAppearanceMode.allCases, id: \.self) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settings.picker.appearance")
+
+                    Toggle(isOn: $app.marqueeOnSunnyThinking) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Sunny 思考与流式输出跑马灯")
+                                .font(.subheadline.weight(.medium))
+                            Text("仅在 Sunny 思考、流式生成或 AI 改写提示词时柔和亮起")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .tint(MaxminiPalette.iceBlue)
+                    .accessibilityIdentifier("settings.toggle.marqueeSunnyThinking")
+
+                    Toggle(isOn: $app.marqueeOnVoiceListening) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("语音聆听跑马灯")
+                                .font(.subheadline.weight(.medium))
+                            Text("仅在麦克风听写录音瞬间亮起，关闭后仅保留麦克风态")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .tint(MaxminiPalette.listeningGreen)
+                    .accessibilityIdentifier("settings.toggle.marqueeVoiceListening")
+                } header: {
+                    Text("外观与动效 · Appearance & Effects")
+                } footer: {
+                    Text("静止与浏览页面时跑马灯始终彻底隐藏（零常驻光效、零着色器耗电），活跃瞬间结束后立即平滑淡出。")
+                }
+
                 Section("Models & Intelligence") {
                     NavigationLink {
                         UtilityModelSettingsView()
                             .environment(store)
                     } label: {
-                        LabeledContent("Utility Model") {
+                        LabeledContent("Utility Model (\(enabledUtilityFeatureCount)/10)") {
                             Text(store.utilityConfig.model)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(MaxminiPalette.iceBlue)
                         }
+                    }
+                    .accessibilityIdentifier("settings.nav.utilityModel")
+
+                    LabeledContent("Active Utility Suite") {
+                        Text(store.utilityConfig.effectiveMode ?? "local-fallback")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Section("Host Capabilities & Decoupled Updates") {
+                    NavigationLink {
+                        DynamicCapabilitiesView()
+                            .environment(store)
+                    } label: {
+                        LabeledContent("Dynamic Host Modules") {
+                            Text("\(store.dynamicModules.count) modules · Host v\(store.hostVersion)")
+                                .font(.caption)
+                                .foregroundStyle(MaxminiPalette.iceBlue)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.nav.dynamicModules")
+
+                    LabeledContent("Release Tracks") {
+                        Text("\(store.releaseTracks.hostTrack) / \(store.releaseTracks.iosTrack)")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
                     }
                 }
 
@@ -67,25 +141,6 @@ struct SettingsView: View {
                     .padding(.vertical, 4)
                 }
 
-                Section("Host Capabilities & Decoupled Updates") {
-                    NavigationLink {
-                        DynamicCapabilitiesView()
-                            .environment(store)
-                    } label: {
-                        LabeledContent("Dynamic Host Modules") {
-                            Text("\(store.dynamicModules.count) modules · Host v\(store.hostVersion)")
-                                .font(.caption)
-                                .foregroundStyle(MaxminiPalette.iceBlue)
-                        }
-                    }
-
-                    LabeledContent("Release Tracks") {
-                        Text("\(store.releaseTracks.hostTrack) / \(store.releaseTracks.iosTrack)")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
                 Section("Connection & Fallback Channels") {
                     Button {
                         dismiss()
@@ -99,19 +154,17 @@ struct SettingsView: View {
                             .environment(store)
                     } label: {
                         LabeledContent("Dual-Relay & WeChat Fallback") {
-                            Text(store.routeKind == .disconnected ? "Standby" : "Online")
+                            Text(store.routeKind == .disconnected ? "WeChat Standby" : "Dual-Path Active")
                                 .font(.caption)
-                                .foregroundStyle(store.routeKind == .disconnected ? MaxminiPalette.awaitingGold : MaxminiPalette.listeningGreen)
+                                .foregroundStyle(MaxminiPalette.listeningGreen)
                         }
                     }
                 }
 
-                Section("About & Compliance") {
-                    NavigationLink("Open Source Notices") {
+                Section("Legal & Open Source") {
+                    NavigationLink("Open Source Notices & Licenses") {
                         OpenSourceNoticesView()
                     }
-                    LabeledContent("Bundle Identifier", value: "app.maxmini")
-                    LabeledContent("Entitlements", value: "Empty (SideStore Free ID)")
                 }
             }
             .navigationTitle("Settings")
@@ -119,6 +172,7 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
+                        .accessibilityIdentifier("settings.done")
                 }
             }
         }
