@@ -1,6 +1,7 @@
 /**
  * LiveBunnyHarnessRuntime: connects Maxmini Host directly to the vendored MiniMax-AI/minimax-code
- * pi-agent multi-turn Harness + Bunny coordinator + pluggable WebSearch + MaxminiRealtimeOutlet.
+ * pi-agent multi-turn Harness + Bunny coordinator + pluggable WebSearch + MiniMax Code Plugin V1 &
+ * SKILL.md Native Engine + MaxminiRealtimeOutlet.
  *
  * Default mode is "live" (never fakes AI responses with echo).
  * "contract" mode is retained strictly for pure DB/protocol unit tests.
@@ -14,6 +15,7 @@ import {
   type ArtifactRecord,
 } from "../../../../protocol/types.js";
 import type { MaxminiHostStore } from "../db/host-store.js";
+import type { ExtensionRegistry, LoadedPluginSubagent } from "../extensions/extension-registry.js";
 import type { MaxminiRealtimeOutlet } from "../realtime-outlet.js";
 import type { LocalBunnyRuntimeBridge } from "../runtime-bridge.js";
 import type { SearchPluginRegistry } from "../search/search-registry.js";
@@ -22,7 +24,12 @@ import {
   SendToUserDisplayProjector,
   type AgentEvent,
   type AgentMessage,
+  type AgentTool,
   type AssistantMessage,
+  type BeforeToolCallContext,
+  type BeforeToolCallResult,
+  type AfterToolCallContext,
+  type AfterToolCallResult,
   type StreamFn,
 } from "../vendor-upstream/minimax-code/index.js";
 import { createBunnyAgentTools, type DelegateSubtaskRequest, type DelegateSubtaskResult } from "./bunny-tools.js";
@@ -35,6 +42,7 @@ export interface LiveHarnessRuntimeOptions {
   hostStore: MaxminiHostStore;
   outlet: MaxminiRealtimeOutlet;
   searchRegistry: SearchPluginRegistry;
+  extensionRegistry?: ExtensionRegistry;
   workspaceRoot: string;
   env?: Record<string, string | undefined>;
   fetchImpl?: typeof fetch;
@@ -58,6 +66,56 @@ export interface DispatchTurnReceipt {
   completion: Promise<void>;
 }
 
+const MINIMAX_NATIVE_TOOL_ALIASES: Record<string, string[]> = {
+  read: ["read_file"],
+  write: ["write_file"],
+  edit: ["write_file"],
+  grep: ["search_files"],
+  glob: ["search_files"],
+  bash: ["run_command"],
+  web_fetch: ["web_fetch"],
+  web_search: ["web_search"],
+  skill: ["load_skill"],
+};
+
+function filterToolsForSubagent(
+  nativeTools: AgentTool[],
+  mcpTools: AgentTool[],
+  subagent: LoadedPluginSubagent
+): AgentTool[] {
+  const disallowed = new Set(subagent.summary.disallowedTools ?? []);
+  let filteredNative = nativeTools;
+
+  if (Array.isArray(subagent.summary.tools)) {
+    if (subagent.summary.tools.length === 0) {
+      filteredNative = [];
+    } else {
+      const allowedNative = new Set<string>();
+      for (const t of subagent.summary.tools) {
+        allowedNative.add(t);
+        for (const mapped of MINIMAX_NATIVE_TOOL_ALIASES[t] ?? []) {
+          allowedNative.add(mapped);
+        }
+      }
+      // Keep load_skill and record_deliverable unless explicitly disallowed
+      allowedNative.add("load_skill");
+      allowedNative.add("record_deliverable");
+      filteredNative = nativeTools.filter((t) => allowedNative.has(t.name));
+    }
+  }
+
+  filteredNative = filteredNative.filter((t) => !disallowed.has(t.name));
+  const seen = new Set(filteredNative.map((t) => t.name));
+  const combined = [...filteredNative];
+  for (const mt of mcpTools) {
+    if (!seen.has(mt.name) && !disallowed.has(mt.name)) { 
+      seen.add(mt.name);
+      combined.push(mt);
+    }
+  }
+  return combined;
+}
+
 /**
  * Trim session conversation history to at most `maxMessages` while aligning to a clean
  * user-turn boundary so an assistant `toolCall` is never separated from its subsequent
@@ -71,14 +129,11 @@ export function trimSessionHistoryToTurnBoundary(
     return [...messages];
   }
   const minStart = messages.length - maxMessages;
-  // Prefer the earliest clean user-turn boundary inside the target window
   for (let i = minStart; i < messages.length; i += 1) {
     if (messages[i]!.role === "user") {
       return messages.slice(i);
     }
   }
-  // If a single long turn exceeds maxMessages, step back to its starting user turn
-  // instead of slicing mid-turn and breaking toolCall/toolResult pairing.
   for (let i = minStart - 1; i >= 0; i -= 1) {
     if (messages[i]!.role === "user") {
       return messages.slice(i);
@@ -89,8 +144,7 @@ export function trimSessionHistoryToTurnBoundary(
 
 /**
  * Update only the `## Latest Progress` (or `## 最新进展`) section in a Space's context.md
- * while preserving every other existing section (Conventions, Decisions, Progress,
- * Open Questions, Suggested Next Steps, Next Steps, etc.) intact.
+ * while preserving every other existing section intact.
  */
 export function updateSpaceContextLatestProgress(
   existingMarkdown: string,
@@ -127,7 +181,6 @@ export function updateSpaceContextLatestProgress(
     return [...before, summaryLine].join("\n") + "\n";
   }
 
-  // No existing Latest Progress section: insert cleanly before the first `## ` heading (preserving preamble + all sections)
   const firstHeadingIdx = lines.findIndex((line) => /^##\s+/.test(line));
   if (firstHeadingIdx >= 0) {
     const before = lines.slice(0, firstHeadingIdx);
@@ -147,6 +200,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
   private readonly bridge: LocalBunnyRuntimeBridge;
   private readonly outlet: MaxminiRealtimeOutlet;
   private readonly searchRegistry: SearchPluginRegistry;
+  private readonly extensionRegistry?: ExtensionRegistry;
   private readonly workspaceRoot: string;
   private readonly fetchImpl?: typeof fetch;
   private readonly streamFn: StreamFn;
@@ -155,12 +209,14 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
   private readonly onRuntimeEvent?: (type: string, payload: Record<string, unknown>) => void;
   private readonly activeControllers = new Map<string, AbortController>();
   private readonly sessionHistory = new Map<string, AgentMessage[]>();
+  private readonly startedHookSessions = new Set<string>();
 
   constructor(options: LiveHarnessRuntimeOptions) {
     super();
     this.bridge = options.bridge;
     this.outlet = options.outlet;
     this.searchRegistry = options.searchRegistry;
+    this.extensionRegistry = options.extensionRegistry;
     this.workspaceRoot = options.workspaceRoot;
     this.fetchImpl = options.fetchImpl;
     this.streamFn = options.streamFn ?? createMultiProviderStreamFn({ fetchImpl: options.fetchImpl });
@@ -175,15 +231,18 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
   }
 
   listRegisteredToolNames(): string[] {
-    return createBunnyAgentTools({
+    const base = createBunnyAgentTools({
       bridge: this.bridge,
       searchRegistry: this.searchRegistry,
+      extensionRegistry: this.extensionRegistry,
       workspaceRoot: this.workspaceRoot,
       sessionId: this.bridge.mainSessionId,
       turnId: "introspect",
       spaceId: null,
       onDelegateSubtask: async () => ({ sessionId: "", state: "completed", verdict: "", deliverables: [] }),
     }).map((t) => t.name);
+    const mcpNames = this.extensionRegistry?.listCachedMcpToolNames() ?? [];
+    return Array.from(new Set([...base, ...mcpNames]));
   }
 
   getConfigView(): AgentRuntimeConfigView {
@@ -231,7 +290,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     return true;
   }
 
-  private buildCoordinatorSystemPrompt(spaceId: string | null): string {
+  private buildCoordinatorSystemPrompt(spaceId: string | null, hookContextLines: string[] = []): string {
     const spaces = this.bridge.listSpaces();
     const activeSpace = spaceId ? spaces.find((s) => s.id === spaceId) : spaces[0];
     const workingState = this.bridge.listWorkingState();
@@ -242,10 +301,17 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       `You are ${MAXMINI_STEWARD_NAME} (internal coordinator agent: ${this.bridge.internalAgentName}), powered by the MiniMax Code open-source Agent Harness inside Maxmini Host.`,
       "Use send_to_user to communicate progress updates and final responses cleanly to the user in real time (set end_turn=true when finished), or reply directly in concise Markdown.",
       "Use web_search (powered by Maxmini's pluggable local MCP/pi-style SearchPluginRegistry) and web_fetch when external web verification is needed.",
-      "Use delegate_assignment when a bounded sub-task should run and appear in the Workbench 'My items' hierarchy.",
+      "Use delegate_assignment when a bounded sub-task should run and appear in the Workbench 'My items' hierarchy (optionally specify `agent_type` for a Plugin V1 subagent).",
       `Workspace root: ${this.workspaceRoot}`,
       `Available search plugins: ${searchStatus.availablePlugins.join(", ") || "none configured yet"}`,
     ];
+
+    if (this.extensionRegistry) {
+      const skillsCatalog = this.extensionRegistry.buildEnabledSkillsCatalogSummary();
+      if (skillsCatalog) parts.push(skillsCatalog);
+      const subagentsCatalog = this.extensionRegistry.buildEnabledSubagentsCatalogSummary();
+      if (subagentsCatalog) parts.push(subagentsCatalog);
+    }
 
     if (activeSpace) {
       const ctx = this.bridge.readSpaceContext(activeSpace.id);
@@ -269,7 +335,134 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       );
     }
 
+    if (hookContextLines.length > 0) {
+      parts.push(`Plugin Hook Context:\n${hookContextLines.join("\n\n")}`);
+    }
+
     return parts.join("\n\n");
+  }
+
+  private createToolHookCallbacks(
+    meta: {
+      sessionId: string;
+      turnId: string;
+      spaceId: string | null;
+      cwd: string;
+      cfg: ReturnType<AgentRuntimeConfigService["getConfig"]>;
+      assignmentSessionId?: string;
+    }
+  ): {
+    beforeToolCall: (hookCtx: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
+    afterToolCall: (hookCtx: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+  } {
+    const preHookContextByCallId = new Map<string, string[]>();
+
+    const beforeToolCall = async (
+      hookCtx: BeforeToolCallContext,
+      signal?: AbortSignal
+    ): Promise<BeforeToolCallResult | undefined> => {
+      let effectiveArgs = hookCtx.args;
+      let allowHintFromHook = false;
+
+      if (this.extensionRegistry) {
+        const preOutcome = await this.extensionRegistry.runHooks(
+          "PreToolUse",
+          {
+            session_id: meta.sessionId,
+            cwd: meta.cwd,
+            turn_id: meta.turnId,
+            model: meta.cfg.model,
+            permission_mode: meta.cfg.permissionMode,
+            tool_name: hookCtx.toolCall.name,
+            tool_input: effectiveArgs,
+            tool_use_id: hookCtx.toolCall.id,
+          },
+          signal
+        );
+        if (preOutcome.additionalContext.length > 0) {
+          preHookContextByCallId.set(hookCtx.toolCall.id, preOutcome.additionalContext);
+        }
+        if (preOutcome.blocked || preOutcome.permissionDecision === "deny") {
+          return {
+            block: true,
+            reason: preOutcome.permissionDecisionReason ?? preOutcome.blockReason ?? `Tool '${hookCtx.toolCall.name}' denied by plugin PreToolUse hook.`,
+          };
+        }
+        if (preOutcome.updatedInput) {
+          effectiveArgs = preOutcome.updatedInput;
+        }
+        if (preOutcome.permissionDecision === "allow") {
+          allowHintFromHook = true;
+        }
+      }
+
+      // Evaluate product permission gate (Hook 'allow' cannot override strict mode)
+      const effectiveTool = hookCtx.context.tools.find((t) => t.name === hookCtx.toolCall.name);
+      const isOrdinaryAutoApprovable =
+        allowHintFromHook &&
+        meta.cfg.permissionMode !== "strict" &&
+        effectiveTool?.riskLevel !== "high";
+
+      if (!isOrdinaryAutoApprovable) {
+        const gate = await this.permissionGate.checkToolCall(
+          { ...hookCtx, args: effectiveArgs },
+          {
+            sessionId: meta.sessionId,
+            spaceId: meta.spaceId,
+            permissionMode: meta.cfg.permissionMode,
+            assignmentSessionId: meta.assignmentSessionId,
+          },
+          signal
+        );
+        if (gate?.block) {
+          return gate;
+        }
+      }
+
+      return effectiveArgs !== hookCtx.args ? { updatedArgs: effectiveArgs } : undefined;
+    };
+
+    const afterToolCall = async (
+      hookCtx: AfterToolCallContext,
+      signal?: AbortSignal
+    ): Promise<AfterToolCallResult | undefined> => {
+      const extraContexts: string[] = [...(preHookContextByCallId.get(hookCtx.toolCall.id) ?? [])];
+      preHookContextByCallId.delete(hookCtx.toolCall.id);
+
+      if (this.extensionRegistry) {
+        const postOutcome = await this.extensionRegistry.runHooks(
+          "PostToolUse",
+          {
+            session_id: meta.sessionId,
+            cwd: meta.cwd,
+            turn_id: meta.turnId,
+            model: meta.cfg.model,
+            permission_mode: meta.cfg.permissionMode,
+            tool_name: hookCtx.toolCall.name,
+            tool_input: hookCtx.args,
+            tool_response: {
+              content: hookCtx.result.content,
+              details: hookCtx.result.details,
+              isError: hookCtx.isError,
+            },
+            tool_use_id: hookCtx.toolCall.id,
+          },
+          signal
+        );
+        extraContexts.push(...postOutcome.additionalContext);
+      }
+
+      if (extraContexts.length === 0) return undefined;
+      // Append hook context without replacing the original tool result
+      return {
+        content: [
+          ...hookCtx.result.content,
+          { type: "text", text: `\n[Plugin Hook Context]\n${extraContexts.join("\n")}` },
+        ],
+      };
+    };
+
+    return { beforeToolCall, afterToolCall };
   }
 
   dispatchUserTurn(input: DispatchTurnInput): DispatchTurnReceipt {
@@ -354,9 +547,55 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     });
 
     try {
-      const tools = createBunnyAgentTools({
+      const hookContextLines: string[] = [];
+      if (this.extensionRegistry) {
+        if (!this.startedHookSessions.has(input.sessionId)) {
+          this.startedHookSessions.add(input.sessionId);
+          const startOutcome = await this.extensionRegistry.runHooks(
+            "SessionStart",
+            {
+              session_id: input.sessionId,
+              cwd: this.workspaceRoot,
+              turn_id: input.turnId,
+              model: cfg.model,
+              permission_mode: cfg.permissionMode,
+              source: "startup",
+            },
+            controller.signal
+          );
+          hookContextLines.push(...startOutcome.additionalContext);
+        }
+
+        const promptOutcome = await this.extensionRegistry.runHooks(
+          "UserPromptSubmit",
+          {
+            session_id: input.sessionId,
+            cwd: this.workspaceRoot,
+            turn_id: input.turnId,
+            model: cfg.model,
+            permission_mode: cfg.permissionMode,
+            prompt: input.text,
+          },
+          controller.signal
+        );
+        if (promptOutcome.blocked) {
+          const reason = promptOutcome.blockReason ?? "Prompt blocked by plugin UserPromptSubmit hook.";
+          await this.outlet.onSendToUserBoundary({
+            sessionId: input.sessionId,
+            turnId: input.turnId,
+            toolCallId: "__hook_prompt_blocked__",
+            messages: [`[Blocked by Plugin Hook] ${reason}`],
+            endTurn: true,
+          });
+          return;
+        }
+        hookContextLines.push(...promptOutcome.additionalContext);
+      }
+
+      const builtinTools = createBunnyAgentTools({
         bridge: this.bridge,
         searchRegistry: this.searchRegistry,
+        extensionRegistry: this.extensionRegistry,
         workspaceRoot: this.workspaceRoot,
         sessionId: input.sessionId,
         turnId: input.turnId,
@@ -391,6 +630,20 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         onDelegateSubtask: async (req, signal) => this.executeDelegatedSubtask(req, cfg, apiKey, signal),
       });
 
+      const mcpTools = this.extensionRegistry
+        ? await this.extensionRegistry.getMcpAgentTools({ signal: controller.signal })
+        : [];
+      const builtinNames = new Set(builtinTools.map((t) => t.name));
+      const tools = [...builtinTools, ...mcpTools.filter((t) => !builtinNames.has(t.name))];
+
+      const { beforeToolCall, afterToolCall } = this.createToolHookCallbacks({
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        spaceId,
+        cwd: this.workspaceRoot,
+        cfg,
+      });
+
       const priorHistory = this.sessionHistory.get(input.sessionId) ?? [];
       const userPrompt: AgentMessage = {
         role: "user",
@@ -398,36 +651,24 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         timestamp: Date.now(),
       };
 
-      const newMessages = await runAgentLoop(
-        [userPrompt],
-        {
-          systemPrompt: this.buildCoordinatorSystemPrompt(spaceId),
-          messages: priorHistory,
-          tools,
+      const systemPrompt = this.buildCoordinatorSystemPrompt(spaceId, hookContextLines);
+      const loopConfig = {
+        model: {
+          provider: cfg.provider,
+          model: cfg.model,
+          baseUrl: cfg.baseUrl,
+          apiFormat: cfg.apiFormat,
         },
-        {
-          model: {
-            provider: cfg.provider,
-            model: cfg.model,
-            baseUrl: cfg.baseUrl,
-            apiFormat: cfg.apiFormat,
-          },
-          apiKey,
-          timeoutMs: cfg.timeoutMs,
-          maxTurns: cfg.maxTurns,
-          toolExecution: "sequential",
-          beforeToolCall: async (hookCtx, signal) =>
-            this.permissionGate.checkToolCall(
-              hookCtx,
-              {
-                sessionId: input.sessionId,
-                spaceId,
-                permissionMode: cfg.permissionMode,
-              },
-              signal
-            ),
-        },
-        (event) => this.handleAgentEvent(input.sessionId, input.turnId, event, (msg) => {
+        apiKey,
+        timeoutMs: cfg.timeoutMs,
+        maxTurns: cfg.maxTurns,
+        toolExecution: "sequential" as const,
+        beforeToolCall,
+        afterToolCall,
+      };
+
+      const onEvent = (event: AgentEvent) =>
+        this.handleAgentEvent(input.sessionId, input.turnId, event, (msg) => {
           const txt = msg.content
             .filter((b) => b.type === "text")
             .map((b) => (b as { text: string }).text)
@@ -437,10 +678,49 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
           if (msg.stopReason === "error" && msg.errorMessage) {
             terminalError = msg.errorMessage;
           }
-        }),
+        });
+
+      let newMessages = await runAgentLoop(
+        [userPrompt],
+        { systemPrompt, messages: priorHistory, tools },
+        loopConfig,
+        onEvent,
         this.streamFn,
         controller.signal
       );
+
+      // Stop Hook (only on normal completion, with one-shot stop_hook_active guard)
+      if (this.extensionRegistry && !controller.signal.aborted && !terminalError) {
+        const stopOutcome = await this.extensionRegistry.runHooks(
+          "Stop",
+          {
+            session_id: input.sessionId,
+            cwd: this.workspaceRoot,
+            turn_id: input.turnId,
+            model: cfg.model,
+            permission_mode: cfg.permissionMode,
+            stop_hook_active: false,
+            last_assistant_message: lastAssistantText,
+          },
+          controller.signal
+        );
+        if (stopOutcome.blocked && stopOutcome.blockReason) {
+          const followUp: AgentMessage = {
+            role: "user",
+            content: `[Stop Hook Continuation Required] ${stopOutcome.blockReason}`,
+            timestamp: Date.now(),
+          };
+          const extraMessages = await runAgentLoop(
+            [followUp],
+            { systemPrompt, messages: [...priorHistory, ...newMessages], tools },
+            { ...loopConfig, maxTurns: Math.min(cfg.maxTurns, 4) },
+            onEvent,
+            this.streamFn,
+            controller.signal
+          );
+          newMessages = [...newMessages, ...extraMessages];
+        }
+      }
 
       this.sessionHistory.set(input.sessionId, trimSessionHistoryToTurnBoundary([...priorHistory, ...newMessages], 60));
     } catch (err) {
@@ -490,22 +770,63 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     const deliverables: ArtifactRecord[] = [];
     let verdictText = "";
     let finalState: DelegateSubtaskResult["state"] = "completed";
+    const subWorkspace = req.workspaceDir ?? this.workspaceRoot;
+    const agentType = req.agentType?.trim() || undefined;
+
+    // Resolve Plugin V1 Subagent if agentType was requested
+    let pluginSubagent: LoadedPluginSubagent | null = null;
+    if (agentType) {
+      pluginSubagent = this.extensionRegistry?.getEnabledSubagent(agentType) ?? null;
+      if (!pluginSubagent) {
+        this.activeControllers.delete(subSessionId);
+        parentSignal?.removeEventListener("abort", onParentAbort);
+        return {
+          sessionId: subSessionId,
+          state: "failed",
+          verdict: `Plugin subagent '${agentType}' is not registered or is currently disabled.`,
+          deliverables: [],
+        };
+      }
+    }
+
+    const assignmentTitle = pluginSubagent?.summary.displayName
+      ? `[${pluginSubagent.summary.displayName}] ${req.title}`
+      : req.title;
 
     this.bridge.upsertAssignment({
       sessionId: subSessionId,
       assignerSessionId: this.bridge.mainSessionId,
       spaceId: req.spaceId,
-      title: req.title,
+      title: assignmentTitle,
       state: "running",
-      model: cfg.model,
-      workspaceDir: req.workspaceDir ?? this.workspaceRoot,
+      model: pluginSubagent?.summary.model ?? cfg.model,
+      workspaceDir: subWorkspace,
     });
 
     try {
-      const subTools = createBunnyAgentTools({
+      const hookContextLines: string[] = [];
+      if (this.extensionRegistry) {
+        const subStart = await this.extensionRegistry.runHooks(
+          "SubagentStart",
+          {
+            session_id: subSessionId,
+            cwd: subWorkspace,
+            turn_id: subTurnId,
+            model: cfg.model,
+            permission_mode: cfg.permissionMode,
+            agent_id: subSessionId,
+            agent_type: agentType ?? "default",
+          },
+          subController.signal
+        );
+        hookContextLines.push(...subStart.additionalContext);
+      }
+
+      const nativeSubTools = createBunnyAgentTools({
         bridge: this.bridge,
         searchRegistry: this.searchRegistry,
-        workspaceRoot: req.workspaceDir ?? this.workspaceRoot,
+        extensionRegistry: this.extensionRegistry,
+        workspaceRoot: subWorkspace,
         sessionId: subSessionId,
         turnId: subTurnId,
         spaceId: req.spaceId,
@@ -515,10 +836,61 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         },
       });
 
+      let mcpSubTools: AgentTool[] = [];
+      if (this.extensionRegistry) {
+        const allowServers = pluginSubagent?.summary.mcpServers;
+        if (allowServers === undefined || allowServers.length > 0) {
+          mcpSubTools = await this.extensionRegistry.getMcpAgentTools({
+            allowServers,
+            disallowedTools: pluginSubagent?.summary.disallowedTools,
+            signal: subController.signal,
+          });
+        }
+      }
+
+      const subTools = pluginSubagent
+        ? filterToolsForSubagent(nativeSubTools, mcpSubTools, pluginSubagent)
+        : [...nativeSubTools, ...mcpSubTools.filter((t) => !nativeSubTools.some((n) => n.name === t.name))];
+
+      const preloadedSkills: string[] = [];
+      if (pluginSubagent?.summary.skills && this.extensionRegistry) {
+        for (const skName of pluginSubagent.summary.skills) {
+          const samePlugin = this.extensionRegistry.loadEnabledSkillForAgent(`${pluginSubagent.summary.pluginName}:${skName}`);
+          const resolved = samePlugin.ok ? samePlugin : this.extensionRegistry.loadEnabledSkillForAgent(skName);
+          if (resolved.ok && resolved.skill) {
+            preloadedSkills.push(`## Preloaded Skill: ${resolved.skill.id}\n${resolved.skill.body}`);
+          }
+        }
+      }
+
+      const systemPromptParts: string[] = pluginSubagent
+        ? [
+            pluginSubagent.promptBody,
+            `Assigned Task: "${req.title}" (agent_type=${pluginSubagent.summary.id}, workspace=${subWorkspace}). Record deliverables with record_deliverable when creating files, and return a clear final summary.`,
+          ]
+        : [
+            `You are a delegated Maxmini worker executing assignment "${req.title}" under workspace ${subWorkspace}. Complete the task concisely, record deliverables with record_deliverable when creating files, and return a clear final summary.`,
+          ];
+      if (preloadedSkills.length > 0) {
+        systemPromptParts.push(preloadedSkills.join("\n\n"));
+      }
+      if (hookContextLines.length > 0) {
+        systemPromptParts.push(`Plugin Hook Context:\n${hookContextLines.join("\n\n")}`);
+      }
+
+      const { beforeToolCall, afterToolCall } = this.createToolHookCallbacks({
+        sessionId: subSessionId,
+        turnId: subTurnId,
+        spaceId: req.spaceId,
+        cwd: subWorkspace,
+        cfg,
+        assignmentSessionId: subSessionId,
+      });
+
       await runAgentLoop(
         [{ role: "user", content: req.objective, timestamp: Date.now() }],
         {
-          systemPrompt: `You are a delegated Maxmini worker executing assignment "${req.title}" under workspace ${req.workspaceDir ?? this.workspaceRoot}. Complete the task concisely, record deliverables with record_deliverable when creating files, and return a clear final summary.`,
+          systemPrompt: systemPromptParts.join("\n\n"),
           messages: [],
           tools: subTools,
         },
@@ -533,17 +905,8 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
           timeoutMs: cfg.timeoutMs,
           maxTurns: Math.min(cfg.maxTurns, 8),
           toolExecution: "sequential",
-          beforeToolCall: async (hookCtx, signal) =>
-            this.permissionGate.checkToolCall(
-              hookCtx,
-              {
-                sessionId: subSessionId,
-                spaceId: req.spaceId,
-                permissionMode: cfg.permissionMode,
-                assignmentSessionId: subSessionId,
-              },
-              signal
-            ),
+          beforeToolCall,
+          afterToolCall,
         },
         (event) => {
           if (event.type === "turn_end") {
@@ -565,6 +928,24 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         this.streamFn,
         subController.signal
       );
+
+      if (this.extensionRegistry && finalState === "completed" && !subController.signal.aborted) {
+        await this.extensionRegistry.runHooks(
+          "SubagentStop",
+          {
+            session_id: subSessionId,
+            cwd: subWorkspace,
+            turn_id: subTurnId,
+            model: cfg.model,
+            permission_mode: cfg.permissionMode,
+            agent_id: subSessionId,
+            agent_type: agentType ?? "default",
+            stop_hook_active: false,
+            last_assistant_message: verdictText,
+          },
+          subController.signal
+        );
+      }
     } catch (err) {
       finalState = subController.signal.aborted ? "stopped" : "failed";
       verdictText = err instanceof Error ? err.message : String(err);
@@ -581,19 +962,18 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       sessionId: subSessionId,
       assignerSessionId: this.bridge.mainSessionId,
       spaceId: req.spaceId,
-      title: req.title,
+      title: assignmentTitle,
       state: finalState,
-      model: cfg.model,
-      workspaceDir: req.workspaceDir ?? this.workspaceRoot,
+      model: pluginSubagent?.summary.model ?? cfg.model,
+      workspaceDir: subWorkspace,
       verdict: verdictText.slice(0, 500) || (finalState === "completed" ? "Completed" : finalState),
     });
 
-    // Sync Space context.md Latest Progress in-place while preserving all other sections
     if (req.spaceId) {
       try {
         const ctx = this.bridge.readSpaceContext(req.spaceId);
         const space = this.bridge.listSpaces().find((s) => s.id === req.spaceId);
-        const summaryLine = `[${updatedAssignment.state}] ${req.title}: ${(verdictText || "Finished").replace(/\s+/g, " ").slice(0, 180)}`;
+        const summaryLine = `[${updatedAssignment.state}] ${assignmentTitle}: ${(verdictText || "Finished").replace(/\s+/g, " ").slice(0, 180)}`;
         const updatedMarkdown = updateSpaceContextLatestProgress(
           ctx.content,
           space?.name ?? req.spaceId,

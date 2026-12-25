@@ -33,6 +33,11 @@ import { AgentRuntimeConfigError } from "./agent/runtime-config.js";
 import { AGENT_SETUP_PROMPT_VERSION, getAgentSetupPrompt, mintPairingBundle, runDoctor } from "./cli-commands.js";
 import type { MaxminiHostStore } from "./db/host-store.js";
 import { DynamicModuleError, DynamicModuleRegistry } from "./dynamic-modules.js";
+import {
+  ExtensionNotFoundError,
+  ExtensionRegistry,
+  ExtensionValidationError,
+} from "./extensions/extension-registry.js";
 import { detectLanIpv4Addresses } from "./lan-discovery.js";
 import { normalizeShortCode } from "./qr-ascii.js";
 import type { MaxminiRealtimeOutlet, OutboundChannelAdapter, OutboundMessageEnvelope } from "./realtime-outlet.js";
@@ -55,6 +60,11 @@ export const HOST_CAPABILITIES: readonly string[] = [
   "search.pluggable_pi",
   "search.mcp_bridge",
   "search.web_fetch_ssrf_guard",
+  "extensions.skills_v1",
+  "extensions.plugins_v1",
+  "extensions.plugin_mcp",
+  "extensions.plugin_subagents",
+  "extensions.plugin_hooks",
   "utility.models",
   "pairing.qr",
   "pairing.short_code",
@@ -82,6 +92,9 @@ export interface MaxminiHostServerOptions {
   outlet: MaxminiRealtimeOutlet;
   utilityModel?: UtilityModelService;
   searchRegistry?: SearchPluginRegistry;
+  extensionRegistry?: ExtensionRegistry;
+  minimaxHomeDir?: string;
+  compatSkillDirs?: string[];
   agentRuntime?: LiveBunnyHarnessRuntime;
   runtimeMode?: "live" | "contract";
   env?: Record<string, string | undefined>;
@@ -106,6 +119,7 @@ export class MaxminiHostServer {
   readonly outlet: MaxminiRealtimeOutlet;
   readonly utilityModel: UtilityModelService;
   readonly searchRegistry: SearchPluginRegistry;
+  readonly extensionRegistry: ExtensionRegistry;
   readonly agentRuntime: LiveBunnyHarnessRuntime;
   readonly dynamicModules: DynamicModuleRegistry;
 
@@ -167,6 +181,16 @@ export class MaxminiHostServer {
         env: options.env,
         allowLoopbackFetchForTests: options.allowLoopbackFetchForTests,
       });
+    this.extensionRegistry =
+      options.extensionRegistry ??
+      new ExtensionRegistry({
+        hostStore: this.hostStore,
+        dataDir: this.dataDir ?? path.dirname(this.hostStore.dbPath),
+        workspaceRoot: this.workspaceRoot,
+        minimaxHomeDir: options.minimaxHomeDir,
+        compatSkillDirs: options.compatSkillDirs,
+        env: options.env,
+      });
     this.agentRuntime =
       options.agentRuntime ??
       new LiveBunnyHarnessRuntime({
@@ -174,6 +198,7 @@ export class MaxminiHostServer {
         hostStore: this.hostStore,
         outlet: this.outlet,
         searchRegistry: this.searchRegistry,
+        extensionRegistry: this.extensionRegistry,
         workspaceRoot: this.workspaceRoot,
         env: options.env,
         defaultMode: options.runtimeMode ?? "live",
@@ -191,11 +216,14 @@ export class MaxminiHostServer {
         utilityModel: this.utilityModel,
         agentRuntime: this.agentRuntime,
         searchRegistry: this.searchRegistry,
+        extensionRegistry: this.extensionRegistry,
         onRunDoctor: async () => {
           const report = await runDoctor({
             dataDir: this.dataDir ?? path.dirname(this.hostStore.dbPath),
+            workspaceRoot: this.workspaceRoot,
             port: this.actualListenPort ?? (this.portBind || 18788),
             hostStore: this.hostStore,
+            extensionRegistry: this.extensionRegistry,
             skipRelayProbe: true,
             skipPortProbe: true,
           });
@@ -632,6 +660,7 @@ export class MaxminiHostServer {
             defaultPlugin: searchView.defaultPlugin,
             availablePlugins: searchView.availablePlugins,
           },
+          extensions: this.extensionRegistry.getHealthSummary(),
           channels: this.outlet.listChannels(),
           cursorSeq: this.seq,
         });
@@ -776,6 +805,11 @@ export class MaxminiHostServer {
             dynamicModules: "/api/v1/dynamic/modules",
             dynamicConfig: "/api/v1/dynamic/config/:moduleId",
             dynamicActions: "/api/v1/dynamic/actions/:actionId",
+            extensions: "/api/v1/extensions",
+            extensionsPlugins: "/api/v1/extensions/plugins",
+            extensionsSkills: "/api/v1/extensions/skills",
+            extensionsConfig: "/api/v1/extensions/config",
+            extensionsReload: "/api/v1/extensions/reload",
             workbench: "/api/v1/bunny/workbench",
             spaces: "/api/v1/bunny/spaces",
             workingState: "/api/v1/bunny/working-state",
@@ -887,6 +921,7 @@ export class MaxminiHostServer {
           activeModels: this.bridge.activeModels,
           runtime: this.agentRuntime.getConfigView(),
           search: this.searchRegistry.getConfigView(),
+          extensions: this.extensionRegistry.getSnapshot(),
           utilityModel: this.utilityModel.getConfigView(),
           workbench: this.projector.snapshot(this.seq),
           pendingPermissions: this.bridge.listPendingPermissions(),
@@ -950,6 +985,99 @@ export class MaxminiHostServer {
         const maxMarkdownChars = typeof body.maxChars === "number" ? body.maxChars : undefined;
         const result = await this.searchRegistry.fetchPage(targetUrl, { maxMarkdownChars });
         this.sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      // MiniMax Code Plugin V1 & SKILL.md Native Extension Routes
+      if (method === "GET" && pathname === "/api/v1/extensions") {
+        this.sendJson(res, 200, this.extensionRegistry.getSnapshot());
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/extensions/plugins") {
+        const snap = this.extensionRegistry.getSnapshot();
+        this.sendJson(res, 200, {
+          plugins: snap.plugins,
+          mcpServers: snap.mcpServers,
+          subagents: snap.subagents,
+          hooks: snap.hooks,
+          diagnostics: snap.diagnostics,
+          stats: snap.stats,
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/extensions/skills") {
+        const snap = this.extensionRegistry.getSnapshot();
+        this.sendJson(res, 200, {
+          skills: snap.skills,
+          diagnostics: snap.diagnostics,
+          stats: snap.stats,
+        });
+        return;
+      }
+
+      const skillDetailMatch = /^\/api\/v1\/extensions\/skills\/([^/]+)$/.exec(pathname);
+      if (method === "GET" && skillDetailMatch) {
+        const id = decodeURIComponent(skillDetailMatch[1]!);
+        const detail = this.extensionRegistry.getSkillDetail(id);
+        if (!detail) {
+          this.sendJson(res, 404, { error: "skill_not_found", id });
+          return;
+        }
+        this.sendJson(res, 200, detail);
+        return;
+      }
+
+      if (method === "PUT" && pathname === "/api/v1/extensions/config") {
+        const body = await this.readJsonBody(req);
+        const updated = this.extensionRegistry.updateConfig({
+          compatibilityReadOnlyEnabled:
+            typeof body.compatibilityReadOnlyEnabled === "boolean" ? body.compatibilityReadOnlyEnabled : undefined,
+          includeCompatSkillDirs:
+            typeof body.includeCompatSkillDirs === "boolean" ? body.includeCompatSkillDirs : undefined,
+          mcpEnabled: typeof body.mcpEnabled === "boolean" ? body.mcpEnabled : undefined,
+          hooksEnabled: typeof body.hooksEnabled === "boolean" ? body.hooksEnabled : undefined,
+          allowReadOnlyPluginHooks:
+            typeof body.allowReadOnlyPluginHooks === "boolean" ? body.allowReadOnlyPluginHooks : undefined,
+        });
+        this.publishEvent("bunny.extensions.updated", { stats: updated.stats, config: updated.config });
+        this.sendJson(res, 200, updated);
+        return;
+      }
+
+      const pluginToggleMatch = /^\/api\/v1\/extensions\/plugins\/([^/]+)\/toggle$/.exec(pathname);
+      if (method === "POST" && pluginToggleMatch) {
+        const id = decodeURIComponent(pluginToggleMatch[1]!);
+        const body = await this.readJsonBody(req);
+        if (typeof body.enabled !== "boolean") {
+          throw new ExtensionValidationError("Field 'enabled' must be boolean.");
+        }
+        const updated = this.extensionRegistry.setPluginEnabled(id, body.enabled);
+        this.publishEvent("bunny.extensions.updated", { pluginId: id, enabled: body.enabled, stats: updated.stats });
+        this.sendJson(res, 200, updated);
+        return;
+      }
+
+      const skillToggleMatch = /^\/api\/v1\/extensions\/skills\/([^/]+)\/toggle$/.exec(pathname);
+      if (method === "POST" && skillToggleMatch) {
+        const id = decodeURIComponent(skillToggleMatch[1]!);
+        const body = await this.readJsonBody(req);
+        if (typeof body.enabled !== "boolean") {
+          throw new ExtensionValidationError("Field 'enabled' must be boolean.");
+        }
+        const updated = this.extensionRegistry.setSkillEnabled(id, body.enabled);
+        this.publishEvent("bunny.extensions.updated", { skillId: id, enabled: body.enabled, stats: updated.stats });
+        this.sendJson(res, 200, updated);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/extensions/reload") {
+        const body = await this.readJsonBody(req);
+        const discoverMcp = body.discoverMcp !== false;
+        const updated = await this.extensionRegistry.reload({ discoverMcp });
+        this.publishEvent("bunny.extensions.reloaded", { stats: updated.stats, loadedAtMs: updated.loadedAtMs });
+        this.sendJson(res, 200, updated);
         return;
       }
 
@@ -1387,7 +1515,12 @@ export class MaxminiHostServer {
         });
         return;
       }
-      if (err instanceof AgentRuntimeConfigError || err instanceof SearchConfigValidationError) {
+      if (
+        err instanceof AgentRuntimeConfigError ||
+        err instanceof SearchConfigValidationError ||
+        err instanceof ExtensionNotFoundError ||
+        err instanceof ExtensionValidationError
+      ) {
         this.sendJson(res, err.statusCode, {
           error: err.code,
           message: err.message,
@@ -1457,6 +1590,7 @@ export class MaxminiHostServer {
 
   async close(): Promise<void> {
     this.agentRuntime.dispose();
+    this.extensionRegistry.dispose();
     for (const ws of this.eventsWss.clients) {
       try {
         ws.close(1001, "host_shutdown");

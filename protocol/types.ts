@@ -744,3 +744,168 @@ export interface SearchConfigView extends SearchConfig {
   availablePlugins: string[];
   plugins: SearchPluginStatusItem[];
 }
+
+// ============================================================================
+// MiniMax Code Plugin V1 & SKILL.md Native Compatibility Contracts
+// ============================================================================
+
+export type ExtensionSourceKind = "project" | "maxmini" | "minimax-readonly";
+
+export type ExtensionDiagnosticSeverity = "error" | "warn" | "info";
+
+export interface ExtensionDiagnostic {
+  severity: ExtensionDiagnosticSeverity;
+  code: string;
+  message: string;
+  source: ExtensionSourceKind;
+  path?: string;
+  targetId?: string;
+}
+
+export type PluginHookEventName =
+  | "SessionStart"
+  | "SessionEnd"
+  | "UserPromptSubmit"
+  | "PreToolUse"
+  | "PermissionRequest"
+  | "PostToolUse"
+  | "SubagentStart"
+  | "SubagentStop"
+  | "Stop"
+  | "PreCompact"
+  | "PostCompact";
+
+export interface SkillSummary {
+  /** Qualified skill ID: `<skillName>` for standalone skills, `<pluginName>:<skillName>` for plugin skills. */
+  id: string;
+  name: string;
+  pluginName?: string;
+  description: string;
+  descriptions?: Record<string, string>;
+  displayNames?: Record<string, string>;
+  source: ExtensionSourceKind;
+  sourceLabel: string;
+  readOnly: boolean;
+  enabled: boolean;
+  effectiveEnabled: boolean;
+  filePath: string;
+  baseDir: string;
+  referenceCount: number;
+  shadowedSources?: ExtensionSourceKind[];
+}
+
+export interface SkillDetail extends SkillSummary {
+  body: string;
+  referenceFiles: string[];
+}
+
+export interface PluginMcpServerSummary {
+  id: string;
+  pluginName: string;
+  serverName: string;
+  transport: "stdio" | "streamable-http" | "sse";
+  description?: string;
+  timeoutMs: number;
+  command?: string;
+  url?: string;
+  envKeys: string[];
+  headerKeys: string[];
+  enabled: boolean;
+  status: "idle" | "ready" | "error" | "disabled";
+  tools: Array<{ name: string; registeredName: string; description?: string }>;
+  lastError?: string;
+}
+
+export interface PluginSubagentSummary {
+  /** Scoped delegation ID: `<pluginName>:<agentName>`. */
+  id: string;
+  pluginName: string;
+  name: string;
+  displayName?: string;
+  description: string;
+  tools?: string[];
+  disallowedTools?: string[];
+  mcpServers?: string[];
+  skills?: string[];
+  model?: string;
+  effort?: string;
+  enabled: boolean;
+  filePath: string;
+}
+
+export interface PluginHookSummary {
+  pluginName: string;
+  event: PluginHookEventName;
+  matcher?: string;
+  timeoutSec: number;
+  sourceFile: string;
+  enabled: boolean;
+}
+
+export interface PluginSummary {
+  id: string;
+  name: string;
+  displayName?: string;
+  version: string;
+  description: string;
+  author: string;
+  category: string;
+  exampleQueries: string[];
+  source: ExtensionSourceKind;
+  sourceLabel: string;
+  readOnly: boolean;
+  enabled: boolean;
+  rootDir: string;
+  manifestPath: string;
+  apps: string[];
+  skills: string[];
+  mcpServers: string[];
+  subagents: string[];
+  hookCount: number;
+  diagnosticCount: number;
+  shadowedSources?: ExtensionSourceKind[];
+}
+
+export interface ExtensionsConfig {
+  compatibilityReadOnlyEnabled: boolean;
+  includeCompatSkillDirs: boolean;
+  mcpEnabled: boolean;
+  hooksEnabled: boolean;
+  allowReadOnlyPluginHooks: boolean;
+  pluginOverrides: Record<string, boolean>;
+  skillOverrides: Record<string, boolean>;
+  updatedAtMs: number;
+}
+
+export interface ExtensionSourceSummary {
+  kind: ExtensionSourceKind;
+  label: string;
+  readOnly: boolean;
+  active: boolean;
+  paths: string[];
+}
+
+export interface ExtensionsHealthSummary {
+  compatibilityReadOnlyEnabled: boolean;
+  pluginsTotal: number;
+  pluginsEnabled: number;
+  skillsTotal: number;
+  skillsEnabled: number;
+  mcpServersReady: number;
+  subagentsCount: number;
+  hooksCount: number;
+  diagnosticsErrorCount: number;
+}
+
+export interface ExtensionsSnapshot {
+  config: ExtensionsConfig;
+  sources: ExtensionSourceSummary[];
+  plugins: PluginSummary[];
+  skills: SkillSummary[];
+  subagents: PluginSubagentSummary[];
+  mcpServers: PluginMcpServerSummary[];
+  hooks: PluginHookSummary[];
+  diagnostics: ExtensionDiagnostic[];
+  stats: ExtensionsHealthSummary;
+  loadedAtMs: number;
+}

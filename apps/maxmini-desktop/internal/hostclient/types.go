@@ -20,22 +20,35 @@ type SearchHealthSummary struct {
 	AvailablePlugins []string `json:"availablePlugins,omitempty"`
 }
 
+type ExtensionsHealthSummary struct {
+	CompatibilityReadOnlyEnabled bool `json:"compatibilityReadOnlyEnabled"`
+	PluginsTotal                 int  `json:"pluginsTotal"`
+	PluginsEnabled               int  `json:"pluginsEnabled"`
+	SkillsTotal                  int  `json:"skillsTotal"`
+	SkillsEnabled                int  `json:"skillsEnabled"`
+	MCPServersReady              int  `json:"mcpServersReady"`
+	SubagentsCount               int  `json:"subagentsCount"`
+	HooksCount                   int  `json:"hooksCount"`
+	DiagnosticsErrorCount        int  `json:"diagnosticsErrorCount"`
+}
+
 type HealthResponse struct {
-	OK                       bool                  `json:"ok"`
-	Service                  string                `json:"service"`
-	StewardName              string                `json:"stewardName"`
-	HostName                 string                `json:"hostName"`
-	DeviceID                 string                `json:"deviceId"`
-	LanAddress               string                `json:"lanAddress"`
-	PairingCodeActive        bool                  `json:"pairingCodeActive"`
-	ProtocolVersion          int                   `json:"protocolVersion"`
-	MinClientProtocolVersion int                   `json:"minClientProtocolVersion"`
-	HostVersion              string                `json:"hostVersion"`
-	Capabilities             []string              `json:"capabilities"`
-	Runtime                  *RuntimeHealthSummary `json:"runtime,omitempty"`
-	Search                   *SearchHealthSummary  `json:"search,omitempty"`
-	Channels                 []string              `json:"channels"`
-	CursorSeq                int64                 `json:"cursorSeq"`
+	OK                       bool                     `json:"ok"`
+	Service                  string                   `json:"service"`
+	StewardName              string                   `json:"stewardName"`
+	HostName                 string                   `json:"hostName"`
+	DeviceID                 string                   `json:"deviceId"`
+	LanAddress               string                   `json:"lanAddress"`
+	PairingCodeActive        bool                     `json:"pairingCodeActive"`
+	ProtocolVersion          int                      `json:"protocolVersion"`
+	MinClientProtocolVersion int                      `json:"minClientProtocolVersion"`
+	HostVersion              string                   `json:"hostVersion"`
+	Capabilities             []string                 `json:"capabilities"`
+	Runtime                  *RuntimeHealthSummary    `json:"runtime,omitempty"`
+	Search                   *SearchHealthSummary     `json:"search,omitempty"`
+	Extensions               *ExtensionsHealthSummary `json:"extensions,omitempty"`
+	Channels                 []string                 `json:"channels"`
+	CursorSeq                int64                    `json:"cursorSeq"`
 }
 
 type TaskNode struct {

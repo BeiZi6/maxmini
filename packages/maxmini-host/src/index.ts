@@ -32,6 +32,7 @@ export * from "./qr-ascii.js";
 export * from "./cli-commands.js";
 export * from "./vendor-upstream/minimax-code/index.js";
 export * from "./search/index.js";
+export * from "./extensions/index.js";
 export * from "./agent/index.js";
 
 export interface StartHostDaemonOptions {

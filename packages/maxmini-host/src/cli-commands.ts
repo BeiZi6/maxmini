@@ -36,6 +36,7 @@ import {
   ScreenSupervisor,
 } from "./screen-supervisor.js";
 import { AgentRuntimeConfigService } from "./agent/runtime-config.js";
+import { ExtensionRegistry } from "./extensions/extension-registry.js";
 import { SearchPluginRegistry } from "./search/search-registry.js";
 import { UtilityModelService } from "./utility-model-service.js";
 
@@ -119,6 +120,11 @@ const ALLOWED_CONFIG_KEYS = new Set([
   "search.tavilyApiKeyEnvVar",
   "search.braveApiKeyEnvVar",
   "search.exaApiKeyEnvVar",
+  "extensions.compatibilityReadOnlyEnabled",
+  "extensions.includeCompatSkillDirs",
+  "extensions.mcpEnabled",
+  "extensions.hooksEnabled",
+  "extensions.allowReadOnlyPluginHooks",
 ]);
 
 const FORBIDDEN_SECRET_KEY_REGEX = /(?:api[_-]?key|secret|token|password|credential|private[_-]?key)$/i;
@@ -283,6 +289,10 @@ function getFirewallHint(platform: NodeJS.Platform, port: number): string {
 
 export async function runDoctor(options: {
   dataDir?: string;
+  workspaceRoot?: string;
+  minimaxHomeDir?: string;
+  compatSkillDirs?: string[];
+  extensionRegistry?: ExtensionRegistry;
   port?: number;
   primaryRelayOrigin?: string;
   skipRelayProbe?: boolean;
@@ -465,6 +475,32 @@ export async function runDoctor(options: {
           : undefined,
     });
 
+    const ownsExt = !options.extensionRegistry;
+    const extReg =
+      options.extensionRegistry ??
+      new ExtensionRegistry({
+        hostStore,
+        dataDir,
+        workspaceRoot: options.workspaceRoot ?? process.cwd(),
+        minimaxHomeDir: options.minimaxHomeDir,
+        compatSkillDirs: options.compatSkillDirs,
+      });
+    try {
+      const extStats = extReg.getHealthSummary();
+      checks.push({
+        id: "extensions_compat",
+        label: "MiniMax Code Plugin V1 & SKILL.md Engine",
+        status: extStats.diagnosticsErrorCount > 0 ? "warn" : "ok",
+        detail: `compatReadOnly=${extStats.compatibilityReadOnlyEnabled}, plugins=${extStats.pluginsEnabled}/${extStats.pluginsTotal}, skills=${extStats.skillsEnabled}/${extStats.skillsTotal}, subagents=${extStats.subagentsCount}, hooks=${extStats.hooksCount}, errors=${extStats.diagnosticsErrorCount} (writes strictly isolated in ${dataDir}).`,
+        hint:
+          extStats.diagnosticsErrorCount > 0
+            ? "Run 'maxmini plugins list --json' or GET /api/v1/extensions to inspect scan diagnostics."
+            : undefined,
+      });
+    } finally {
+      if (ownsExt) extReg.dispose();
+    }
+
     const lanIps = detectLanIpv4Addresses();
     checks.push({
       id: "firewall",
@@ -610,28 +646,34 @@ export function runConfigGet(options: { dataDir?: string; key?: string } = {}): 
     const utilSvc = new UtilityModelService({ hostStore });
     const rtSvc = new AgentRuntimeConfigService({ hostStore });
     const searchReg = new SearchPluginRegistry({ hostStore, dataDir });
-    const merged: Record<string, unknown> = {
-      ...DEFAULT_HOST_CONFIG,
-      ...hostStore.getAllHostConfig(),
-      runtime: rtSvc.getConfigView(),
-      search: searchReg.getConfigView(),
-      utility: utilSvc.getConfigView(),
-    };
-    if (options.key) {
-      for (const prefix of ["utility.", "runtime.", "search."] as const) {
-        if (options.key.startsWith(prefix)) {
-          const rootKey = prefix.slice(0, -1);
-          const parts = options.key.slice(prefix.length).split(".");
-          let cur: unknown = merged[rootKey];
-          for (const p of parts) {
-            cur = cur && typeof cur === "object" ? (cur as Record<string, unknown>)[p] : undefined;
+    const extReg = new ExtensionRegistry({ hostStore, dataDir, workspaceRoot: process.cwd() });
+    try {
+      const merged: Record<string, unknown> = {
+        ...DEFAULT_HOST_CONFIG,
+        ...hostStore.getAllHostConfig(),
+        runtime: rtSvc.getConfigView(),
+        search: searchReg.getConfigView(),
+        extensions: extReg.getConfig(),
+        utility: utilSvc.getConfigView(),
+      };
+      if (options.key) {
+        for (const prefix of ["utility.", "runtime.", "search.", "extensions."] as const) {
+          if (options.key.startsWith(prefix)) {
+            const rootKey = prefix.slice(0, -1);
+            const parts = options.key.slice(prefix.length).split(".");
+            let cur: unknown = merged[rootKey];
+            for (const p of parts) {
+              cur = cur && typeof cur === "object" ? (cur as Record<string, unknown>)[p] : undefined;
+            }
+            return { ok: true, dataDir, key: options.key, value: cur ?? null };
           }
-          return { ok: true, dataDir, key: options.key, value: cur ?? null };
         }
+        return { ok: true, dataDir, key: options.key, value: merged[options.key] ?? null };
       }
-      return { ok: true, dataDir, key: options.key, value: merged[options.key] ?? null };
+      return { ok: true, dataDir, config: merged };
+    } finally {
+      extReg.dispose();
     }
-    return { ok: true, dataDir, config: merged };
   } finally {
     hostStore.close();
   }
@@ -655,6 +697,11 @@ const BOOLEAN_CONFIG_KEYS = new Set([
   "search.enabled",
   "search.fallbackEnabled",
   "search.localMcp.enabled",
+  "extensions.compatibilityReadOnlyEnabled",
+  "extensions.includeCompatSkillDirs",
+  "extensions.mcpEnabled",
+  "extensions.hooksEnabled",
+  "extensions.allowReadOnlyPluginHooks",
 ]);
 
 function parseTypedConfigValue(key: string, raw: string): unknown {
@@ -717,11 +764,149 @@ export function runConfigSet(options: { dataDir?: string; key: string; rawValue:
       } else {
         searchReg.updateConfig({ [sub]: typedVal });
       }
+    } else if (options.key.startsWith("extensions.")) {
+      const extReg = new ExtensionRegistry({ hostStore, dataDir, workspaceRoot: process.cwd() });
+      try {
+        const sub = options.key.slice("extensions.".length) as
+          | "compatibilityReadOnlyEnabled"
+          | "includeCompatSkillDirs"
+          | "mcpEnabled"
+          | "hooksEnabled"
+          | "allowReadOnlyPluginHooks";
+        extReg.updateConfig({ [sub]: Boolean(typedVal) });
+      } finally {
+        extReg.dispose();
+      }
     } else {
       hostStore.setHostConfigValue(options.key, typedVal);
     }
     return { ok: true, dataDir, key: options.key, value: typedVal };
   } finally {
+    hostStore.close();
+  }
+}
+
+export function runPluginsList(options: {
+  dataDir?: string;
+  workspaceRoot?: string;
+  minimaxHomeDir?: string;
+  compatSkillDirs?: string[];
+} = {}) {
+  const dataDir = resolveIsolatedDataDir(options.dataDir);
+  const hostStore = new MaxminiHostStore(path.join(dataDir, "host-data"));
+  const extReg = new ExtensionRegistry({
+    hostStore,
+    dataDir,
+    workspaceRoot: options.workspaceRoot ?? process.cwd(),
+    minimaxHomeDir: options.minimaxHomeDir,
+    compatSkillDirs: options.compatSkillDirs,
+  });
+  try {
+    const snap = extReg.getSnapshot();
+    return { ok: true, dataDir, ...snap };
+  } finally {
+    extReg.dispose();
+    hostStore.close();
+  }
+}
+
+export function runPluginToggle(options: {
+  dataDir?: string;
+  workspaceRoot?: string;
+  minimaxHomeDir?: string;
+  compatSkillDirs?: string[];
+  pluginId: string;
+  enabled: boolean;
+}) {
+  const dataDir = resolveIsolatedDataDir(options.dataDir);
+  const hostStore = new MaxminiHostStore(path.join(dataDir, "host-data"));
+  const extReg = new ExtensionRegistry({
+    hostStore,
+    dataDir,
+    workspaceRoot: options.workspaceRoot ?? process.cwd(),
+    minimaxHomeDir: options.minimaxHomeDir,
+    compatSkillDirs: options.compatSkillDirs,
+  });
+  try {
+    const snap = extReg.setPluginEnabled(options.pluginId, options.enabled);
+    return { ok: true, dataDir, pluginId: options.pluginId, enabled: options.enabled, stats: snap.stats };
+  } finally {
+    extReg.dispose();
+    hostStore.close();
+  }
+}
+
+export async function runPluginsReload(options: {
+  dataDir?: string;
+  workspaceRoot?: string;
+  minimaxHomeDir?: string;
+  compatSkillDirs?: string[];
+  discoverMcp?: boolean;
+} = {}) {
+  const dataDir = resolveIsolatedDataDir(options.dataDir);
+  const hostStore = new MaxminiHostStore(path.join(dataDir, "host-data"));
+  const extReg = new ExtensionRegistry({
+    hostStore,
+    dataDir,
+    workspaceRoot: options.workspaceRoot ?? process.cwd(),
+    minimaxHomeDir: options.minimaxHomeDir,
+    compatSkillDirs: options.compatSkillDirs,
+  });
+  try {
+    const snap = await extReg.reload({ discoverMcp: options.discoverMcp ?? false });
+    return { ok: true, dataDir, ...snap };
+  } finally {
+    extReg.dispose();
+    hostStore.close();
+  }
+}
+
+export function runSkillsList(options: {
+  dataDir?: string;
+  workspaceRoot?: string;
+  minimaxHomeDir?: string;
+  compatSkillDirs?: string[];
+} = {}) {
+  const dataDir = resolveIsolatedDataDir(options.dataDir);
+  const hostStore = new MaxminiHostStore(path.join(dataDir, "host-data"));
+  const extReg = new ExtensionRegistry({
+    hostStore,
+    dataDir,
+    workspaceRoot: options.workspaceRoot ?? process.cwd(),
+    minimaxHomeDir: options.minimaxHomeDir,
+    compatSkillDirs: options.compatSkillDirs,
+  });
+  try {
+    const snap = extReg.getSnapshot();
+    return { ok: true, dataDir, skills: snap.skills, diagnostics: snap.diagnostics, stats: snap.stats, sources: snap.sources };
+  } finally {
+    extReg.dispose();
+    hostStore.close();
+  }
+}
+
+export function runSkillToggle(options: {
+  dataDir?: string;
+  workspaceRoot?: string;
+  minimaxHomeDir?: string;
+  compatSkillDirs?: string[];
+  skillId: string;
+  enabled: boolean;
+}) {
+  const dataDir = resolveIsolatedDataDir(options.dataDir);
+  const hostStore = new MaxminiHostStore(path.join(dataDir, "host-data"));
+  const extReg = new ExtensionRegistry({
+    hostStore,
+    dataDir,
+    workspaceRoot: options.workspaceRoot ?? process.cwd(),
+    minimaxHomeDir: options.minimaxHomeDir,
+    compatSkillDirs: options.compatSkillDirs,
+  });
+  try {
+    const snap = extReg.setSkillEnabled(options.skillId, options.enabled);
+    return { ok: true, dataDir, skillId: options.skillId, enabled: options.enabled, stats: snap.stats };
+  } finally {
+    extReg.dispose();
     hostStore.close();
   }
 }

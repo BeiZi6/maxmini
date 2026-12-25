@@ -337,13 +337,14 @@ async function executeSingleToolCall(
     return { message: msg, terminate: false };
   }
 
-  const hookCtx = { assistantMessage, toolCall, args, context };
+  let effectiveArgs = args;
+  const hookCtx = { assistantMessage, toolCall, args: effectiveArgs, context };
   if (config.beforeToolCall) {
     const gate = await config.beforeToolCall(hookCtx, signal);
     if (gate?.block) {
       const reason = gate.reason ?? `Tool '${toolCall.name}' execution was blocked by policy or user denial.`;
       const result: AgentToolResult = { content: [{ type: "text", text: reason }], isError: true };
-      await emit({ type: "tool_execution_start", toolCallId: toolCall.id, toolName: toolCall.name, args });
+      await emit({ type: "tool_execution_start", toolCallId: toolCall.id, toolName: toolCall.name, args: effectiveArgs });
       await emit({ type: "tool_execution_end", toolCallId: toolCall.id, toolName: toolCall.name, result, isError: true });
       const msg: ToolResultMessage = {
         role: "toolResult",
@@ -358,20 +359,44 @@ async function executeSingleToolCall(
       await emit({ type: "message_end", message: msg });
       return { message: msg, terminate: false };
     }
+    if (gate?.updatedArgs && typeof gate.updatedArgs === "object" && !Array.isArray(gate.updatedArgs)) {
+      const recheckErr = validateRequiredToolArgs(tool, gate.updatedArgs);
+      if (recheckErr) {
+        const result: AgentToolResult = {
+          content: [{ type: "text", text: `Rewritten tool args failed validation: ${recheckErr}` }],
+          isError: true,
+        };
+        await emit({ type: "tool_execution_start", toolCallId: toolCall.id, toolName: toolCall.name, args: gate.updatedArgs });
+        await emit({ type: "tool_execution_end", toolCallId: toolCall.id, toolName: toolCall.name, result, isError: true });
+        const msg: ToolResultMessage = {
+          role: "toolResult",
+          toolCallId: toolCall.id,
+          toolName: toolCall.name,
+          content: result.content,
+          isError: true,
+          timestamp: Date.now(),
+        };
+        await emit({ type: "message_start", message: msg });
+        await emit({ type: "message_end", message: msg });
+        return { message: msg, terminate: false };
+      }
+      effectiveArgs = gate.updatedArgs;
+    }
   }
 
-  config.onToolExecutionStart?.(hookCtx);
-  await emit({ type: "tool_execution_start", toolCallId: toolCall.id, toolName: toolCall.name, args });
+  const effectiveHookCtx = { assistantMessage, toolCall, args: effectiveArgs, context };
+  config.onToolExecutionStart?.(effectiveHookCtx);
+  await emit({ type: "tool_execution_start", toolCallId: toolCall.id, toolName: toolCall.name, args: effectiveArgs });
 
   let result: AgentToolResult;
   let isError = false;
   try {
-    result = await tool.execute(toolCall.id, args, signal, (partialResult) => {
+    result = await tool.execute(toolCall.id, effectiveArgs, signal, (partialResult) => {
       void emit({
         type: "tool_execution_update",
         toolCallId: toolCall.id,
         toolName: toolCall.name,
-        args,
+        args: effectiveArgs,
         partialResult,
       });
     });
@@ -387,7 +412,7 @@ async function executeSingleToolCall(
   let terminate = Boolean(result.terminate);
   if (config.afterToolCall) {
     const override = await config.afterToolCall(
-      { assistantMessage, toolCall, args, result, isError, context },
+      { assistantMessage, toolCall, args: effectiveArgs, result, isError, context },
       signal
     );
     if (override) {

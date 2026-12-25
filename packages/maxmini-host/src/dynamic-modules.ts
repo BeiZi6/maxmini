@@ -12,6 +12,7 @@ import {
 } from "../../../protocol/types.js";
 import type { LiveBunnyHarnessRuntime } from "./agent/live-harness-runtime.js";
 import type { MaxminiHostStore } from "./db/host-store.js";
+import type { ExtensionRegistry } from "./extensions/extension-registry.js";
 import type { SearchPluginRegistry } from "./search/search-registry.js";
 import type { UtilityModelService } from "./utility-model-service.js";
 
@@ -43,6 +44,7 @@ interface RegisteredModuleDef {
   version: string;
   minClientProtocolVersion: number;
   fields: DynamicFieldSchema[];
+  getFields?: () => DynamicFieldSchema[];
   actions: DynamicActionSchema[];
   getLiveValues?: () => Record<string, boolean | string | number>;
   actionHandlers: Record<
@@ -56,6 +58,7 @@ export interface DynamicModuleRegistryOptions {
   utilityModel: UtilityModelService;
   agentRuntime?: LiveBunnyHarnessRuntime;
   searchRegistry?: SearchPluginRegistry;
+  extensionRegistry?: ExtensionRegistry;
   onRunDoctor?: () => Promise<Record<string, unknown>>;
   onMintPairingCode?: () => Promise<Record<string, unknown>>;
   onGetSetupPromptMeta?: () => Record<string, unknown>;
@@ -66,6 +69,7 @@ export class DynamicModuleRegistry {
   private readonly utilityModel: UtilityModelService;
   private readonly agentRuntime?: LiveBunnyHarnessRuntime;
   private readonly searchRegistry?: SearchPluginRegistry;
+  private readonly extensionRegistry?: ExtensionRegistry;
   private readonly modules = new Map<string, RegisteredModuleDef>();
   private readonly actionToModule = new Map<string, string>();
   private readonly updatedAtByModule = new Map<string, number>();
@@ -75,6 +79,7 @@ export class DynamicModuleRegistry {
     this.utilityModel = options.utilityModel;
     this.agentRuntime = options.agentRuntime;
     this.searchRegistry = options.searchRegistry;
+    this.extensionRegistry = options.extensionRegistry;
     this.registerBuiltInModules(options);
   }
 
@@ -509,6 +514,130 @@ export class DynamicModuleRegistry {
         },
       },
     });
+
+    const buildExtensionFields = (): DynamicFieldSchema[] => {
+      const snap = this.extensionRegistry?.getSnapshot();
+      const cfg = snap?.config;
+      const fields: DynamicFieldSchema[] = [
+        {
+          key: "compatibilityReadOnlyEnabled",
+          label: "Read-Only MiniMax Code Compatibility (~/.minimax)",
+          description: "Discover local MiniMax Code plugins and skills read-only without ever writing to ~/.minimax.",
+          kind: "boolean",
+          value: cfg?.compatibilityReadOnlyEnabled ?? true,
+        },
+        {
+          key: "includeCompatSkillDirs",
+          label: "Include Compatible Skill Dirs (~/.agents & ~/.claude)",
+          description: "Also discover read-only SKILL.md directories installed in ~/.agents/skills and ~/.claude/skills.",
+          kind: "boolean",
+          value: cfg?.includeCompatSkillDirs ?? true,
+        },
+        {
+          key: "mcpEnabled",
+          label: "Enable Plugin V1 Bundled MCP Tools",
+          description: "Mount enabled Plugin V1 MCP servers (stdio / HTTP / SSE) into Sunny's Agent toolset.",
+          kind: "boolean",
+          value: cfg?.mcpEnabled ?? true,
+        },
+        {
+          key: "hooksEnabled",
+          label: "Enable Plugin V1 Synchronous Command Hooks",
+          description: "Run enabled Plugin V1 lifecycle hooks with timeout, abort, and isolated PLUGIN_DATA bounds.",
+          kind: "boolean",
+          value: cfg?.hooksEnabled ?? true,
+        },
+        {
+          key: "allowReadOnlyPluginHooks",
+          label: "Run Command Hooks from Read-Only ~/.minimax Plugins",
+          description: "Off by default so MiniMax Desktop-specific guards do not block Maxmini turns; Maxmini & project hooks run automatically.",
+          kind: "boolean",
+          value: cfg?.allowReadOnlyPluginHooks ?? false,
+        },
+      ];
+      for (const plugin of snap?.plugins ?? []) {
+        fields.push({
+          key: `plugin.${plugin.name}`,
+          label: `Plugin: ${plugin.displayName || plugin.name} (v${plugin.version})`,
+          description: `[${plugin.source}${plugin.readOnly ? ", read-only" : ""}] ${plugin.description || "MiniMax Code Plugin V1"} (${plugin.skills.length} skills, ${plugin.mcpServers.length} MCP, ${plugin.subagents.length} subagents, ${plugin.hookCount} hooks)`,
+          kind: "boolean",
+          value: plugin.enabled,
+        });
+      }
+      return fields;
+    };
+
+    this.registerModule({
+      moduleId: "minimax-extensions",
+      title: "MiniMax Code Plugins & Skills",
+      subtitle: "Native SKILL.md & Plugin V1 (Skills / MCP / Subagents / Hooks) with strict read-only ~/.minimax compatibility.",
+      category: "Extensions",
+      icon: "puzzlepiece.extension",
+      version: "1.0.0",
+      minClientProtocolVersion: 1,
+      fields: buildExtensionFields(),
+      getFields: buildExtensionFields,
+      getLiveValues: () => {
+        if (!this.extensionRegistry) return {};
+        const snap = this.extensionRegistry.getSnapshot();
+        const live: Record<string, boolean | string | number> = {
+          compatibilityReadOnlyEnabled: snap.config.compatibilityReadOnlyEnabled,
+          includeCompatSkillDirs: snap.config.includeCompatSkillDirs,
+          mcpEnabled: snap.config.mcpEnabled,
+          hooksEnabled: snap.config.hooksEnabled,
+          allowReadOnlyPluginHooks: snap.config.allowReadOnlyPluginHooks,
+        };
+        for (const p of snap.plugins) {
+          live[`plugin.${p.name}`] = p.enabled;
+        }
+        return live;
+      },
+      actions: [
+        {
+          actionId: "reload-extensions",
+          label: "Reload Plugins & Skills",
+          description: "Hot-reload multi-source plugins and SKILL.md files and refresh enabled MCP tools.",
+          icon: "arrow.clockwise",
+          style: "primary",
+        },
+        {
+          actionId: "inspect-extensions",
+          label: "Inspect Loaded Extensions",
+          description: "Return live counts of enabled plugins, skills, MCP servers, subagents, hooks, and diagnostics.",
+          icon: "list.bullet.rectangle",
+          style: "secondary",
+        },
+      ],
+      actionHandlers: {
+        "reload-extensions": async () => {
+          if (!this.extensionRegistry) {
+            return { ok: false, message: "ExtensionRegistry is not attached." };
+          }
+          const snap = await this.extensionRegistry.reload({ discoverMcp: true });
+          this.updatedAtByModule.set("minimax-extensions", Date.now());
+          return {
+            ok: true,
+            message: `Reloaded ${snap.stats.pluginsEnabled}/${snap.stats.pluginsTotal} plugins, ${snap.stats.skillsEnabled}/${snap.stats.skillsTotal} skills, ${snap.stats.mcpServersReady} MCP servers ready, ${snap.stats.subagentsCount} subagents, ${snap.stats.hooksCount} hooks.`,
+            data: { stats: snap.stats, diagnosticCount: snap.diagnostics.length },
+          };
+        },
+        "inspect-extensions": async () => {
+          if (!this.extensionRegistry) {
+            return { ok: false, message: "ExtensionRegistry is not attached." };
+          }
+          const snap = this.extensionRegistry.getSnapshot();
+          return {
+            ok: true,
+            message: `Loaded ${snap.stats.pluginsEnabled}/${snap.stats.pluginsTotal} plugins and ${snap.stats.skillsEnabled}/${snap.stats.skillsTotal} skills (${snap.stats.diagnosticsErrorCount} error diagnostics).`,
+            data: {
+              stats: snap.stats,
+              plugins: snap.plugins.map((p) => ({ name: p.name, enabled: p.enabled, source: p.source, skills: p.skills.length, mcp: p.mcpServers.length, subagents: p.subagents.length, hooks: p.hookCount })),
+              diagnostics: snap.diagnostics.slice(0, 20),
+            },
+          };
+        },
+      },
+    });
   }
 
   registerModule(def: RegisteredModuleDef): void {
@@ -524,6 +653,7 @@ export class DynamicModuleRegistry {
     for (const def of this.modules.values()) {
       const saved = this.hostStore.getDynamicModuleState(def.moduleId) ?? {};
       const live = def.getLiveValues ? def.getLiveValues() : null;
+      const fields = def.getFields ? def.getFields() : def.fields;
       out.push({
         moduleId: def.moduleId,
         title: def.title,
@@ -532,7 +662,7 @@ export class DynamicModuleRegistry {
         icon: def.icon,
         version: def.version,
         minClientProtocolVersion: def.minClientProtocolVersion,
-        fields: def.fields.map((f) => ({
+        fields: fields.map((f) => ({
           ...f,
           value: (live && f.key in live ? live[f.key] : undefined) ?? saved[f.key] ?? f.value,
         })),
@@ -557,7 +687,8 @@ export class DynamicModuleRegistry {
       ...(def.getLiveValues ? def.getLiveValues() : {}),
     };
     const next: Record<string, boolean | string | number> = { ...current };
-    const fieldMap = new Map(def.fields.map((f) => [f.key, f]));
+    const activeFields = def.getFields ? def.getFields() : def.fields;
+    const fieldMap = new Map(activeFields.map((f) => [f.key, f]));
 
     for (const [key, rawVal] of Object.entries(patch)) {
       const field = fieldMap.get(key);
@@ -631,6 +762,34 @@ export class DynamicModuleRegistry {
       if (Object.keys(srPatch).length > 0) {
         this.searchRegistry.updateConfig(srPatch);
       }
+    } else if (moduleId === "minimax-extensions" && this.extensionRegistry) {
+      const extPatch: Partial<{
+        compatibilityReadOnlyEnabled: boolean;
+        includeCompatSkillDirs: boolean;
+        mcpEnabled: boolean;
+        hooksEnabled: boolean;
+        allowReadOnlyPluginHooks: boolean;
+      }> = {};
+      if ("compatibilityReadOnlyEnabled" in patch) {
+        extPatch.compatibilityReadOnlyEnabled = Boolean(next.compatibilityReadOnlyEnabled);
+      }
+      if ("includeCompatSkillDirs" in patch) {
+        extPatch.includeCompatSkillDirs = Boolean(next.includeCompatSkillDirs);
+      }
+      if ("mcpEnabled" in patch) extPatch.mcpEnabled = Boolean(next.mcpEnabled);
+      if ("hooksEnabled" in patch) extPatch.hooksEnabled = Boolean(next.hooksEnabled);
+      if ("allowReadOnlyPluginHooks" in patch) extPatch.allowReadOnlyPluginHooks = Boolean(next.allowReadOnlyPluginHooks);
+      if (Object.keys(extPatch).length > 0) {
+        this.extensionRegistry.updateConfig(extPatch);
+      }
+      for (const [k, rawVal] of Object.entries(patch)) {
+        if (k.startsWith("plugin.") && typeof rawVal === "boolean") {
+          const pluginName = k.slice("plugin.".length);
+          if (pluginName) {
+            this.extensionRegistry.setPluginEnabled(pluginName, rawVal);
+          }
+        }
+      }
     }
 
     const now = Date.now();
@@ -651,8 +810,9 @@ export class DynamicModuleRegistry {
     }
     const saved = this.hostStore.getDynamicModuleState(moduleId) ?? {};
     const live = def.getLiveValues ? def.getLiveValues() : null;
+    const activeFields = def.getFields ? def.getFields() : def.fields;
     const effectiveState: Record<string, boolean | string | number> = {};
-    for (const f of def.fields) {
+    for (const f of activeFields) {
       effectiveState[f.key] = (live && f.key in live ? live[f.key] : undefined) ?? saved[f.key] ?? f.value;
     }
     const result = await handler(effectiveState);

@@ -18,7 +18,12 @@ import {
   runConfigSet,
   runDoctor,
   runPair,
+  runPluginsList,
+  runPluginsReload,
+  runPluginToggle,
   runSetup,
+  runSkillsList,
+  runSkillToggle,
 } from "./cli-commands.js";
 import { startHostDaemon } from "./index.js";
 
@@ -125,6 +130,59 @@ export async function runCli(argv: string[]): Promise<number> {
       return 0;
     }
 
+    if (cmd === "plugins") {
+      const action = argv[1] ?? "list";
+      const workspaceRoot = parseFlag(argv, "--workspace");
+      if (action === "list") {
+        const res = runPluginsList({ dataDir, workspaceRoot });
+        const lines = [
+          `Plugins (${res.stats.pluginsEnabled}/${res.stats.pluginsTotal} enabled):`,
+          ...res.plugins.map((p) => `  [${p.enabled ? "ON " : "OFF"}] ${p.name} v${p.version} (${p.source}) — ${p.skills.length} skills, ${p.mcpServers.length} MCP, ${p.subagents.length} subagents, ${p.hookCount} hooks`),
+        ];
+        emit(res, lines.join("\n"));
+        return 0;
+      }
+      if (action === "enable" || action === "disable") {
+        const pluginId = argv[2];
+        if (!pluginId || pluginId.startsWith("--")) {
+          throw new Error(`Usage: maxmini plugins ${action} <pluginId> [--json]`);
+        }
+        const res = runPluginToggle({ dataDir, workspaceRoot, pluginId, enabled: action === "enable" });
+        emit(res, `Plugin '${pluginId}' ${action === "enable" ? "enabled" : "disabled"}.`);
+        return 0;
+      }
+      if (action === "reload") {
+        const res = await runPluginsReload({ dataDir, workspaceRoot, discoverMcp: hasFlag(argv, "--discover-mcp") });
+        emit(res, `Reloaded ${res.stats.pluginsEnabled}/${res.stats.pluginsTotal} plugins, ${res.stats.skillsEnabled}/${res.stats.skillsTotal} skills.`);
+        return 0;
+      }
+      throw new Error("Usage: maxmini plugins <list|enable|disable|reload> ...");
+    }
+
+    if (cmd === "skills") {
+      const action = argv[1] ?? "list";
+      const workspaceRoot = parseFlag(argv, "--workspace");
+      if (action === "list") {
+        const res = runSkillsList({ dataDir, workspaceRoot });
+        const lines = [
+          `Skills (${res.stats.skillsEnabled}/${res.stats.skillsTotal} enabled):`,
+          ...res.skills.map((s) => `  [${s.effectiveEnabled ? "ON " : "OFF"}] ${s.id} (${s.source}) — ${s.description.slice(0, 80)}`),
+        ];
+        emit(res, lines.join("\n"));
+        return 0;
+      }
+      if (action === "enable" || action === "disable") {
+        const skillId = argv[2];
+        if (!skillId || skillId.startsWith("--")) {
+          throw new Error(`Usage: maxmini skills ${action} <skillId> [--json]`);
+        }
+        const res = runSkillToggle({ dataDir, workspaceRoot, skillId, enabled: action === "enable" });
+        emit(res, `Skill '${skillId}' ${action === "enable" ? "enabled" : "disabled"}.`);
+        return 0;
+      }
+      throw new Error("Usage: maxmini skills <list|enable|disable> ...");
+    }
+
     if (cmd === "prompt") {
       const p = getAgentSetupPrompt();
       emit(p, p.promptText);
@@ -153,12 +211,14 @@ export async function runCli(argv: string[]): Promise<number> {
           "maxmini setup [--non-interactive] [--json] [--data-dir <dir>] [--port <n>]",
           "maxmini config get [key] [--json] [--data-dir <dir>]",
           "maxmini config set <key> <value> [--json] [--data-dir <dir>]",
+          "maxmini plugins <list|enable|disable|reload> [--json] [--data-dir <dir>] [--workspace <dir>]",
+          "maxmini skills <list|enable|disable> [--json] [--data-dir <dir>] [--workspace <dir>]",
           "maxmini pair [--qr] [--json] [--data-dir <dir>] [--ttl-seconds <n>]",
           "maxmini prompt [--json]",
           "maxmini start [--data-dir <dir>] [--host <ip>] [--port <n>]",
         ],
       },
-      "Maxmini CLI — commands: doctor, setup, config get|set, pair, prompt, start"
+      "Maxmini CLI — commands: doctor, setup, config get|set, plugins, skills, pair, prompt, start"
     );
     return 0;
   } catch (err) {

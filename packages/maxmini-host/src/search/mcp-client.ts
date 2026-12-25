@@ -520,3 +520,366 @@ export async function callMcpSearchStdio(options: McpCallOptions): Promise<{
     })();
   });
 }
+
+// ============================================================================
+// Generic Reusable MCP JSON-RPC 2.0 Transport (stdio / streamable-http / sse)
+// Used by Plugin V1 bundled MCP servers as well as search integrations.
+// ============================================================================
+
+export interface GenericMcpTransportConfig {
+  transport: "stdio" | "streamable-http" | "sse";
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+export interface McpToolCallResponse {
+  content: Array<{ type: string; text?: string; [key: string]: unknown }>;
+  structuredContent?: Record<string, unknown>;
+  isError?: boolean;
+  raw: Record<string, unknown>;
+}
+
+function parseSseJsonRpcResponse(raw: string, method: string): Record<string, unknown> {
+  const lines = raw.split(/\r?\n/);
+  let lastJson: Record<string, unknown> | null = null;
+  for (const line of lines) {
+    if (!line.startsWith("data:")) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+    try {
+      const parsed = JSON.parse(payload) as Record<string, unknown>;
+      if ("result" in parsed || "error" in parsed) {
+        lastJson = parsed;
+      }
+    } catch {
+      // ignore non-JSON SSE keepalive/comments
+    }
+  }
+  if (!lastJson) {
+    throw new Error(`MCP SSE returned no JSON-RPC payload for ${method}.`);
+  }
+  if (lastJson.error) {
+    throw new Error(`MCP error: ${JSON.stringify(lastJson.error)}`);
+  }
+  return (lastJson.result ?? {}) as Record<string, unknown>;
+}
+
+export class GenericMcpClient {
+  private readonly config: GenericMcpTransportConfig;
+  private sessionId: string | null = null;
+  private rpcId = 1;
+  private child: ReturnType<typeof spawn> | null = null;
+  private stdioInitialized = false;
+  private httpInitialized = false;
+  private stdoutBuf = "";
+  private pending = new Map<
+    number,
+    {
+      resolve: (val: Record<string, unknown>) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  private disposed = false;
+
+  constructor(config: GenericMcpTransportConfig) {
+    this.config = config;
+  }
+
+  private rejectAllPending(reason: Error): void {
+    for (const [id, entry] of this.pending.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(reason);
+      this.pending.delete(id);
+    }
+  }
+
+  private ensureStdioProcess(): void {
+    if (this.disposed) {
+      throw new Error("MCP client has been disposed.");
+    }
+    if (this.child && !this.child.killed && this.child.exitCode === null) {
+      return;
+    }
+    const cmd = this.config.command?.trim();
+    if (!cmd) {
+      throw new Error("MCP stdio command is not configured.");
+    }
+    const mergedEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...(this.config.env ?? {}),
+    };
+    const child = spawn(cmd, this.config.args ?? [], {
+      cwd: this.config.cwd,
+      env: mergedEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    this.child = child;
+    this.stdioInitialized = false;
+    this.stdoutBuf = "";
+
+    let stderrTail = "";
+    child.stderr?.on("data", (chunk) => {
+      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-1024);
+    });
+
+    child.stdout?.on("data", (chunk) => {
+      this.stdoutBuf += chunk.toString("utf8");
+      let nlIdx: number;
+      while ((nlIdx = this.stdoutBuf.indexOf("\n")) >= 0) {
+        const line = this.stdoutBuf.slice(0, nlIdx).trim();
+        this.stdoutBuf = this.stdoutBuf.slice(nlIdx + 1);
+        if (!line || !line.startsWith("{")) continue;
+        try {
+          const msg = JSON.parse(line) as { id?: number; result?: Record<string, unknown>; error?: unknown };
+          if (typeof msg.id === "number" && this.pending.has(msg.id)) {
+            const entry = this.pending.get(msg.id)!;
+            this.pending.delete(msg.id);
+            clearTimeout(entry.timer);
+            if (msg.error) {
+              entry.reject(new Error(`MCP error: ${JSON.stringify(msg.error)}`));
+            } else {
+              entry.resolve(msg.result ?? {});
+            }
+          }
+        } catch {
+          // ignore non-JSON diagnostic lines
+        }
+      }
+    });
+
+    child.on("error", (err) => {
+      this.stdioInitialized = false;
+      this.child = null;
+      this.rejectAllPending(new Error(`MCP stdio process failed: ${err.message}`));
+    });
+
+    child.on("exit", (code) => {
+      this.stdioInitialized = false;
+      this.child = null;
+      this.rejectAllPending(
+        new Error(`MCP stdio process exited (${code ?? "signal"})${stderrTail ? `: ${stderrTail.trim()}` : ""}`)
+      );
+    });
+  }
+
+  private async sendStdioRpc(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+    signal?: AbortSignal,
+    isNotification = false
+  ): Promise<Record<string, unknown>> {
+    this.ensureStdioProcess();
+    const child = this.child!;
+    if (!child.stdin || child.stdin.destroyed) {
+      throw new Error("MCP stdio stdin is not writable.");
+    }
+    if (isNotification) {
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+      return {};
+    }
+    const id = this.rpcId++;
+    return await new Promise<Record<string, unknown>>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new Error("MCP stdio call aborted."));
+        return;
+      }
+      const onAbort = () => {
+        const entry = this.pending.get(id);
+        if (entry) {
+          this.pending.delete(id);
+          clearTimeout(entry.timer);
+          reject(new Error("MCP stdio call aborted."));
+        }
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        this.pending.delete(id);
+        reject(new Error(`MCP stdio ${method} timed out after ${timeoutMs}ms.`));
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (val) => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve(val);
+        },
+        reject: (err) => {
+          signal?.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+        timer,
+      });
+      child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+  }
+
+  private async sendHttpRpc(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+    signal?: AbortSignal,
+    isNotification = false
+  ): Promise<Record<string, unknown>> {
+    const url = this.config.url?.trim();
+    if (!url) {
+      throw new Error("MCP HTTP/SSE URL is not configured.");
+    }
+    const fetchImpl = this.config.fetchImpl ?? fetch;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const onAbort = () => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const body = isNotification
+        ? { jsonrpc: "2.0", method, params }
+        : { jsonrpc: "2.0", id: this.rpcId++, method, params };
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(this.config.headers ?? {}),
+      };
+      if (this.sessionId) {
+        headers["mcp-session-id"] = this.sessionId;
+      }
+      const resp = await fetchImpl(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      const sid = resp.headers.get("mcp-session-id");
+      if (sid) this.sessionId = sid;
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => resp.statusText);
+        throw new Error(`MCP HTTP ${method} failed (${resp.status}): ${errText.slice(0, 300)}`);
+      }
+      if (isNotification || resp.status === 202 || resp.status === 204) {
+        return {};
+      }
+      const ct = (resp.headers.get("content-type") ?? "").toLowerCase();
+      const raw = await resp.text();
+      if (ct.includes("text/event-stream")) {
+        return parseSseJsonRpcResponse(raw, method);
+      }
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed.error) {
+        throw new Error(`MCP error: ${JSON.stringify(parsed.error)}`);
+      }
+      return (parsed.result ?? {}) as Record<string, unknown>;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  private async ensureInitialized(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    if (this.config.transport === "stdio") {
+      if (this.stdioInitialized && this.child && !this.child.killed && this.child.exitCode === null) {
+        return;
+      }
+      await this.sendStdioRpc(
+        "initialize",
+        {
+          protocolVersion: "2024-11-05",
+          capabilities: {},
+          clientInfo: { name: "maxmini-host", version: "0.2.5" },
+        },
+        timeoutMs,
+        signal
+      );
+      await this.sendStdioRpc("notifications/initialized", {}, timeoutMs, signal, true);
+      this.stdioInitialized = true;
+      return;
+    }
+    if (this.httpInitialized) return;
+    await this.sendHttpRpc(
+      "initialize",
+      {
+        protocolVersion: "2024-11-05",
+        capabilities: {},
+        clientInfo: { name: "maxmini-host", version: "0.2.5" },
+      },
+      timeoutMs,
+      signal
+    );
+    await this.sendHttpRpc("notifications/initialized", {}, timeoutMs, signal, true).catch(() => {});
+    this.httpInitialized = true;
+  }
+
+  async listTools(signal?: AbortSignal): Promise<McpToolInfo[]> {
+    const timeoutMs = this.config.timeoutMs ?? 15_000;
+    await this.ensureInitialized(timeoutMs, signal);
+    const res =
+      this.config.transport === "stdio"
+        ? await this.sendStdioRpc("tools/list", {}, timeoutMs, signal)
+        : await this.sendHttpRpc("tools/list", {}, timeoutMs, signal);
+    const rawTools = Array.isArray(res.tools) ? (res.tools as McpToolInfo[]) : [];
+    return rawTools.filter((t) => t && typeof t.name === "string" && t.name.trim().length > 0);
+  }
+
+  async callTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<McpToolCallResponse> {
+    const timeoutMs = this.config.timeoutMs ?? 20_000;
+    await this.ensureInitialized(timeoutMs, signal);
+    const res =
+      this.config.transport === "stdio"
+        ? await this.sendStdioRpc("tools/call", { name, arguments: args }, timeoutMs, signal)
+        : await this.sendHttpRpc("tools/call", { name, arguments: args }, timeoutMs, signal);
+    const content = Array.isArray(res.content)
+      ? (res.content as Array<{ type: string; text?: string; [key: string]: unknown }>)
+      : [];
+    const structuredContent =
+      res.structuredContent && typeof res.structuredContent === "object"
+        ? (res.structuredContent as Record<string, unknown>)
+        : undefined;
+    return {
+      content,
+      structuredContent,
+      isError: res.isError === true,
+      raw: res,
+    };
+  }
+
+  isRunning(): boolean {
+    if (this.config.transport === "stdio") {
+      return Boolean(this.child && !this.child.killed && this.child.exitCode === null);
+    }
+    return this.httpInitialized;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.stdioInitialized = false;
+    this.httpInitialized = false;
+    this.rejectAllPending(new Error("MCP client disposed."));
+    if (this.child) {
+      const proc = this.child;
+      this.child = null;
+      try {
+        proc.stdin?.end();
+      } catch {
+        // ignore
+      }
+      try {
+        proc.kill("SIGTERM");
+      } catch {
+        try {
+          proc.kill();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+}

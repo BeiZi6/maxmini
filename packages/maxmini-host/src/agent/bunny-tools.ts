@@ -17,6 +17,7 @@ import type {
   QuestionnaireStep,
   WorkingStateKind,
 } from "../../../../protocol/types.js";
+import type { ExtensionRegistry } from "../extensions/extension-registry.js";
 import type { LocalBunnyRuntimeBridge } from "../runtime-bridge.js";
 import type { SearchPluginRegistry } from "../search/search-registry.js";
 import {
@@ -31,6 +32,7 @@ export interface DelegateSubtaskRequest {
   objective: string;
   spaceId: string | null;
   workspaceDir?: string;
+  agentType?: string;
 }
 
 export interface DelegateSubtaskResult {
@@ -43,6 +45,7 @@ export interface DelegateSubtaskResult {
 export interface BunnyToolFactoryDeps {
   bridge: LocalBunnyRuntimeBridge;
   searchRegistry: SearchPluginRegistry;
+  extensionRegistry?: ExtensionRegistry;
   workspaceRoot: string;
   sessionId: string;
   turnId: string;
@@ -669,13 +672,71 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
     },
   });
 
+  // On-demand SKILL.md loader (keeps coordinator system prompt lightweight while loading full instructions on demand)
+  if (deps.extensionRegistry) {
+    tools.push({
+      name: "load_skill",
+      label: "Load SKILL.md Instructions",
+      description:
+        "Load the complete SKILL.md instructions and bundled reference paths for an enabled skill (`<skillName>` or `<pluginName>:<skillName>`). Pass `reference_path` to read a specific bundled reference file inside the skill directory.",
+      riskLevel: "low",
+      parameters: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "Exact skill ID from the Available Skills catalog (e.g. 'code-review' or 'my-plugin:my-skill')." },
+          reference_path: {
+            type: "string",
+            description: "Optional package-relative path inside the skill directory (e.g. 'references/guide.md') to read alongside SKILL.md.",
+          },
+        },
+        required: ["name"],
+      },
+      execute: async (_toolCallId, params) => {
+        const name = String(params.name ?? "").trim();
+        const refPath = typeof params.reference_path === "string" && params.reference_path.trim()
+          ? params.reference_path.trim()
+          : undefined;
+        const loaded = deps.extensionRegistry!.loadEnabledSkillForAgent(name, refPath);
+        if (!loaded.ok || !loaded.skill) {
+          return {
+            content: [{ type: "text", text: loaded.error ?? `Skill '${name}' could not be loaded.` }],
+            isError: true,
+          };
+        }
+        const sk = loaded.skill;
+        const sections: string[] = [
+          `# Skill: ${sk.id}`,
+          `Source: ${sk.sourceLabel}${sk.readOnly ? " (read-only)" : ""}`,
+          `Base Directory: ${sk.baseDir}`,
+          `Description: ${sk.description}`,
+        ];
+        if (sk.referenceFiles.length > 0) {
+          sections.push(`Bundled Reference Files:\n${sk.referenceFiles.map((f) => `- ${f}`).join("\n")}`);
+        }
+        sections.push(`---\n${sk.body}`);
+        if (loaded.referenceContent !== undefined && refPath) {
+          sections.push(`--- Reference: ${refPath} ---\n${loaded.referenceContent}`);
+        }
+        return {
+          content: [{ type: "text", text: sections.join("\n\n").slice(0, 65_536) }],
+          details: {
+            skillId: sk.id,
+            source: sk.source,
+            baseDir: sk.baseDir,
+            referenceFiles: sk.referenceFiles,
+          },
+        };
+      },
+    });
+  }
+
   // Real Bunny coordinator delegation tool (spawns real sub-agent turn & updates Workbench tree!)
   if (!deps.isSubtask && deps.onDelegateSubtask) {
     tools.push({
       name: "delegate_assignment",
       label: "Delegate Bunny Sub-Task",
       description:
-        "Create and execute a real delegated Bunny assignment under a Space. Live status transitions (running/waiting_approval/completed) stream to Workbench My items cards.",
+        "Create and execute a real delegated Bunny assignment under a Space. Optionally pass `agent_type` (`<pluginName>:<agentName>`) to invoke a specialized Plugin V1 subagent.",
       riskLevel: "low",
       parameters: {
         type: "object",
@@ -683,6 +744,10 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
           title: { type: "string", description: "Concise assignment title shown in Workbench card." },
           objective: { type: "string", description: "Detailed instructions for the delegated sub-agent." },
           space_id: { type: "string", description: "Target Bunny Space ID (defaults to current space)." },
+          agent_type: {
+            type: "string",
+            description: "Optional scoped Plugin V1 subagent ID (`<pluginName>:<agentName>`) from Available Plugin Subagents.",
+          },
         },
         required: ["title", "objective"],
       },
@@ -692,12 +757,16 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
         const targetSpaceId = typeof params.space_id === "string" && params.space_id.trim()
           ? params.space_id.trim()
           : deps.spaceId;
+        const agentType = typeof params.agent_type === "string" && params.agent_type.trim()
+          ? params.agent_type.trim()
+          : undefined;
         const result = await deps.onDelegateSubtask!(
           {
             title,
             objective,
             spaceId: targetSpaceId,
             workspaceDir: deps.workspaceRoot,
+            agentType,
           },
           signal
         );

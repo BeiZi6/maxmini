@@ -152,6 +152,7 @@ export interface BeforeToolCallContext {
 export interface BeforeToolCallResult {
   block?: boolean;
   reason?: string;
+  updatedArgs?: Record<string, unknown>;
 }
 
 export interface AfterToolCallContext {
