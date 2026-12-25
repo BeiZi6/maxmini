@@ -52,6 +52,8 @@ struct RootView: View {
             if store.showScreenPIP && store.selectedTab != .desktop {
                 ScreenPIPCard(
                     status: store.screenStatus,
+                    frame: store.screenController.currentFrame,
+                    curtainActive: store.screenController.curtainActive,
                     onExpand: {
                         store.showScreenPIP = false
                         store.selectedTab = .desktop

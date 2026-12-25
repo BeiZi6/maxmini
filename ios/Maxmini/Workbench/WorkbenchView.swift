@@ -138,6 +138,9 @@ struct WorkbenchView: View {
                                 },
                                 onTapEnded: {
                                     selectedSpaceForEnded = space
+                                },
+                                onOpenRemoteWindow: {
+                                    store.openRemoteDesktop(targetHint: space.name)
                                 }
                             )
                             .padding(.horizontal, 16)
@@ -397,6 +400,7 @@ private struct WorkbenchSpaceCard: View {
     let onTapNextStep: (String) -> Void
     let onTapTask: (ActiveTaskNodeDTO) -> Void
     let onTapEnded: () -> Void
+    let onOpenRemoteWindow: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
@@ -433,6 +437,15 @@ private struct WorkbenchSpaceCard: View {
                     Text(relativeTimeLabel(space.lastActivityAtMs))
                         .font(.caption)
                         .foregroundStyle(MaxminiPalette.mutedText)
+                    Button(action: onOpenRemoteWindow) {
+                        Image(systemName: "macwindow.on.rectangle")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(MaxminiPalette.iceBlue)
+                            .frame(width: 26, height: 26)
+                            .background(MaxminiPalette.iceBlue.opacity(0.14), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open Single-Window Remote Desktop")
                 }
             }
 
@@ -693,17 +706,29 @@ private struct TaskSessionDetailSheet: View {
                         }
                     )
 
-                    Button {
-                        store.conversationTitle = task.title
-                        store.selectedTab = .sunny
-                        dismiss()
-                    } label: {
-                        Label("Open in Sunny Chat", systemImage: "sparkles")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
+                    HStack(spacing: 10) {
+                        Button {
+                            store.conversationTitle = task.title
+                            store.selectedTab = .sunny
+                            dismiss()
+                        } label: {
+                            Label("Sunny Chat", systemImage: "sparkles")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.glassProminent)
+                        .tint(MaxminiPalette.iceBlue)
+
+                        Button {
+                            store.openRemoteDesktop(targetHint: task.title)
+                            dismiss()
+                        } label: {
+                            Label("单窗口远控", systemImage: "macwindow.on.rectangle")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.glass)
                     }
-                    .buttonStyle(.glassProminent)
-                    .tint(MaxminiPalette.iceBlue)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 12)
                 }

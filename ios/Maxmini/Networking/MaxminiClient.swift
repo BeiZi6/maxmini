@@ -373,6 +373,17 @@ actor MaxminiClient {
         return task
     }
 
+    func fetchScreenTargets() async throws -> ScreenTargetsResponseDTO {
+        try await request(method: "GET", path: "/api/v1/screen/targets")
+    }
+
+    func setScreenCurtain(enabled: Bool) async throws {
+        struct Payload: Encodable { let enabled: Bool }
+        struct Ack: Decodable { let ok: Bool? }
+        let body = try encoder.encode(Payload(enabled: enabled))
+        let _: Ack = try await request(method: "POST", path: "/api/v1/screen/curtain", body: body)
+    }
+
     func openScreenWebSocket() -> URLSessionWebSocketTask? {
         guard let baseURL, var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             return nil

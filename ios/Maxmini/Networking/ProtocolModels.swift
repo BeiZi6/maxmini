@@ -670,8 +670,16 @@ struct ChatMessageItem: Identifiable, Sendable, Equatable {
 struct ScreenStatusDTO: Codable, Sendable, Equatable {
     struct Target: Codable, Sendable, Equatable {
         let kind: String
+        let id: Int64?
         let appName: String?
         let title: String?
+
+        init(kind: String, id: Int64? = nil, appName: String?, title: String?) {
+            self.kind = kind
+            self.id = id
+            self.appName = appName
+            self.title = title
+        }
     }
     struct SourceSize: Codable, Sendable, Equatable {
         let w: Double
@@ -685,13 +693,73 @@ struct ScreenStatusDTO: Codable, Sendable, Equatable {
     let secureDesktop: Bool
     let cursorHiddenInStream: Bool
     let codecs: [String]
+    let curtainActive: Bool?
+    let transport: String?
+    let fps: Int?
+    let quality: Int?
+    let rttMs: Int64?
+    let secdeskReady: Bool?
+
+    init(
+        type: String,
+        epochId: Int,
+        target: Target,
+        sourceSize: SourceSize,
+        secureDesktop: Bool,
+        cursorHiddenInStream: Bool,
+        codecs: [String],
+        curtainActive: Bool? = nil,
+        transport: String? = nil,
+        fps: Int? = nil,
+        quality: Int? = nil,
+        rttMs: Int64? = nil,
+        secdeskReady: Bool? = nil
+    ) {
+        self.type = type
+        self.epochId = epochId
+        self.target = target
+        self.sourceSize = sourceSize
+        self.secureDesktop = secureDesktop
+        self.cursorHiddenInStream = cursorHiddenInStream
+        self.codecs = codecs
+        self.curtainActive = curtainActive
+        self.transport = transport
+        self.fps = fps
+        self.quality = quality
+        self.rttMs = rttMs
+        self.secdeskReady = secdeskReady
+    }
 }
 
 struct ScreenInputAckDTO: Codable, Sendable, Equatable {
     let type: String
     let seq: Int
+    let ok: Bool?
     let dropped: String?
     let currentEpochId: Int?
+
+    init(type: String, seq: Int, ok: Bool? = nil, dropped: String?, currentEpochId: Int?) {
+        self.type = type
+        self.seq = seq
+        self.ok = ok
+        self.dropped = dropped
+        self.currentEpochId = currentEpochId
+    }
+}
+
+struct ScreenTargetsResponseDTO: Codable, Sendable, Equatable {
+    let type: String?
+    let displays: [ScreenStatusDTO.Target]
+    let windows: [ScreenStatusDTO.Target]
+}
+
+struct ScreenWebRTCAnswerDTO: Codable, Sendable, Equatable {
+    let type: String
+    let accepted: Bool
+    let codec: String
+    let fallback: String
+    let reason: String?
+    let epochId: Int?
 }
 
 // MARK: - M2 Utility / Helper Model DTOs

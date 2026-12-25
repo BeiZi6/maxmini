@@ -30,6 +30,11 @@ import { generatePairingSecretB64Url } from "./e2e-crypto.js";
 import { detectLanIpv4Addresses } from "./lan-discovery.js";
 import { formatShortCode, renderAsciiQr } from "./qr-ascii.js";
 import { buildPairingDeepLink } from "./relay-agent.js";
+import {
+  discoverScreenBinary,
+  probeWindowsSecdeskReadiness,
+  ScreenSupervisor,
+} from "./screen-supervisor.js";
 import { UtilityModelService } from "./utility-model-service.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -252,6 +257,9 @@ export async function runDoctor(options: {
   skipRelayProbe?: boolean;
   skipPortProbe?: boolean;
   hostStore?: MaxminiHostStore;
+  screenBinaryPath?: string;
+  screenListenAddr?: string;
+  screenAuthToken?: string;
 } = {}): Promise<DoctorReport> {
   const dataDir = resolveIsolatedDataDir(options.dataDir);
   const ownsStore = !options.hostStore;
@@ -339,6 +347,46 @@ export async function runDoctor(options: {
       detail: wechatEnabled
         ? `WeChat backup enabled (${wechatEnvSet ? `${wechatEnvVar} configured` : "standby local adapter"}).`
         : "WeChat parallel fallback disabled by config.",
+    });
+
+    const screenBin = discoverScreenBinary(options.screenBinaryPath);
+    let screenLiveDetail: string | null = null;
+    if (options.screenListenAddr) {
+      const probeSup = new ScreenSupervisor({
+        external: true,
+        listenAddr: options.screenListenAddr,
+        localAuthToken: options.screenAuthToken,
+      });
+      const h = await probeSup.probeHealth(1000);
+      if (h.ok) {
+        screenLiveDetail = `maxmini-screen healthy at ${options.screenListenAddr} (backend=${h.backend ?? "native"}, epoch=${h.epochId ?? 1}).`;
+      }
+    }
+    checks.push({
+      id: "screen_sidecar",
+      label: "Remote Desktop Service (maxmini-screen)",
+      status: screenLiveDetail || screenBin ? "ok" : "warn",
+      detail:
+        screenLiveDetail ??
+        (screenBin
+          ? `Found maxmini-screen binary at ${screenBin}.`
+          : "maxmini-screen Go binary not built/found on PATH; /ws/screen runs in contract standby."),
+      hint:
+        screenLiveDetail || screenBin
+          ? undefined
+          : "Build with: (cd services/maxmini-screen && go build -o maxmini-screen.exe ./cmd/maxmini-screen) or set MAXMINI_SCREEN_BIN.",
+    });
+
+    const secdeskStatus = await probeWindowsSecdeskReadiness();
+    checks.push({
+      id: "secdesk_service",
+      label: "Windows Secure Desktop (secdesk) Readiness",
+      status: !secdeskStatus.supported || secdeskStatus.running ? "ok" : "warn",
+      detail: secdeskStatus.detail,
+      hint:
+        secdeskStatus.supported && !secdeskStatus.running
+          ? "Optional for Lock/UAC remote control: run elevated 'maxmini-screen service install' (strict SDDL SY+BA)."
+          : undefined,
     });
 
     const lanIps = detectLanIpv4Addresses();

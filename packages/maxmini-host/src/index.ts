@@ -12,6 +12,7 @@ import { MaxminiLanDiscoveryBroadcaster } from "./lan-discovery.js";
 import { MaxminiRealtimeOutlet } from "./realtime-outlet.js";
 import { MaxminiRelayAgent, type RelayEndpointConfig } from "./relay-agent.js";
 import { LocalBunnyRuntimeBridge } from "./runtime-bridge.js";
+import { discoverScreenBinary, ScreenSupervisor } from "./screen-supervisor.js";
 import { WorkbenchProjector } from "./workbench-projector.js";
 
 export * from "./db/bunny-schema.js";
@@ -38,6 +39,8 @@ export interface StartHostDaemonOptions {
   backupRelay?: string;
   deviceId?: string;
   enableLanDiscovery?: boolean;
+  screenBin?: string;
+  screenListenAddr?: string;
 }
 
 export async function startHostDaemon(options: StartHostDaemonOptions = {}): Promise<void> {
@@ -58,6 +61,20 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
   const hostStore = new MaxminiHostStore(path.join(dataDir, "host-data"));
   const projector = new WorkbenchProjector(bridge, hostStore);
   const outlet = new MaxminiRealtimeOutlet(hostStore);
+  const discoveredScreenBin = discoverScreenBinary(options.screenBin);
+  const screenSupervisor = discoveredScreenBin
+    ? new ScreenSupervisor({
+        binaryPath: discoveredScreenBin,
+        listenAddr: options.screenListenAddr ?? "127.0.0.1:18789",
+      })
+    : undefined;
+  if (screenSupervisor) {
+    const h = await screenSupervisor.startAndWaitReady();
+    if (!h.ok) {
+      console.warn(`[maxmini-host] maxmini-screen sidecar standby: ${h.error ?? "unavailable"}`);
+    }
+  }
+
   const server = new MaxminiHostServer({
     host,
     port,
@@ -67,6 +84,8 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
     hostStore,
     projector,
     outlet,
+    screenSupervisor,
+    ownScreenSupervisor: Boolean(screenSupervisor),
   });
 
   const listening = await server.listen();

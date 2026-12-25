@@ -23,6 +23,7 @@ const REQUIRED_FILES = [
   "scripts/import-persona-assets.py",
   "packages/maxmini-host/package.json",
   "services/maxmini-relay/server.mjs",
+  "services/maxmini-screen/go.mod",
 ];
 
 const REQUIRED_DIRS = ["protocol", "packages", "services", "scripts", "sidestore", "ios", ".github"];

@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - 'packages/maxmini-host/**'
+      - 'services/maxmini-screen/**'
       - 'protocol/**'
       - 'docs/AGENT_SETUP_PROMPT.md'
       - '.github/workflows/release-host.yml'
@@ -28,6 +29,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
       - uses: pnpm/action-setup@v4
         with:
           version: "11"
@@ -74,3 +78,21 @@ jobs:
           TARBALL=$(ls dist-release/*.tgz | head -n 1)
           gh release upload "$RELEASE_TAG" "$TARBALL" docs/AGENT_SETUP_PROMPT.md --clobber || \
           gh release create "$RELEASE_TAG" "$TARBALL" docs/AGENT_SETUP_PROMPT.md --generate-notes
+
+  screen-go-verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Go Vet, Build & Test (services/maxmini-screen)
+        working-directory: services/maxmini-screen
+        run: |
+          go vet ./...
+          go build ./...
+          go test -v -count=1 ./...

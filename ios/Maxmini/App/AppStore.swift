@@ -63,8 +63,22 @@ final class AppStore {
         cursorHiddenInStream: true,
         codecs: ["video/H265", "video/H264", "image/jpeg"]
     )
+    let screenController = ScreenSessionController()
+    var pendingDesktopTargetHint: String?
     var showScreenPIP: Bool = false
     var lastInputAck: ScreenInputAckDTO?
+
+    func openRemoteDesktop(targetHint: String? = nil) {
+        pendingDesktopTargetHint = targetHint
+        showScreenPIP = false
+        selectedTab = .desktop
+        if !screenController.isConnected && routeKind != .disconnected {
+            screenController.connect(store: self)
+        } else if let targetHint {
+            screenController.selectWindowMatching(hint: targetHint)
+            pendingDesktopTargetHint = nil
+        }
+    }
     var lastErrorBanner: String?
 
     var showStewardStatusCard: Bool = false

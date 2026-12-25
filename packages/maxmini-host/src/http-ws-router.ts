@@ -34,6 +34,7 @@ import { detectLanIpv4Addresses } from "./lan-discovery.js";
 import { normalizeShortCode } from "./qr-ascii.js";
 import type { MaxminiRealtimeOutlet, OutboundChannelAdapter, OutboundMessageEnvelope } from "./realtime-outlet.js";
 import { LocalBunnyRuntimeBridge, SpaceContextConflictError } from "./runtime-bridge.js";
+import type { ScreenSupervisor } from "./screen-supervisor.js";
 import {
   UtilityConfigValidationError,
   UtilityFeatureDisabledError,
@@ -53,6 +54,9 @@ export const HOST_CAPABILITIES: readonly string[] = [
   "protocol.forward_compat",
   "relay.dual_e2e",
   "im.wechat_fallback",
+  "screen.remote_desktop",
+  "screen.single_window",
+  "screen.privacy_curtain",
 ];
 
 const RING_BUFFER_CAPACITY = 4096;
@@ -68,6 +72,8 @@ export interface MaxminiHostServerOptions {
   outlet: MaxminiRealtimeOutlet;
   utilityModel?: UtilityModelService;
   dynamicModules?: DynamicModuleRegistry;
+  screenSupervisor?: ScreenSupervisor;
+  ownScreenSupervisor?: boolean;
   workspaceRoot?: string;
   protocolVersion?: number;
   minClientProtocolVersion?: number;
@@ -94,6 +100,9 @@ export class MaxminiHostServer {
   private readonly server: http.Server;
   private readonly eventsWss: WebSocketServer;
   private readonly screenWss: WebSocketServer;
+  private readonly screenSupervisor?: ScreenSupervisor;
+  private readonly ownScreenSupervisor: boolean;
+  private readonly upstreamScreenSockets = new Set<WebSocket>();
 
   private seq = 0;
   private readonly ringBuffer: BunnyEventFrame[] = [];
@@ -121,6 +130,8 @@ export class MaxminiHostServer {
     this.minClientProtocolVersion = options.minClientProtocolVersion ?? MAXMINI_MIN_CLIENT_PROTOCOL_VERSION;
     this.hostVersion = options.hostVersion ?? MAXMINI_HOST_VERSION;
     this.utilityModel = options.utilityModel ?? new UtilityModelService({ hostStore: options.hostStore });
+    this.screenSupervisor = options.screenSupervisor;
+    this.ownScreenSupervisor = Boolean(options.ownScreenSupervisor);
     this.workspaceRoot = options.workspaceRoot ?? process.cwd();
     this.dynamicModules =
       options.dynamicModules ??
@@ -345,6 +356,79 @@ export class MaxminiHostServer {
   }
 
   private handleScreenWs(ws: WebSocket): void {
+    const sup = this.screenSupervisor;
+    if (sup && sup.isRunning()) {
+      const upstream = new WebSocket(sup.wsScreenUrl, {
+        headers: sup.getAuthHeaders(),
+      });
+      this.upstreamScreenSockets.add(upstream);
+      const pendingFromClient: Array<{ data: Buffer | string; isBinary: boolean }> = [];
+      let upstreamOpen = false;
+      let fallbackActivated = false;
+
+      const activateFallback = () => {
+        if (fallbackActivated || ws.readyState !== WebSocket.OPEN) return;
+        fallbackActivated = true;
+        this.upstreamScreenSockets.delete(upstream);
+        this.attachLocalScreenContract(ws);
+      };
+
+      upstream.on("open", () => {
+        upstreamOpen = true;
+        for (const item of pendingFromClient.splice(0)) {
+          if (upstream.readyState === WebSocket.OPEN) {
+            upstream.send(item.data, { binary: item.isBinary });
+          }
+        }
+      });
+
+      upstream.on("message", (data, isBinary) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(data, { binary: isBinary });
+        }
+      });
+
+      upstream.on("close", () => {
+        this.upstreamScreenSockets.delete(upstream);
+        if (!upstreamOpen) {
+          activateFallback();
+        } else if (ws.readyState === WebSocket.OPEN) {
+          ws.close(1001, "screen_sidecar_closed");
+        }
+      });
+
+      upstream.on("error", () => {
+        this.upstreamScreenSockets.delete(upstream);
+        if (!upstreamOpen) {
+          activateFallback();
+        } else if (ws.readyState === WebSocket.OPEN) {
+          ws.close(1011, "screen_sidecar_error");
+        }
+      });
+
+      ws.on("message", (data, isBinary) => {
+        if (fallbackActivated) return;
+        const payload = Buffer.isBuffer(data) ? data : isBinary ? Buffer.from(data as ArrayBuffer) : String(data);
+        if (upstreamOpen && upstream.readyState === WebSocket.OPEN) {
+          upstream.send(payload, { binary: isBinary });
+        } else {
+          pendingFromClient.push({ data: payload, isBinary });
+        }
+      });
+
+      ws.on("close", () => {
+        this.upstreamScreenSockets.delete(upstream);
+        if (upstream.readyState === WebSocket.OPEN || upstream.readyState === WebSocket.CONNECTING) {
+          upstream.close(1000, "client_closed");
+        }
+      });
+      return;
+    }
+
+    this.attachLocalScreenContract(ws);
+  }
+
+  private attachLocalScreenContract(ws: WebSocket): void {
     ws.send(JSON.stringify(this.screenStatus));
     ws.on("message", (raw) => {
       const text = typeof raw === "string" ? raw : raw.toString("utf8");
@@ -356,6 +440,37 @@ export class MaxminiHostServer {
       }
       if (msg.type === "ping") {
         ws.send(JSON.stringify({ type: "pong", t: msg.t ?? Date.now() }));
+        return;
+      }
+      if (msg.type === "list_targets") {
+        ws.send(
+          JSON.stringify({
+            type: "targets",
+            displays: [this.screenStatus.target],
+            windows: [],
+          })
+        );
+        return;
+      }
+      if (msg.type === "select_target") {
+        const kind = msg.kind === "window" ? "window" : "display";
+        const id = Number(msg.id ?? 0);
+        this.bumpScreenEpoch({
+          target: { kind, id, appName: kind === "window" ? "Window" : "Desktop", title: `${kind}:${id}` },
+        });
+        return;
+      }
+      if (msg.type === "webrtc_offer") {
+        ws.send(
+          JSON.stringify({
+            type: "webrtc_answer",
+            accepted: false,
+            codec: "image/jpeg",
+            fallback: "jpeg-ws",
+            reason: "local_contract_standby",
+            epochId: this.screenEpochId,
+          })
+        );
         return;
       }
       if (msg.type === "pointer" || msg.type === "text_commit" || msg.type === "key_chord") {
@@ -578,9 +693,60 @@ export class MaxminiHostServer {
             utilityExtract: "/api/v1/utility/extract",
             eventsWs: "/ws/bunny/events",
             screenWs: "/ws/screen",
+            screenStatus: "/api/v1/screen/status",
+            screenTargets: "/api/v1/screen/targets",
+            screenCurtain: "/api/v1/screen/curtain",
           },
           utilityModel: this.utilityModel.getConfigView(),
         });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/screen/status") {
+        if (this.screenSupervisor?.isRunning()) {
+          try {
+            const st = await this.screenSupervisor.fetchJson<Record<string, unknown>>("/api/v1/screen/status");
+            this.sendJson(res, 200, st);
+            return;
+          } catch {
+            // fallback to local screenStatus
+          }
+        }
+        this.sendJson(res, 200, this.screenStatus);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/screen/targets") {
+        if (this.screenSupervisor?.isRunning()) {
+          try {
+            const targets = await this.screenSupervisor.fetchJson<Record<string, unknown>>("/api/v1/screen/targets");
+            this.sendJson(res, 200, targets);
+            return;
+          } catch {
+            // fallback below
+          }
+        }
+        this.sendJson(res, 200, { type: "targets", displays: [this.screenStatus.target], windows: [] });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/screen/curtain") {
+        const body = await this.readJsonBody(req);
+        const enabled = Boolean(body.enabled);
+        if (this.screenSupervisor?.isRunning()) {
+          try {
+            const out = await this.screenSupervisor.fetchJson<Record<string, unknown>>("/api/v1/screen/curtain", {
+              method: "POST",
+              body: { type: "set_curtain", enabled },
+            });
+            this.sendJson(res, 200, out);
+            return;
+          } catch (err) {
+            this.sendJson(res, 502, { ok: false, error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+        }
+        this.sendJson(res, 200, { ok: true, curtainActive: enabled, mode: "local-standby" });
         return;
       }
 
@@ -1107,6 +1273,14 @@ export class MaxminiHostServer {
         // ignore
       }
     }
+    for (const upstream of this.upstreamScreenSockets) {
+      try {
+        upstream.close(1001, "host_shutdown");
+      } catch {
+        // ignore
+      }
+    }
+    this.upstreamScreenSockets.clear();
     for (const ws of this.screenWss.clients) {
       try {
         ws.close(1001, "host_shutdown");
@@ -1117,5 +1291,8 @@ export class MaxminiHostServer {
     await new Promise<void>((resolve) => this.eventsWss.close(() => resolve()));
     await new Promise<void>((resolve) => this.screenWss.close(() => resolve()));
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
+    if (this.ownScreenSupervisor && this.screenSupervisor) {
+      await this.screenSupervisor.stop();
+    }
   }
 }
