@@ -35,6 +35,8 @@ import {
   probeWindowsSecdeskReadiness,
   ScreenSupervisor,
 } from "./screen-supervisor.js";
+import { AgentRuntimeConfigService } from "./agent/runtime-config.js";
+import { SearchPluginRegistry } from "./search/search-registry.js";
 import { UtilityModelService } from "./utility-model-service.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -88,6 +90,34 @@ const ALLOWED_CONFIG_KEYS = new Set([
   "utility.translationOverride.model",
   "utility.translationOverride.baseUrl",
   "utility.translationOverride.apiKeyEnvVar",
+  "runtime.mode",
+  "runtime.provider",
+  "runtime.apiFormat",
+  "runtime.model",
+  "runtime.baseUrl",
+  "runtime.apiKeyEnvVar",
+  "runtime.allowKeylessLocalBaseUrl",
+  "runtime.maxTurns",
+  "runtime.timeoutMs",
+  "runtime.permissionMode",
+  "search.enabled",
+  "search.defaultPlugin",
+  "search.fallbackEnabled",
+  "search.timeoutMs",
+  "search.maxResults",
+  "search.localMcp.enabled",
+  "search.localMcp.transport",
+  "search.localMcp.command",
+  "search.localMcp.args",
+  "search.localMcp.url",
+  "search.localMcp.toolName",
+  "search.localMcp.queryArgName",
+  "search.localMcp.headersEnvVar",
+  "search.searxngBaseUrl",
+  "search.localCliCommand",
+  "search.tavilyApiKeyEnvVar",
+  "search.braveApiKeyEnvVar",
+  "search.exaApiKeyEnvVar",
 ]);
 
 const FORBIDDEN_SECRET_KEY_REGEX = /(?:api[_-]?key|secret|token|password|credential|private[_-]?key)$/i;
@@ -323,6 +353,51 @@ export async function runDoctor(options: {
       options.primaryRelayOrigin ?? (hostStore.getHostConfigValue<string>("primaryRelayOrigin") ?? undefined);
     checks.push(await checkRelayReachable(relayOrigin, options.skipRelayProbe));
 
+    const rtCfgSvc = new AgentRuntimeConfigService({ hostStore });
+    const rtView = rtCfgSvc.getConfigView([
+      "send_to_user",
+      "web_search",
+      "web_fetch",
+      "read_file",
+      "write_file",
+      "search_files",
+      "run_command",
+      "ask_user",
+      "manage_space",
+      "working_state",
+      "delegate_assignment",
+      "record_deliverable",
+    ]);
+    checks.push({
+      id: "agent_runtime",
+      label: "Sunny Agent Harness Runtime (minimax-code)",
+      status: rtView.ready ? "ok" : "warn",
+      detail:
+        rtView.effectiveMode === "contract"
+          ? "Running in lightweight contract-only mode."
+          : rtView.ready
+            ? `Live Harness ready (${rtView.provider}/${rtView.model}, ${rtView.loadedTools.length} tools loaded, upstream ${rtView.upstreamHarness.tag}).`
+            : `Live Harness awaiting credentials (${rtView.provider}/${rtView.model}): ${rtView.missingReason}`,
+      hint: rtView.ready
+        ? undefined
+        : `Set ${rtView.apiKeyEnvVar} in your environment or configure via: maxmini config set runtime.provider openai-compatible --json`,
+    });
+
+    const searchReg = new SearchPluginRegistry({ hostStore, dataDir });
+    await searchReg.loadDirectoryPlugins();
+    const searchView = searchReg.getConfigView();
+    checks.push({
+      id: "web_search",
+      label: "Pluggable WebSearch Plugins (pi-style / Local MCP First)",
+      status: searchView.ready ? "ok" : "warn",
+      detail: searchView.ready
+        ? `WebSearch ready (${searchView.availablePlugins.length} active plugin(s): ${searchView.availablePlugins.join(", ")}; default=${searchView.defaultPlugin}).`
+        : `No search plugin currently active (registered: ${searchView.plugins.map((p) => p.id).join(", ")}). Hosted 402 search is bypassed.`,
+      hint: searchView.ready
+        ? undefined
+        : "Option 1 (free): configure local MCP/Magpie via 'maxmini config set search.localMcp.command <cmd>' or 'search.localMcp.url <url>'.",
+    });
+
     const utilSvc = new UtilityModelService({ hostStore });
     const utilCfg = utilSvc.getConfigView();
     checks.push({
@@ -532,19 +607,26 @@ export function runConfigGet(options: { dataDir?: string; key?: string } = {}): 
   const hostStore = new MaxminiHostStore(path.join(dataDir, "host-data"));
   try {
     const utilSvc = new UtilityModelService({ hostStore });
+    const rtSvc = new AgentRuntimeConfigService({ hostStore });
+    const searchReg = new SearchPluginRegistry({ hostStore, dataDir });
     const merged: Record<string, unknown> = {
       ...DEFAULT_HOST_CONFIG,
       ...hostStore.getAllHostConfig(),
+      runtime: rtSvc.getConfigView(),
+      search: searchReg.getConfigView(),
       utility: utilSvc.getConfigView(),
     };
     if (options.key) {
-      if (options.key.startsWith("utility.")) {
-        const parts = options.key.slice("utility.".length).split(".");
-        let cur: unknown = merged.utility;
-        for (const p of parts) {
-          cur = cur && typeof cur === "object" ? (cur as Record<string, unknown>)[p] : undefined;
+      for (const prefix of ["utility.", "runtime.", "search."] as const) {
+        if (options.key.startsWith(prefix)) {
+          const rootKey = prefix.slice(0, -1);
+          const parts = options.key.slice(prefix.length).split(".");
+          let cur: unknown = merged[rootKey];
+          for (const p of parts) {
+            cur = cur && typeof cur === "object" ? (cur as Record<string, unknown>)[p] : undefined;
+          }
+          return { ok: true, dataDir, key: options.key, value: cur ?? null };
         }
-        return { ok: true, dataDir, key: options.key, value: cur ?? null };
       }
       return { ok: true, dataDir, key: options.key, value: merged[options.key] ?? null };
     }
@@ -589,6 +671,23 @@ export function runConfigSet(options: { dataDir?: string; key: string; rawValue:
         utilSvc.updateConfig({ translationOverride: { [ovKey]: typedVal } });
       } else {
         utilSvc.updateConfig({ [sub]: typedVal });
+      }
+    } else if (options.key.startsWith("runtime.")) {
+      const rtSvc = new AgentRuntimeConfigService({ hostStore });
+      const sub = options.key.slice("runtime.".length);
+      rtSvc.updateConfig({ [sub]: typedVal });
+    } else if (options.key.startsWith("search.")) {
+      const searchReg = new SearchPluginRegistry({ hostStore, dataDir });
+      const sub = options.key.slice("search.".length);
+      if (sub.startsWith("localMcp.")) {
+        const mcpKey = sub.slice("localMcp.".length);
+        const val =
+          mcpKey === "args" && typeof typedVal === "string"
+            ? typedVal.split(",").map((s) => s.trim()).filter(Boolean)
+            : typedVal;
+        searchReg.updateConfig({ localMcp: { [mcpKey]: val } });
+      } else {
+        searchReg.updateConfig({ [sub]: typedVal });
       }
     } else {
       hostStore.setHostConfigValue(options.key, typedVal);

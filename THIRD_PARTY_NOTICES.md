@@ -6,9 +6,9 @@ Maxmini incorporates, integrates with, or derives compatible open-source compone
 
 ## 1. MiniMax-AI/minimax-code (v0.8.5)
 - **Repository**: https://github.com/MiniMax-AI/minimax-code
-- **Reference Commit**: `83d6ef829e`
-- **License**: MIT License (`packages/local-runtime-v2`, `packages/local-runtime`, `packages/harness`, `packages/agent-tools`, `packages/shared`); Apache License 2.0 (`sandbox-runtime`)
-- **Usage in Maxmini**: Open-source AI Harness, Bunny Coordinator, `bunny.sqlite` 15-table storage contract, Spaces/Worklines, Assignments, Working-State ledger, Permissions, Questionnaires (`ask_user`), and Deliverables catalog.
+- **Pinned Release Tag & Commit**: `v0.8.5` (`bafeb38276f881d152fbb17848f81f3b063cdc9a`; architecture review commit `83d6ef829e`)
+- **License**: MIT License (`third_party/pi-mono/packages/{agent,ai}`, `packages/local-runtime-v2`, `packages/local-runtime`, `packages/harness`, `packages/agent-core`, `packages/agent-tools`, `packages/shared`); Apache License 2.0 (`third_party/sandbox-runtime`)
+- **Usage in Maxmini**: Vendored & adapted MIT Agent Harness loop (`packages/maxmini-host/src/vendor-upstream/minimax-code/`), `EventStream`, `send_to_user` delivery boundary projection contract, Bunny Coordinator, `bunny.sqlite` 15-table storage contract, Spaces/Worklines, Assignments, Working-State ledger, Permissions, Questionnaires (`ask_user`), and Deliverables catalog.
 
 ## 2. yetone/alma
 - **Repository**: https://github.com/yetone/alma
@@ -42,6 +42,13 @@ Maxmini incorporates, integrates with, or derives compatible open-source compone
 - **Permissive Transitive Dependencies**: `github.com/ebitengine/purego` (Apache-2.0), `github.com/go-text/typesetting` (BSD-3-Clause / Unlicense), `golang.org/x/*` (BSD-3-Clause), `github.com/hajimehoshi/go-mp3` (Apache-2.0), `github.com/jfreymuth/oggvorbis` (MIT), `github.com/tc-hib/winres` (MIT).
 - **Usage in Maxmini**: Pure-Go `CGO_ENABLED=0` Direct3D 11 + DirectComposition native desktop shell (`apps/maxmini-desktop`, zero WebView2 processes), `ui/markdown` streaming fade engine, tray lifecycle, and atomic in-place update primitives.
 - **Physically Stripped Components**: `gwlive_strudel` (AGPL-3.0), `m2_bm.js.gz` / `elkjs` (EPL-2.0), `github.com/dop251/goja`, `pol_twemoji` (CC-BY 4.0), `mascot*`, and all Alma branding/telemetry assets are physically excluded and enforced by `scripts/compliance-check.mjs`.
+
+---
+
+## 7. nicobailon/pi-web-access (MIT — Design Reference for Pluggable Search & SSRF Guard)
+- **Repository**: https://github.com/nicobailon/pi-web-access
+- **License**: MIT License
+- **Usage in Maxmini**: Architectural design reference for Maxmini's pluggable `pi`-style `SearchPluginRegistry`, multi-provider fallback chains, structured search citation contracts, and SSRF-protected `web_fetch` (`packages/maxmini-host/src/search/`), defaulting to Option 1 zero-fee local MCP/Magpie search to bypass hosted 402 limits.
 
 ---
 

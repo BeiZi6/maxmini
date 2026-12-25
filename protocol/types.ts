@@ -603,3 +603,144 @@ export interface DoctorReport {
   checks: DoctorCheckItem[];
   checkedAtMs: number;
 }
+
+// ============================================================================
+// Live Agent Harness Runtime & Pluggable Pi-Style WebSearch Contracts
+// ============================================================================
+
+export type AgentRuntimeMode = "live" | "contract";
+
+export type AgentModelProvider =
+  | "openai-compatible"
+  | "openai"
+  | "anthropic"
+  | "google"
+  | "local-proxy";
+
+export type AgentApiFormat =
+  | "auto"
+  | "openai-responses"
+  | "openai-chat"
+  | "anthropic-messages"
+  | "google-generate";
+
+export interface AgentRuntimeConfig {
+  mode: AgentRuntimeMode;
+  provider: AgentModelProvider;
+  apiFormat: AgentApiFormat;
+  model: string;
+  baseUrl: string | null;
+  apiKeyEnvVar: string;
+  allowKeylessLocalBaseUrl: boolean;
+  maxTurns: number;
+  timeoutMs: number;
+  permissionMode: "default" | "strict" | "auto-read";
+  updatedAtMs: number;
+}
+
+export interface AgentRuntimeConfigView extends AgentRuntimeConfig {
+  effectiveMode: "live-harness" | "contract";
+  apiKeyConfigured: boolean;
+  ready: boolean;
+  missingReason?: string;
+  loadedTools: string[];
+  upstreamHarness: {
+    repo: string;
+    tag: string;
+    commit: string;
+    license: string;
+  };
+}
+
+export type SearchPluginKind = "mcp" | "searxng" | "cli" | "byok-api" | "custom";
+
+export interface SearchResultItem {
+  title: string;
+  url: string;
+  snippet: string;
+  source?: string;
+  publishedAt?: string;
+}
+
+export interface SearchAttemptRecord {
+  pluginId: string;
+  pluginName: string;
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  durationMs: number;
+}
+
+export interface SearchResponsePayload {
+  ok: boolean;
+  query: string;
+  providerId: string | null;
+  providerName: string | null;
+  answer: string;
+  results: SearchResultItem[];
+  citations: Array<{ title: string; url: string }>;
+  attempts: SearchAttemptRecord[];
+  durationMs: number;
+  error?: string;
+}
+
+export interface WebFetchResultPayload {
+  ok: boolean;
+  url: string;
+  finalUrl: string;
+  status: number;
+  mimeType: string;
+  title: string;
+  markdown: string;
+  byteLength: number;
+  truncated: boolean;
+  durationMs: number;
+  error?: string;
+}
+
+export interface SearchPluginStatusItem {
+  id: string;
+  name: string;
+  kind: SearchPluginKind;
+  priority: number;
+  enabled: boolean;
+  available: boolean;
+  requiresApiKey: boolean;
+  reason?: string;
+  origin: "builtin" | "directory-plugin" | "programmatic";
+}
+
+export interface LocalMcpSearchSettings {
+  enabled: boolean;
+  transport: "stdio" | "http";
+  command: string;
+  args: string[];
+  url: string | null;
+  toolName: string;
+  queryArgName: string;
+  timeoutMs: number;
+  headersEnvVar: string | null;
+}
+
+export interface SearchConfig {
+  enabled: boolean;
+  defaultPlugin: string;
+  fallbackEnabled: boolean;
+  timeoutMs: number;
+  maxResults: number;
+  pluginDirs: string[];
+  localMcp: LocalMcpSearchSettings;
+  searxngBaseUrl: string | null;
+  localCliCommand: string | null;
+  localCliArgs: string[];
+  tavilyApiKeyEnvVar: string;
+  braveApiKeyEnvVar: string;
+  exaApiKeyEnvVar: string;
+  updatedAtMs: number;
+}
+
+export interface SearchConfigView extends SearchConfig {
+  ready: boolean;
+  availablePlugins: string[];
+  plugins: SearchPluginStatusItem[];
+}

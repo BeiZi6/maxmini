@@ -2,20 +2,40 @@ package hostclient
 
 import "encoding/json"
 
+type RuntimeHealthSummary struct {
+	Mode             string   `json:"mode"`
+	Ready            bool     `json:"ready"`
+	Provider         string   `json:"provider"`
+	Model            string   `json:"model"`
+	APIKeyEnvVar     string   `json:"apiKeyEnvVar"`
+	APIKeyConfigured bool     `json:"apiKeyConfigured"`
+	MissingReason    string   `json:"missingReason,omitempty"`
+	LoadedTools      []string `json:"loadedTools,omitempty"`
+}
+
+type SearchHealthSummary struct {
+	Enabled          bool     `json:"enabled"`
+	Ready            bool     `json:"ready"`
+	DefaultPlugin    string   `json:"defaultPlugin"`
+	AvailablePlugins []string `json:"availablePlugins,omitempty"`
+}
+
 type HealthResponse struct {
-	OK                       bool     `json:"ok"`
-	Service                  string   `json:"service"`
-	StewardName              string   `json:"stewardName"`
-	HostName                 string   `json:"hostName"`
-	DeviceID                 string   `json:"deviceId"`
-	LanAddress               string   `json:"lanAddress"`
-	PairingCodeActive        bool     `json:"pairingCodeActive"`
-	ProtocolVersion          int      `json:"protocolVersion"`
-	MinClientProtocolVersion int      `json:"minClientProtocolVersion"`
-	HostVersion              string   `json:"hostVersion"`
-	Capabilities             []string `json:"capabilities"`
-	Channels                 []string `json:"channels"`
-	CursorSeq                int64    `json:"cursorSeq"`
+	OK                       bool                  `json:"ok"`
+	Service                  string                `json:"service"`
+	StewardName              string                `json:"stewardName"`
+	HostName                 string                `json:"hostName"`
+	DeviceID                 string                `json:"deviceId"`
+	LanAddress               string                `json:"lanAddress"`
+	PairingCodeActive        bool                  `json:"pairingCodeActive"`
+	ProtocolVersion          int                   `json:"protocolVersion"`
+	MinClientProtocolVersion int                   `json:"minClientProtocolVersion"`
+	HostVersion              string                `json:"hostVersion"`
+	Capabilities             []string              `json:"capabilities"`
+	Runtime                  *RuntimeHealthSummary `json:"runtime,omitempty"`
+	Search                   *SearchHealthSummary  `json:"search,omitempty"`
+	Channels                 []string              `json:"channels"`
+	CursorSeq                int64                 `json:"cursorSeq"`
 }
 
 type TaskNode struct {

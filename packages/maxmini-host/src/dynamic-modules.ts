@@ -10,7 +10,9 @@ import {
   type DynamicFieldSchema,
   type DynamicModuleSchema,
 } from "../../../protocol/types.js";
+import type { LiveBunnyHarnessRuntime } from "./agent/live-harness-runtime.js";
 import type { MaxminiHostStore } from "./db/host-store.js";
+import type { SearchPluginRegistry } from "./search/search-registry.js";
 import type { UtilityModelService } from "./utility-model-service.js";
 
 export class DynamicModuleError extends Error {
@@ -51,6 +53,8 @@ interface RegisteredModuleDef {
 export interface DynamicModuleRegistryOptions {
   hostStore: MaxminiHostStore;
   utilityModel: UtilityModelService;
+  agentRuntime?: LiveBunnyHarnessRuntime;
+  searchRegistry?: SearchPluginRegistry;
   onRunDoctor?: () => Promise<Record<string, unknown>>;
   onMintPairingCode?: () => Promise<Record<string, unknown>>;
   onGetSetupPromptMeta?: () => Record<string, unknown>;
@@ -59,6 +63,8 @@ export interface DynamicModuleRegistryOptions {
 export class DynamicModuleRegistry {
   private readonly hostStore: MaxminiHostStore;
   private readonly utilityModel: UtilityModelService;
+  private readonly agentRuntime?: LiveBunnyHarnessRuntime;
+  private readonly searchRegistry?: SearchPluginRegistry;
   private readonly modules = new Map<string, RegisteredModuleDef>();
   private readonly actionToModule = new Map<string, string>();
   private readonly updatedAtByModule = new Map<string, number>();
@@ -66,6 +72,8 @@ export class DynamicModuleRegistry {
   constructor(options: DynamicModuleRegistryOptions) {
     this.hostStore = options.hostStore;
     this.utilityModel = options.utilityModel;
+    this.agentRuntime = options.agentRuntime;
+    this.searchRegistry = options.searchRegistry;
     this.registerBuiltInModules(options);
   }
 
@@ -262,6 +270,218 @@ export class DynamicModuleRegistry {
         },
       },
     });
+
+    const rtCfg = this.agentRuntime?.getConfigView();
+    this.registerModule({
+      moduleId: "agent-runtime-harness",
+      title: "Sunny Live Agent Harness (minimax-code)",
+      subtitle: "Configure live BYOK main model, API format, and permission mode without upgrading iOS.",
+      category: "Agent Runtime",
+      icon: "brain.head.profile",
+      version: "1.0.0",
+      minClientProtocolVersion: 1,
+      fields: [
+        {
+          key: "mode",
+          label: "Runtime Mode",
+          description: "Live runs real minimax-code Agent Harness; Contract is for lightweight tests only.",
+          kind: "enum",
+          value: rtCfg?.mode ?? "live",
+          options: [
+            { value: "live", label: "Live Harness (Default)" },
+            { value: "contract", label: "Contract Only (Tests)" },
+          ],
+        },
+        {
+          key: "provider",
+          label: "Main Model Provider",
+          description: "BYOK provider protocol for Sunny main reasoning.",
+          kind: "enum",
+          value: rtCfg?.provider ?? "openai-compatible",
+          options: [
+            { value: "openai-compatible", label: "OpenAI-Compatible" },
+            { value: "openai", label: "OpenAI" },
+            { value: "anthropic", label: "Anthropic" },
+            { value: "google", label: "Google Gemini" },
+            { value: "local-proxy", label: "Local Proxy (Loopback)" },
+          ],
+        },
+        {
+          key: "apiFormat",
+          label: "API Wire Format",
+          description: "Auto-detect or force Responses / Chat Completions / Anthropic / Gemini.",
+          kind: "enum",
+          value: rtCfg?.apiFormat ?? "auto",
+          options: [
+            { value: "auto", label: "Auto" },
+            { value: "openai-responses", label: "OpenAI /v1/responses" },
+            { value: "openai-chat", label: "OpenAI /v1/chat/completions" },
+            { value: "anthropic-messages", label: "Anthropic /v1/messages" },
+            { value: "google-generate", label: "Google Gemini SSE" },
+          ],
+        },
+        {
+          key: "model",
+          label: "Model ID",
+          description: "Model identifier sent to the configured provider.",
+          kind: "string",
+          value: rtCfg?.model ?? "gpt-4.1-mini",
+          placeholder: "gpt-4.1-mini / claude-sonnet-4-5 / gemini-2.5-pro",
+        },
+        {
+          key: "baseUrl",
+          label: "Base URL (Optional)",
+          description: "Custom OpenAI-compatible or local router URL.",
+          kind: "string",
+          value: rtCfg?.baseUrl ?? "",
+          placeholder: "https://api.openai.com/v1",
+        },
+        {
+          key: "apiKeyEnvVar",
+          label: "API Key Env Var Name",
+          description: "Environment variable name only (never paste raw keys).",
+          kind: "string",
+          value: rtCfg?.apiKeyEnvVar ?? "MAXMINI_AGENT_API_KEY",
+          placeholder: "MAXMINI_AGENT_API_KEY",
+        },
+        {
+          key: "permissionMode",
+          label: "Tool Permission Policy",
+          description: "Controls when permission.ask pauses high-risk tools.",
+          kind: "enum",
+          value: rtCfg?.permissionMode ?? "default",
+          options: [
+            { value: "default", label: "Default (Ask Writes & Commands)" },
+            { value: "strict", label: "Strict (Ask Almost Everything)" },
+            { value: "auto-read", label: "Auto-Read" },
+          ],
+        },
+      ],
+      actions: [
+        {
+          actionId: "test-agent-runtime",
+          label: "Test Main Model Connection",
+          description: "Verify live Agent Harness credentials and main model responsiveness.",
+          icon: "bolt.shield",
+          style: "primary",
+        },
+      ],
+      actionHandlers: {
+        "test-agent-runtime": async () => {
+          if (!this.agentRuntime) {
+            return { ok: false, message: "Agent runtime is not attached." };
+          }
+          const res = await this.agentRuntime.testConnection();
+          return {
+            ok: res.ok,
+            message: res.message,
+            data: { ...res, config: this.agentRuntime.getConfigView() },
+          };
+        },
+      },
+    });
+
+    const srCfg = this.searchRegistry?.getConfigView();
+    this.registerModule({
+      moduleId: "web-search-plugins",
+      title: "WebSearch Plugins (pi-style / Local MCP First)",
+      subtitle: "Zero-fee local MCP/Magpie search priority with automatic 402/failure fallback and SSRF-safe web_fetch.",
+      category: "Search & Web",
+      icon: "magnifyingglass.circle",
+      version: "1.0.0",
+      minClientProtocolVersion: 1,
+      fields: [
+        {
+          key: "enabled",
+          label: "Enable WebSearch",
+          description: "Expose pluggable web_search & web_fetch tools to Sunny.",
+          kind: "boolean",
+          value: srCfg?.enabled ?? true,
+        },
+        {
+          key: "defaultPlugin",
+          label: "Preferred Search Plugin",
+          description: "Auto tries Option 1 local free MCP/Magpie first, then SearXNG / CLI / BYOK.",
+          kind: "enum",
+          value: srCfg?.defaultPlugin ?? "auto",
+          options: [
+            { value: "auto", label: "Auto (Option 1: Local MCP First)" },
+            { value: "local-mcp-search", label: "Local MCP / Magpie" },
+            { value: "searxng-search", label: "Self-Hosted SearXNG" },
+            { value: "local-cli-search", label: "Local CLI Search" },
+            { value: "tavily-byok", label: "Tavily (BYOK Env)" },
+            { value: "brave-byok", label: "Brave (BYOK Env)" },
+            { value: "exa-byok", label: "Exa (BYOK Env)" },
+          ],
+        },
+        {
+          key: "fallbackEnabled",
+          label: "Auto-Fallback on 402 / Timeout",
+          description: "Automatically cascade to the next available search plugin on quota or transport failure.",
+          kind: "boolean",
+          value: srCfg?.fallbackEnabled ?? true,
+        },
+        {
+          key: "mcpTransport",
+          label: "Local MCP Transport",
+          description: "Choose stdio subprocess or Streamable HTTP / SSE for local free MCP search.",
+          kind: "enum",
+          value: srCfg?.localMcp.transport ?? "stdio",
+          options: [
+            { value: "stdio", label: "Local stdio MCP" },
+            { value: "http", label: "Streamable HTTP / SSE MCP" },
+          ],
+        },
+        {
+          key: "mcpCommand",
+          label: "Local MCP Command (stdio)",
+          description: "Executable name/path for local free MCP search server (e.g. Magpie bridge).",
+          kind: "string",
+          value: srCfg?.localMcp.command ?? "",
+          placeholder: "node / npx / magpie-mcp",
+        },
+        {
+          key: "mcpUrl",
+          label: "Local MCP URL (HTTP/SSE)",
+          description: "Endpoint URL when using HTTP/SSE MCP transport.",
+          kind: "string",
+          value: srCfg?.localMcp.url ?? "",
+          placeholder: "http://127.0.0.1:8765/mcp",
+        },
+        {
+          key: "searxngBaseUrl",
+          label: "SearXNG Base URL (Optional)",
+          description: "Optional self-hosted open-source SearXNG endpoint for free fallback.",
+          kind: "string",
+          value: srCfg?.searxngBaseUrl ?? "",
+          placeholder: "http://127.0.0.1:8080",
+        },
+      ],
+      actions: [
+        {
+          actionId: "test-web-search",
+          label: "Test Pluggable WebSearch",
+          description: "Execute a live probe through the configured search plugin chain.",
+          icon: "globe.badge.chevron.backward",
+          style: "primary",
+        },
+      ],
+      actionHandlers: {
+        "test-web-search": async () => {
+          if (!this.searchRegistry) {
+            return { ok: false, message: "SearchPluginRegistry is not attached." };
+          }
+          const res = await this.searchRegistry.testSearch();
+          return {
+            ok: res.ok,
+            message: res.ok
+              ? `Search succeeded via ${res.providerName} (${res.results.length} results, ${res.durationMs}ms).`
+              : res.error ?? "Search test failed.",
+            data: res as unknown as Record<string, unknown>,
+          };
+        },
+      },
+    });
   }
 
   registerModule(def: RegisteredModuleDef): void {
@@ -355,6 +575,30 @@ export class DynamicModuleRegistry {
           throw new DynamicModuleError("OUT_OF_RANGE", `Field '${key}' must be <= ${field.max}`, 400);
         }
         next[key] = rawVal;
+      }
+    }
+
+    if (moduleId === "agent-runtime-harness" && this.agentRuntime) {
+      const rtPatch: Record<string, unknown> = {};
+      for (const k of ["mode", "provider", "apiFormat", "model", "baseUrl", "apiKeyEnvVar", "permissionMode"]) {
+        if (k in patch) rtPatch[k] = next[k];
+      }
+      if (Object.keys(rtPatch).length > 0) {
+        this.agentRuntime.updateConfig(rtPatch);
+      }
+    } else if (moduleId === "web-search-plugins" && this.searchRegistry) {
+      const srPatch: Record<string, unknown> = {};
+      const mcpPatch: Record<string, unknown> = {};
+      if ("enabled" in patch) srPatch.enabled = next.enabled;
+      if ("defaultPlugin" in patch) srPatch.defaultPlugin = next.defaultPlugin;
+      if ("fallbackEnabled" in patch) srPatch.fallbackEnabled = next.fallbackEnabled;
+      if ("searxngBaseUrl" in patch) srPatch.searxngBaseUrl = next.searxngBaseUrl || null;
+      if ("mcpTransport" in patch) mcpPatch.transport = next.mcpTransport;
+      if ("mcpCommand" in patch) mcpPatch.command = next.mcpCommand;
+      if ("mcpUrl" in patch) mcpPatch.url = next.mcpUrl || null;
+      if (Object.keys(mcpPatch).length > 0) srPatch.localMcp = mcpPatch;
+      if (Object.keys(srPatch).length > 0) {
+        this.searchRegistry.updateConfig(srPatch);
       }
     }
 

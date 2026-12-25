@@ -47,6 +47,7 @@ test("Full Windows 11 loopback E2E: direct Sunny APIs, approvals, ask_user, work
     hostStore,
     projector,
     outlet,
+    runtimeMode: "contract",
     workspaceRoot: tmpDir,
   });
 

@@ -28,6 +28,8 @@ import {
   type ScreenStatusFrame,
   type WorkingStateKind,
 } from "../../../protocol/types.js";
+import { LiveBunnyHarnessRuntime } from "./agent/live-harness-runtime.js";
+import { AgentRuntimeConfigError } from "./agent/runtime-config.js";
 import { AGENT_SETUP_PROMPT_VERSION, getAgentSetupPrompt, mintPairingBundle, runDoctor } from "./cli-commands.js";
 import type { MaxminiHostStore } from "./db/host-store.js";
 import { DynamicModuleError, DynamicModuleRegistry } from "./dynamic-modules.js";
@@ -36,6 +38,8 @@ import { normalizeShortCode } from "./qr-ascii.js";
 import type { MaxminiRealtimeOutlet, OutboundChannelAdapter, OutboundMessageEnvelope } from "./realtime-outlet.js";
 import { LocalBunnyRuntimeBridge, SpaceContextConflictError } from "./runtime-bridge.js";
 import type { ScreenSupervisor } from "./screen-supervisor.js";
+import { SearchPluginRegistry } from "./search/search-registry.js";
+import { SearchConfigValidationError } from "./search/types.js";
 import {
   UtilityConfigValidationError,
   UtilityFeatureDisabledError,
@@ -46,6 +50,11 @@ import { WorkbenchProjector } from "./workbench-projector.js";
 export const HOST_CAPABILITIES: readonly string[] = [
   "sunny.direct",
   "workbench.hierarchy",
+  "agent.live_harness",
+  "agent.bunny_coordinator",
+  "search.pluggable_pi",
+  "search.mcp_bridge",
+  "search.web_fetch_ssrf_guard",
   "utility.models",
   "pairing.qr",
   "pairing.short_code",
@@ -72,6 +81,11 @@ export interface MaxminiHostServerOptions {
   projector: WorkbenchProjector;
   outlet: MaxminiRealtimeOutlet;
   utilityModel?: UtilityModelService;
+  searchRegistry?: SearchPluginRegistry;
+  agentRuntime?: LiveBunnyHarnessRuntime;
+  runtimeMode?: "live" | "contract";
+  env?: Record<string, string | undefined>;
+  allowLoopbackFetchForTests?: boolean;
   dynamicModules?: DynamicModuleRegistry;
   screenSupervisor?: ScreenSupervisor;
   ownScreenSupervisor?: boolean;
@@ -91,6 +105,8 @@ export class MaxminiHostServer {
   readonly projector: WorkbenchProjector;
   readonly outlet: MaxminiRealtimeOutlet;
   readonly utilityModel: UtilityModelService;
+  readonly searchRegistry: SearchPluginRegistry;
+  readonly agentRuntime: LiveBunnyHarnessRuntime;
   readonly dynamicModules: DynamicModuleRegistry;
 
   private readonly hostBind: string;
@@ -137,17 +153,44 @@ export class MaxminiHostServer {
     this.protocolVersion = options.protocolVersion ?? MAXMINI_PROTOCOL_VERSION;
     this.minClientProtocolVersion = options.minClientProtocolVersion ?? MAXMINI_MIN_CLIENT_PROTOCOL_VERSION;
     this.hostVersion = options.hostVersion ?? MAXMINI_HOST_VERSION;
-    this.utilityModel = options.utilityModel ?? new UtilityModelService({ hostStore: options.hostStore });
+    this.utilityModel = options.utilityModel ?? new UtilityModelService({ hostStore: options.hostStore, env: options.env });
     this.screenSupervisor = options.screenSupervisor;
     this.ownScreenSupervisor = Boolean(options.ownScreenSupervisor);
     this.internalShutdownToken = options.internalShutdownToken?.trim() || undefined;
     this.onShutdownRequested = options.onShutdownRequested;
     this.workspaceRoot = options.workspaceRoot ?? process.cwd();
+    this.searchRegistry =
+      options.searchRegistry ??
+      new SearchPluginRegistry({
+        hostStore: this.hostStore,
+        dataDir: this.dataDir,
+        env: options.env,
+        allowLoopbackFetchForTests: options.allowLoopbackFetchForTests,
+      });
+    this.agentRuntime =
+      options.agentRuntime ??
+      new LiveBunnyHarnessRuntime({
+        bridge: this.bridge,
+        hostStore: this.hostStore,
+        outlet: this.outlet,
+        searchRegistry: this.searchRegistry,
+        workspaceRoot: this.workspaceRoot,
+        env: options.env,
+        defaultMode: options.runtimeMode ?? "live",
+        onMessageDelta: (sessionId, turnId, delta) => {
+          this.publishMessageDelta(sessionId, turnId, delta);
+        },
+        onRuntimeEvent: (type, payload) => {
+          this.publishEvent(type, payload);
+        },
+      });
     this.dynamicModules =
       options.dynamicModules ??
       new DynamicModuleRegistry({
         hostStore: this.hostStore,
         utilityModel: this.utilityModel,
+        agentRuntime: this.agentRuntime,
+        searchRegistry: this.searchRegistry,
         onRunDoctor: async () => {
           const report = await runDoctor({
             dataDir: this.dataDir ?? path.dirname(this.hostStore.dbPath),
@@ -561,6 +604,8 @@ export class MaxminiHostServer {
       }
 
       if (method === "GET" && pathname === "/healthz") {
+        const rtView = this.agentRuntime.getConfigView();
+        const searchView = this.searchRegistry.getConfigView();
         this.sendJson(res, 200, {
           ok: true,
           service: "maxmini-host",
@@ -570,6 +615,23 @@ export class MaxminiHostServer {
           lanAddress: this.computeLanAddress(),
           pairingCodeActive: this.hostStore.hasActivePairingCode(),
           ...this.getProtocolMeta(),
+          runtime: {
+            mode: rtView.effectiveMode,
+            ready: rtView.ready,
+            provider: rtView.provider,
+            model: rtView.model,
+            apiKeyEnvVar: rtView.apiKeyEnvVar,
+            apiKeyConfigured: rtView.apiKeyConfigured,
+            missingReason: rtView.missingReason ?? null,
+            loadedTools: rtView.loadedTools,
+            upstreamHarness: rtView.upstreamHarness,
+          },
+          search: {
+            enabled: searchView.enabled,
+            ready: searchView.ready,
+            defaultPlugin: searchView.defaultPlugin,
+            availablePlugins: searchView.availablePlugins,
+          },
           channels: this.outlet.listChannels(),
           cursorSeq: this.seq,
         });
@@ -823,12 +885,71 @@ export class MaxminiHostServer {
           mainSessionId: this.bridge.mainSessionId,
           permissionMode: this.bridge.permissionMode,
           activeModels: this.bridge.activeModels,
+          runtime: this.agentRuntime.getConfigView(),
+          search: this.searchRegistry.getConfigView(),
           utilityModel: this.utilityModel.getConfigView(),
           workbench: this.projector.snapshot(this.seq),
           pendingPermissions: this.bridge.listPendingPermissions(),
           pendingQuestionnaires: this.bridge.listPendingQuestionnaires(),
           cursorSeq: this.seq,
         });
+        return;
+      }
+
+      // Live Agent Runtime Configuration & Probe Routes
+      if (method === "GET" && pathname === "/api/v1/runtime/config") {
+        this.sendJson(res, 200, this.agentRuntime.getConfigView());
+        return;
+      }
+
+      if (method === "PUT" && pathname === "/api/v1/runtime/config") {
+        const body = await this.readJsonBody(req);
+        const updated = this.agentRuntime.updateConfig(body);
+        this.publishEvent("bunny.runtime.config_updated", { config: updated });
+        this.sendJson(res, 200, updated);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/runtime/test") {
+        const result = await this.agentRuntime.testConnection();
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      // Pluggable pi-style WebSearch & Safe web_fetch Routes
+      if (method === "GET" && pathname === "/api/v1/search/config") {
+        this.sendJson(res, 200, this.searchRegistry.getConfigView());
+        return;
+      }
+
+      if (method === "PUT" && pathname === "/api/v1/search/config") {
+        const body = await this.readJsonBody(req);
+        const updated = this.searchRegistry.updateConfig(body);
+        this.publishEvent("bunny.search.config_updated", { config: updated });
+        this.sendJson(res, 200, updated);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/search/test") {
+        const body = await this.readJsonBody(req);
+        const query = typeof body.query === "string" && body.query.trim() ? body.query.trim() : "Maxmini agent harness";
+        const provider = typeof body.provider === "string" ? body.provider : undefined;
+        const maxResults = typeof body.maxResults === "number" ? body.maxResults : undefined;
+        const result = await this.searchRegistry.search({ query, provider, maxResults });
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/search/fetch") {
+        const body = await this.readJsonBody(req);
+        const targetUrl = typeof body.url === "string" ? body.url.trim() : "";
+        if (!targetUrl) {
+          this.sendJson(res, 400, { error: "url_required" });
+          return;
+        }
+        const maxMarkdownChars = typeof body.maxChars === "number" ? body.maxChars : undefined;
+        const result = await this.searchRegistry.fetchPage(targetUrl, { maxMarkdownChars });
+        this.sendJson(res, result.ok ? 200 : 400, result);
         return;
       }
 
@@ -1099,7 +1220,9 @@ export class MaxminiHostServer {
 
       const assignStopMatch = /^\/api\/v1\/bunny\/assignments\/([^/]+)\/stop$/.exec(pathname);
       if (method === "POST" && assignStopMatch) {
-        const stopped = this.bridge.stopAssignment(decodeURIComponent(assignStopMatch[1]!));
+        const targetId = decodeURIComponent(assignStopMatch[1]!);
+        this.agentRuntime.abortSession(targetId);
+        const stopped = this.bridge.stopAssignment(targetId);
         this.sendJson(res, stopped ? 200 : 404, stopped ?? { error: "assignment_not_found" });
         return;
       }
@@ -1162,7 +1285,21 @@ export class MaxminiHostServer {
               // Non-blocking auto-title
             }
           }
-          const responsePayload = { accepted: true, deduplicated: false, suggestedTitle, ...result };
+          const receipt = this.agentRuntime.dispatchUserTurn({
+            sessionId,
+            turnId: result.turnId,
+            text,
+            spaceId: typeof body.spaceId === "string" ? body.spaceId : undefined,
+          });
+          const responsePayload = {
+            accepted: true,
+            deduplicated: false,
+            suggestedTitle,
+            runtimeMode: receipt.runtimeMode,
+            runtimeStatus: receipt.runtimeStatus,
+            missingReason: receipt.missingReason ?? null,
+            ...result,
+          };
           this.hostStore.saveClientMessageIdempotency(clientMsgId, sessionId, responsePayload);
           this.sendJson(res, 202, responsePayload);
           return;
@@ -1250,6 +1387,13 @@ export class MaxminiHostServer {
         });
         return;
       }
+      if (err instanceof AgentRuntimeConfigError || err instanceof SearchConfigValidationError) {
+        this.sendJson(res, err.statusCode, {
+          error: err.code,
+          message: err.message,
+        });
+        return;
+      }
       if (err instanceof DynamicModuleError) {
         this.sendJson(res, err.statusCode, {
           error: err.code,
@@ -1312,6 +1456,7 @@ export class MaxminiHostServer {
   }
 
   async close(): Promise<void> {
+    this.agentRuntime.dispose();
     for (const ws of this.eventsWss.clients) {
       try {
         ws.close(1001, "host_shutdown");

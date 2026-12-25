@@ -1,0 +1,30 @@
+{
+  "upstreamRepo": "https://github.com/MiniMax-AI/minimax-code",
+  "tag": "v0.8.5",
+  "commit": "bafeb38276f881d152fbb17848f81f3b063cdc9a",
+  "architectureReferenceCommit": "83d6ef829e",
+  "license": "MIT",
+  "sandboxRuntimeNotice": "Apache-2.0 (third_party/sandbox-runtime; retained in THIRD_PARTY_NOTICES.md)",
+  "modules": [
+    {
+      "localPath": "event-stream.ts",
+      "upstreamPath": "third_party/pi-mono/packages/ai/src/utils/event-stream.ts",
+      "license": "MIT"
+    },
+    {
+      "localPath": "pi-agent-types.ts",
+      "upstreamPath": "third_party/pi-mono/packages/agent/src/types.ts",
+      "license": "MIT"
+    },
+    {
+      "localPath": "pi-agent-loop.ts",
+      "upstreamPath": "third_party/pi-mono/packages/agent/src/agent-loop.ts",
+      "license": "MIT"
+    },
+    {
+      "localPath": "send-to-user-contract.ts",
+      "upstreamPath": "packages/agent-tools/src/send-to-user/index.ts + packages/harness/src/agent-host/runner/output/send-to-user-display-projection.ts",
+      "license": "MIT"
+    }
+  ]
+}
