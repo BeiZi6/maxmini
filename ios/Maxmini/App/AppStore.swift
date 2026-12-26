@@ -576,6 +576,7 @@ final class AppStore {
             magpieStatus = boot.magpie
             decisionConfig = boot.decision
             modelCatalog = boot.modelCatalog
+            workbenchRequest = UUID()
             workbench = boot.workbench
             let stale = Set(pendingPermissions.map(\.id)).subtracting(boot.pendingPermissions.map(\.id))
             SunnyNotificationManager.shared.removeApprovals(stale)
@@ -748,15 +749,24 @@ final class AppStore {
         }
     }
 
+    private var workbenchRequest = UUID()
+
     func refreshWorkbench() async {
         guard !isUIAuditFixtureMode, routeKind != .disconnected else { return }
         let token = generation
+        let job = UUID()
+        workbenchRequest = job
         do {
             let snapshot = try await client.workbench()
-            guard token == generation, snapshot.asOfSeq >= workbench.asOfSeq else { return }
+            guard token == generation, job == workbenchRequest, snapshot.asOfSeq >= workbench.asOfSeq else { return }
             workbench = snapshot
             syncEcosystemSnapshots()
-        } catch { showToast("事项更新失败，请下拉刷新") }
+        } catch {
+            guard token == generation, job == workbenchRequest, !Task.isCancelled else { return }
+            workbench.stale = true
+            workbench.partial = (workbench.asOfMs ?? 0) == 0 && workbench.inProgressSpaces.isEmpty && workbench.inactiveSpaces.isEmpty
+            showToast("事项更新失败，请下拉刷新")
+        }
     }
 
     func openQuickLook(forArtifact artifact: ArtifactRecordDTO) async {
@@ -840,6 +850,7 @@ final class AppStore {
     }
 
     private func syncEcosystemSnapshots() {
+        guard !workbench.stale && !workbench.partial else { return }
         let topSpace = workbench.inProgressSpaces.first
         let runningTotal = workbench.inProgressSpaces.reduce(0) { $0 + $1.runningCount }
         let awaitingTotal = pendingPermissions.count + pendingQuestionnaires.count

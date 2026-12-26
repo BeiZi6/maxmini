@@ -199,6 +199,21 @@ test("10: ordinary review retries twice, manual retry and user stop persist; onl
   assert.equal(attempts, 3);
 });
 
+test("11: pending approvals and long background work are not idle; hanging release is opt-in", t => {
+  const env = fixture(t, 2, { MCODE_ASSIGNMENT_HUNG_WORK_CLOSE: "0" });
+  const { orch, bridge } = env;
+  const background = orch.dispatchAsync(spec("long background", held));
+  const waiting = orch.dispatchAsync(spec("approval", held));
+  orch.setBackgroundCount(background.sessionId, 1);
+  bridge.askPermission({ sessionId: waiting.sessionId, spaceId: null, requestId: "pending", fingerprint: "pending-write", toolName: "write_file", summary: "test", riskLevel: "high" });
+  assert.equal(bridge.getAssignment(waiting.sessionId)?.state, "waiting_approval");
+  env.advance(86_400_000);
+  assert.deepEqual(orch.sweepStalledTasks(), []);
+  assert.equal(orch.getAssignmentFacts(background.sessionId)?.state, "running");
+  assert.equal(orch.getAssignmentFacts(background.sessionId)?.completion, undefined);
+  assert.equal(orch.getAssignmentFacts(waiting.sessionId)?.completion, undefined);
+});
+
 test("11: exact idle boundary, tool errors, real work exemption, exceptional release, stale view", async t => {
   const env = fixture(t, 2, { MCODE_ASSIGNMENT_HUNG_WORK_CLOSE: "1" });
   const { orch, bridge, hostStore } = env;

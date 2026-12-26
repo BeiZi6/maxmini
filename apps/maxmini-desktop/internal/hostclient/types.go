@@ -138,6 +138,11 @@ func (s *StringOrList) UnmarshalJSON(data []byte) error {
 }
 
 type SpaceCard struct {
+	ReleasedCount      int          `json:"releasedCount,omitempty"`
+	ReviewPassedCount  int          `json:"reviewPassedCount,omitempty"`
+	ReportPendingCount int          `json:"reportPendingCount,omitempty"`
+	ReviewingCount     int          `json:"reviewingCount,omitempty"`
+	StoppedCount       int          `json:"stoppedCount,omitempty"`
 	SpaceID            string       `json:"spaceId"`
 	Name               string       `json:"name"`
 	Goal               string       `json:"goal"`
@@ -181,6 +186,9 @@ func (s *SpaceCard) UnmarshalJSON(data []byte) error {
 }
 
 type WorkbenchSnapshot struct {
+	AsOfMs           int64       `json:"asOfMs,omitempty"`
+	Stale            bool        `json:"stale,omitempty"`
+	Partial          bool        `json:"partial,omitempty"`
 	CursorSeq        int64       `json:"cursorSeq"`
 	AsOfSeq          int64       `json:"asOfSeq,omitempty"`
 	InProgress       []SpaceCard `json:"inProgress"`

@@ -468,6 +468,11 @@ struct SpaceWorkbenchCardDTO: Codable, Sendable, Identifiable, Equatable {
     var endedTasks: [ActiveTaskNodeDTO] = []
     var failedCount: Int = 0
     var stalledCount: Int = 0
+    var releasedCount = 0
+    var reviewPassedCount = 0
+    var reportPendingCount = 0
+    var reviewingCount = 0
+    var stoppedCount = 0
     let lastActivityAtMs: Int64
 
     var id: String { spaceId }
@@ -516,6 +521,11 @@ struct SpaceWorkbenchCardDTO: Codable, Sendable, Identifiable, Equatable {
         endedTasks = try c.decodeIfPresent([ActiveTaskNodeDTO].self, forKey: .endedTasks) ?? []
         failedCount = try c.decodeIfPresent(Int.self, forKey: .failedCount) ?? 0
         stalledCount = try c.decodeIfPresent(Int.self, forKey: .stalledCount) ?? 0
+        releasedCount = try c.decodeIfPresent(Int.self, forKey: .releasedCount) ?? 0
+        reviewPassedCount = try c.decodeIfPresent(Int.self, forKey: .reviewPassedCount) ?? 0
+        reportPendingCount = try c.decodeIfPresent(Int.self, forKey: .reportPendingCount) ?? 0
+        reviewingCount = try c.decodeIfPresent(Int.self, forKey: .reviewingCount) ?? 0
+        stoppedCount = try c.decodeIfPresent(Int.self, forKey: .stoppedCount) ?? 0
         lastActivityAtMs = (try? c.decodeIfPresent(Int64.self, forKey: .lastActivityAtMs)) ?? 0
     }
 
@@ -572,6 +582,9 @@ struct SpaceCompactItemDTO: Codable, Sendable, Identifiable, Equatable {
 }
 
 struct WorkbenchSnapshotDTO: Codable, Sendable, Equatable {
+    var asOfMs: Int64?
+    var stale = false
+    var partial = false
     let inProgressSpaces: [SpaceWorkbenchCardDTO]
     let inactiveSpaces: [SpaceCompactItemDTO]
     let asOfSeq: Int64
@@ -587,6 +600,9 @@ struct WorkbenchSnapshotDTO: Codable, Sendable, Equatable {
         inProgressSpaces = try c.decode([SpaceWorkbenchCardDTO].self, forKey: .inProgressSpaces)
         inactiveSpaces = try c.decode([SpaceCompactItemDTO].self, forKey: .inactiveSpaces)
         asOfSeq = try c.decode(Int64.self, forKey: .asOfSeq)
+        asOfMs = try c.decodeIfPresent(Int64.self, forKey: .asOfMs)
+        stale = try c.decodeIfPresent(Bool.self, forKey: .stale) ?? false
+        partial = try c.decodeIfPresent(Bool.self, forKey: .partial) ?? false
     }
 }
 

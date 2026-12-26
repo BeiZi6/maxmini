@@ -124,6 +124,18 @@ struct WorkbenchView: View {
                             .padding(.horizontal, Theme.Spacing.gutter)
                     }
 
+                    if store.workbench.stale || store.workbench.partial {
+                        HStack {
+                            Text(store.workbench.partial ? "事项尚未同步" : "上次同步的事项，可能已过期")
+                                .foregroundStyle(Theme.Status.waiting)
+                            Spacer()
+                            Button("重新同步") { Task { await store.refreshWorkbench() } }
+                                .disabled(store.routeKind == .disconnected)
+                        }
+                        .font(.footnote)
+                        .padding(.horizontal, Theme.Spacing.gutter)
+                    }
+
                     if !filteredInProgress.isEmpty {
                         Text("进行中")
                             .font(.footnote.weight(.medium))
@@ -427,6 +439,7 @@ private struct WorkbenchSpaceCard: View {
     let onOpenSpace: () -> Void
     let onTapNextStep: (String) -> Void
     let onTapTask: (ActiveTaskNodeDTO) -> Void
+    @State private var showsEnded = false
     let onTapEnded: () -> Void
     let onOpenRemoteWindow: () -> Void
 
@@ -468,10 +481,10 @@ private struct WorkbenchSpaceCard: View {
                     size: .px20,
                     displaySize: 13
                 )
-                Text(space.awaitingCount > 0 ? "\(space.awaitingCount) awaiting" : "\(space.runningCount) running")
+                Text(space.runningCount > 0 ? "\(space.runningCount) 运行中" : "\(space.awaitingCount) 待处理")
                     .font(.caption)
                     .monospacedDigit()
-                    .foregroundStyle(space.awaitingCount > 0 ? Theme.Status.waiting : Theme.Text.secondary)
+                    .foregroundStyle(space.runningCount > 0 ? Theme.Text.secondary : Theme.Status.waiting)
                     .fixedSize()
             }
             Text(relativeTimeLabel(space.lastActivityAtMs))
@@ -495,6 +508,15 @@ private struct WorkbenchSpaceCard: View {
                     headerTitleButton
                     headerStatusMeta
                 }
+            }
+
+            if space.failedCount > 0 || space.stalledCount > 0 || (space.runningCount > 0 && space.awaitingCount > 0) {
+                Text("待处理 \(space.awaitingCount) · 失败 \(space.failedCount) · 停滞 \(space.stalledCount)")
+                    .font(.caption).foregroundStyle(Theme.Status.waiting)
+            }
+            if space.releasedCount > 0 || space.reviewPassedCount > 0 || space.reportPendingCount > 0 {
+                Text("异常释放 \(space.releasedCount) · 核验通过 \(space.reviewPassedCount) · 待回传 \(space.reportPendingCount)")
+                    .font(.caption).foregroundStyle(Theme.Text.secondary)
             }
 
             // Layer 2: Context progress brief
@@ -606,12 +628,14 @@ private struct WorkbenchSpaceCard: View {
 
                 // Layer 4: Ended tasks footer bar
                 if space.endedCount > 0 {
-                    Button(action: onTapEnded) {
+                    Button {
+                        if space.endedTasks.isEmpty { onTapEnded() } else { showsEnded.toggle() }
+                    } label: {
                         HStack(spacing: 5) {
                             Text("已结束 · \(space.endedCount)")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(Theme.Text.secondary)
-                            Image(systemName: "chevron.right")
+                            Image(systemName: showsEnded ? "chevron.down" : "chevron.right")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(Theme.Text.tertiary)
                             Spacer()
@@ -622,6 +646,23 @@ private struct WorkbenchSpaceCard: View {
                     }
                     .buttonStyle(TactilePressableStyle(pressedScale: 0.978, triggerHaptic: true))
                     .accessibilityIdentifier("workbench.ended.\(space.spaceId)")
+                    if showsEnded {
+                        ForEach(space.endedTasks) { task in
+                            Button { onTapTask(task) } label: {
+                                HStack {
+                                    Text(task.title).lineLimit(2)
+                                    Spacer(minLength: 6)
+                                    Text(task.displayStatus).layoutPriority(1)
+                                }
+                                .font(.footnote)
+                                .foregroundStyle(Theme.Text.secondary)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
             }
         }

@@ -165,13 +165,7 @@ func (a *App) performAction(d *workspaceDetail) {
 			a.setToast("电脑端已确认操作")
 		})
 		if err == nil {
-			if wb, e := a.client.GetWorkbench(ctx); e == nil {
-				a.runOnUI(func() {
-					if wb.CursorSeq >= a.workbench.CursorSeq {
-						a.workbench = wb
-					}
-				})
-			}
+			a.runOnUI(a.refreshWorkbench)
 		}
 	}()
 }

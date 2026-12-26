@@ -16,7 +16,7 @@ func (a *App) CaptureAuditPages(dir string) error {
 		return errors.New("audit mode required")
 	}
 	var baseline *hostclient.SpaceCard
-	for _, page := range []string{"chat", "picker", "approval", "questionnaire", "artifacts", "preview", "memory", "workbench", "task", "review", "conclude", "retry", "governance", "settings", "models", "usage", "usage-light", "pairing", "assist", "update"} {
+	for _, page := range []string{"chat", "picker", "approval", "questionnaire", "artifacts", "preview", "memory", "workbench", "stale", "task", "review", "conclude", "retry", "governance", "settings", "models", "usage", "usage-light", "pairing", "assist", "update"} {
 		ready := make(chan struct{})
 		a.runOnUI(func() {
 			if baseline == nil {
@@ -24,6 +24,7 @@ func (a *App) CaptureAuditPages(dir string) error {
 				baseline = &sp
 			}
 			a.workbench.InProgress[0] = *baseline
+			a.workbench.Stale = false
 			a.auditPage(page)
 			close(ready)
 		})
@@ -50,6 +51,7 @@ func (a *App) auditPage(page string) {
 	a.approvals, a.questionnaires = nil, nil
 	a.SetLightMode(page == "usage-light")
 	sp := a.workbench.InProgress[0]
+	a.endedOpen[sp.SpaceID] = page == "stale"
 	switch page {
 	case "picker":
 		a.OpenChatModelPickerForAudit()
@@ -80,6 +82,14 @@ func (a *App) auditPage(page string) {
 		rev := int64(3)
 		a.spaces = []hostclient.SpaceRecord{{ID: sp.SpaceID, Name: sp.Name, Revision: &rev}}
 		a.detail = &workspaceDetail{space: sp, tasks: append(append([]hostclient.TaskNode{}, sp.ActiveTasks...), sp.EndedTasks...), operation: "archive", preview: &hostclient.GovernanceResult{Preview: true, SourceRevision: &rev, Impact: &hostclient.GovernanceImpact{Active: []string{"active"}, SessionIDs: []string{"active", "ended"}, Artifacts: []string{"checklist"}}}}
+	case "stale":
+		a.workbench.Stale = true
+		sp.SuggestedNextSteps = []string{"复核用量", "复核配对"}
+		sp.TotalTasks, sp.StalledCount, sp.FailedCount, sp.AwaitingCount, sp.EndedCount = 5, 1, 1, 1, 2
+		sp.ActiveTasks = append([]hostclient.TaskNode{}, sp.ActiveTasks...)
+		sp.ActiveTasks = append(sp.ActiveTasks, hostclient.TaskNode{SessionID: "blocked", Title: "等待附件同步", State: "stalled"}, hostclient.TaskNode{SessionID: "approval", Title: "保存交付清单", State: "waiting_approval"})
+		sp.EndedTasks = []hostclient.TaskNode{{SessionID: "failed", Title: "检查连接", State: "failed"}, {SessionID: "old", Title: "核对模型", State: "taken_over"}}
+		a.workbench.InProgress[0] = sp
 	case "workbench", "task", "review", "conclude", "retry":
 		a.detail = &workspaceDetail{space: sp, tasks: append(append([]hostclient.TaskNode{}, sp.ActiveTasks...), sp.EndedTasks...), reason: "supplement", brief: hostclient.Brief{SpaceID: sp.SpaceID, Content: "核对会话、模型设置与用量页。\n\n验收要求：对照深色和浅色外观，逐页检查 Windows 原生窗口。"}, files: []hostclient.Artifact{{ID: "audit", Version: "ac402cab1111eddf", Name: "界面验收清单.md", Size: 1256, Role: "deliverable", SessionID: sp.ActiveTasks[0].SessionID}}}
 		if page != "workbench" {

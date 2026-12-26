@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"context"
 	"github.com/egoist/mygo/ui"
 	"os"
 	"os/exec"
@@ -11,8 +12,17 @@ import (
 	"time"
 )
 
-// Run after pnpm build. Only the modal OS path choice is supplied by the test.
 func TestNativeV2MemoryAndArtifactControls(t *testing.T) {
+	runNativeV2(t, "library")
+}
+
+func TestNativeV2WorkbenchAndQuestionnaire(t *testing.T) {
+	runNativeV2(t, "workbench")
+}
+
+// Run after pnpm build. Use a separate host per scenario so actions in the
+// library always target the intended file. The save dialog and UI queue are local.
+func runNativeV2(t *testing.T, scenario string) {
 	if os.Getenv("SUNNY_NATIVE_V2") != "1" {
 		t.Skip("set SUNNY_NATIVE_V2=1 after building the workspace host")
 	}
@@ -34,11 +44,31 @@ func TestNativeV2MemoryAndArtifactControls(t *testing.T) {
  const dir=process.argv[1];const runtime=await createLocalRuntimeHostV2({host:'127.0.0.1',port:0,dataDir:dir,workspaceRoot:dir,minimaxHomeDir:dir,compatSkillDirs:[],env:{MAGPIE_CONFIG_DIR:dir},allowMagpieDefaultPortProbe:false,enableCronLoop:false,enableReportSweepLoop:false});
  const {origin}=await runtime.start();const sessionId=runtime.bridge.mainSessionId;
  const file=path.join(dir,'native.txt');fs.writeFileSync(file,'abc');
+ const library=process.argv[2]==='library';
+ if(library){
  runtime.bridge.captureArtifact({sessionId,spaceId:null,name:'native.txt',path:file,role:'deliverable',size:3,mimeType:'text/plain',deliveredAtMs:1});
  const proposed=await fetch(origin+'/api/v1/bunny/memory',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId,content:'only after review'})});
  if(proposed.status!==201)throw Error('proposal failed');
- console.log(origin);process.stdin.resume();process.stdin.once('end',async()=>{await runtime.stop();process.exit(0)});`
-	cmd := exec.Command("node", "--input-type=module", "-e", start, dir)
+ }else{
+ const space=runtime.bridge.createSpace({name:'本地验收',initialContextMd:'# 验收\n## 推进建议\n复核用量；复核配对'});
+ for(const state of ['running','stalled','failed','taken_over','waiting_approval','future']) {
+   runtime.bridge.upsertAssignment({sessionId:'native-'+state,spaceId:space.id,title:'case-'+state,state});
+ }
+ for(const [name,role] of [['first.txt','deliverable'],['latest.txt','deliverable'],['evidence.txt','evidence']]) {
+   runtime.bridge.captureArtifact({sessionId:'native-running',spaceId:space.id,name,path:file,role,size:3,mimeType:'text/plain',deliveredAtMs:1});
+ }
+ runtime.bridge.askQuestionnaire({sessionId,spaceId:null,version:1,requestId:'native-q',title:'确认验收范围',agentName:'Sunny',steps:[
+  {id:'theme',question:'先检查哪种外观？',selectionMode:'single',options:[{id:'dark',label:'深色',recommended:true},{id:'light',label:'浅色'}]},
+  {id:'comment',question:'有需要重点复核的细节吗？',selectionMode:'single',allowFreeText:true,options:[]},
+  {id:'views',question:'需要检查哪些页面？（可多选）',selectionMode:'multiple',options:[{id:'chat',label:'会话'},{id:'usage',label:'用量'}]}
+ ]});
+ }
+ console.log(origin);process.stdin.resume();process.stdin.once('end',async()=>{
+  const answers=runtime.bridge.getQuestionnaireAnswer('native-q')?.answers;
+  await runtime.stop();
+  if(!library && (answers?.[0]?.selectedOptionIds?.join()!=='light'||answers[1]?.freeText!=='revised'||answers[2]?.selectedOptionIds?.join()!=='chat,usage'))process.exit(2);
+  process.exit(0);});`
+	cmd := exec.Command("node", "--input-type=module", "-e", start, dir, scenario)
 	cmd.Dir = root
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
@@ -74,7 +104,7 @@ func TestNativeV2MemoryAndArtifactControls(t *testing.T) {
 	a.postUI = func(f func()) { updates <- f }
 	dest := filepath.Join(dir, "saved.txt")
 	a.pickSavePath = func(name string) (string, error) { return dest, nil }
-	uiTest := ui.NewTester(a.View, 1280, 820)
+	uiTest := ui.NewTester(a.View, 1184, 791)
 	uiTest.Frame()
 	frame := func() { uiTest.Frame(); uiTest.Frame() }
 	click := func(label string) {
@@ -102,6 +132,74 @@ func TestNativeV2MemoryAndArtifactControls(t *testing.T) {
 		if _, ok := uiTest.Find(label); !ok {
 			t.Fatal("missing", label)
 		}
+	}
+	if scenario == "workbench" {
+		boot, err := a.client.GetBootstrap(context.Background())
+		if err != nil || len(boot.PendingQuestionnaires) != 1 || boot.Workbench == nil || len(boot.Workbench.InProgress) != 1 {
+			t.Fatal("missing bootstrap", err)
+		}
+		wb := *boot.Workbench
+		sp := wb.InProgress[0]
+		if wb.CursorSeq != boot.CursorSeq || wb.AsOfMs <= 0 || sp.TotalTasks != 6 || sp.RunningCount != 1 || sp.StalledCount != 1 || sp.FailedCount != 1 || sp.AwaitingCount != 1 || sp.EndedCount != 2 || len(sp.SuggestedNextSteps) != 2 {
+			t.Fatalf("unexpected projection: %+v", wb)
+		}
+		a.workbench = wb
+		a.workbench.Stale = true
+		frame()
+		show("上次同步的事项，可能已过期")
+		click("重新同步")
+		wait(1)
+		if a.workbench.Stale || a.workbench.Partial {
+			t.Fatal("still stale")
+		}
+		show("建议：复核用量；复核配对")
+		show("latest.txt")
+		show("待同步")
+		show("待处理 1 · 失败 1 · 停滞 1")
+		click("已结束 · 2")
+		uiTest.Advance(time.Second)
+		frame()
+		show("已接管")
+		show("失败")
+		q := boot.PendingQuestionnaires[0]
+		a.addQuestion(q)
+		frame()
+		show("确认验收范围")
+		click("深色 · 推荐")
+		click("浅色")
+		if a.questionAnswers(q) != nil {
+			t.Fatal("incomplete answer")
+		}
+		r, ok := uiTest.Find("有需要重点复核的细节吗？")
+		if !ok {
+			t.Fatal("missing second question")
+		}
+		uiTest.ClickAt(r.X+24, r.Y+r.H+30)
+		uiTest.Type("revised")
+		frame()
+		if *a.questFreeText[q.ID()]["comment"] != "revised" {
+			t.Fatal("text input not received")
+		}
+		click("会话")
+		click("用量")
+		before, _ := uiTest.Find("提交回答")
+		uiTest.Scroll(r.X+100, r.Y, 0, 190)
+		frame()
+		after, _ := uiTest.Find("提交回答")
+		t.Log("submit geometry", before, after)
+		if after.Y >= before.Y || after.H <= 0 {
+			t.Fatal("cannot scroll down")
+		}
+		click("提交回答")
+		wait(1)
+		if len(a.questionnaires) != 0 {
+			t.Fatal("still pending")
+		}
+		boot, err = a.client.GetBootstrap(context.Background())
+		if err != nil || len(boot.PendingQuestionnaires) != 0 {
+			t.Fatal("bootstrap did not clear")
+		}
+		return
 	}
 	click("设置")
 	click("长期记忆")

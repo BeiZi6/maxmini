@@ -1369,6 +1369,9 @@ export class MaxminiHostServer {
       }
 
       if (method === "GET" && pathname === "/api/v1/bunny/bootstrap") {
+        // Do not advance the event cursor across the asynchronous projection read.
+        const cursorSeq = this.seq;
+        const workbench = await this.projector.readSnapshot(cursorSeq);
         this.sendJson(res, 200, {
           stewardName: MAXMINI_STEWARD_NAME,
           hostName: this.hostName,
@@ -1389,10 +1392,10 @@ export class MaxminiHostServer {
           search: this.searchRegistry.getConfigView(),
           extensions: this.extensionRegistry.getSnapshot(),
           utilityModel: this.utilityModel.getConfigView(),
-          workbench: this.projector.snapshot(this.seq),
+          workbench,
           pendingPermissions: this.bridge.listPendingPermissions(),
           pendingQuestionnaires: this.bridge.listPendingQuestionnaires(),
-          cursorSeq: this.seq,
+          cursorSeq,
         });
         return;
       }
@@ -2414,7 +2417,7 @@ export class MaxminiHostServer {
       }
 
       if (method === "GET" && pathname === "/api/v1/bunny/workbench") {
-        this.sendJson(res, 200, this.projector.snapshot(this.seq));
+        this.sendJson(res, 200, await this.projector.readSnapshot(this.seq));
         return;
       }
 

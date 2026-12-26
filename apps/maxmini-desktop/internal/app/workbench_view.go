@@ -110,7 +110,19 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 			ui.Scroll(c).FillWidth().Grow(1).Children(func() {
 				ui.Column(c).FillWidth().Gap(10).PaddingY(2).Children(func() {
 					ui.Text(c, "进行中").FontSize(11.5).FontWeight(500).TextColor(p.MutedFg).PaddingStart(2)
-					if len(a.workbench.InProgress) == 0 {
+					if a.workbench.Stale || a.workbench.Partial {
+						label := "上次同步的事项，可能已过期"
+						if a.workbench.Partial {
+							label = "事项尚未同步"
+						}
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+							ui.Text(c, label).Grow(1).MinWidth(0).FontSize(11.5).TextColor(p.Amber)
+							if pillActionButton(c, "workbench-retry", "重新同步", false, p, nil).Clicked() && !a.audit {
+								a.refreshWorkbench()
+							}
+						})
+					}
+					if len(a.workbench.InProgress) == 0 && !a.workbench.Partial {
 						ui.Column(c).FillWidth().Padding(14).Radius(12).Background(p.RecessedWell).Border(1, p.Hairline).Gap(4).Children(func() {
 							ui.Text(c, "暂无进行中的事项").FontSize(12.5).FontWeight(600).TextColor(p.Foreground)
 							ui.Text(c, "发消息给 Sunny 即可自动推进并追踪任务。").FontSize(11.5).TextColor(p.MutedFg)
@@ -244,6 +256,13 @@ func (a *App) viewSpaceCardInProgress(c *ui.Context, p Palette, sp hostclient.Sp
 			ui.Text(c, sp.LatestProgress).FontSize(12).LineHeight(1.42).TextColor(p.SecondaryFg)
 		}
 
+		if len(sp.SuggestedNextSteps) > 0 {
+			steps := "建议：" + strings.Join(sp.SuggestedNextSteps, "；")
+			ui.Text(c, steps).FillWidth().MaxLines(2).Ellipsis("…").Tooltip(steps).FontSize(11.5).TextColor(p.SecondaryFg)
+		}
+		if sp.ReleasedCount+sp.ReviewPassedCount+sp.ReportPendingCount > 0 {
+			ui.Text(c, fmt.Sprintf("异常释放 %d · 核验通过 %d · 待回传 %d", sp.ReleasedCount, sp.ReviewPassedCount, sp.ReportPendingCount)).FontSize(11).TextColor(p.SecondaryFg)
+		}
 		if sp.FailedCount+sp.StalledCount+sp.AwaitingCount > 0 {
 			ui.Text(c, fmt.Sprintf("待处理 %d · 失败 %d · 停滞 %d", sp.AwaitingCount, sp.FailedCount, sp.StalledCount)).FontSize(11).TextColor(p.Amber)
 		}
@@ -292,7 +311,8 @@ func (a *App) viewSpaceCardInProgress(c *ui.Context, p Palette, sp hostclient.Sp
 								}
 								erow.Children(func() {
 									ui.Box(c).Size(4, 4).Radius(2).Background(p.MutedFg)
-									ui.Text(c, t.Title).FontSize(11.5).TextColor(p.SecondaryFg).Grow(1)
+									ui.Text(c, t.Title).FontSize(11.5).TextColor(p.SecondaryFg).Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…").Tooltip(t.Title)
+									ui.Text(c, taskStatusText(t)).FontSize(11).TextColor(p.SecondaryFg).NoWrap().Shrink(0)
 								})
 							}
 						})

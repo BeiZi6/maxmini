@@ -427,3 +427,26 @@ test('18: restart preserves pending review and disabled policy without publishin
   assert.ok(store.reviewMemory('enable','',3));
   assert.deepEqual(store.searchMemoryEntries('note'),[]);
 });
+
+test('01/11 HTTP: unavailable workbench is partial on cold read and preserves the last good cursor on refresh', async t => {
+  const { request, server, bridge } = await fixture(t, true);
+  const unavailable = () => { throw new Error('projection unavailable'); };
+  const cold = t.mock.method(server.projector, 'snapshot', unavailable);
+  const empty = await request('workbench');
+  assert.equal(empty.partial, true);
+  assert.equal(empty.stale, true);
+  assert.equal(empty.asOfSeq, 0);
+  cold.mock.restore();
+  const space = bridge.createSpace({ name: 'Original' });
+  const fresh = await request('workbench');
+  assert.ok(JSON.stringify(fresh.inProgressSpaces).includes(space.id));
+  const fault = t.mock.method(server.projector, 'snapshot', unavailable);
+  bridge.createSpace({ name: 'Later' });
+  const previous = { ...fresh, stale: true };
+  assert.deepEqual(await request('workbench'), previous);
+  assert.deepEqual((await request('bootstrap')).workbench, previous);
+  fault.mock.restore();
+  const recovered = await request('workbench');
+  assert.ok(!recovered.stale && !recovered.partial);
+  assert.ok(JSON.stringify(recovered.inProgressSpaces).includes('Later'));
+});

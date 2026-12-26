@@ -123,6 +123,11 @@ export interface ActiveTaskNode {
 }
 
 export interface SpaceWorkbenchCard {
+  releasedCount?: number;
+  reviewPassedCount?: number;
+  reportPendingCount?: number;
+  reviewingCount?: number;
+  stoppedCount?: number;
   spaceId: string;
   name: string;
   goal: string;
@@ -151,6 +156,9 @@ export interface SpaceCompactItem {
 }
 
 export interface WorkbenchSnapshot {
+  asOfMs?: number;
+  stale?: boolean;
+  partial?: boolean;
   inProgressSpaces: SpaceWorkbenchCard[];
   inactiveSpaces: SpaceCompactItem[];
   asOfSeq: number;

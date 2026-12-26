@@ -89,6 +89,8 @@ type App struct {
 	wsConnected    bool
 	hostHealth     hostclient.HealthResponse
 	workbench      hostclient.WorkbenchSnapshot
+	workbenchEpoch string
+	workbenchRead  uint64
 	messages       []hostclient.ChatMessage
 	approvals      []hostclient.PermissionRequest
  pendingBusy map[string]bool
@@ -369,7 +371,13 @@ func (a *App) reconcile(ctx context.Context)(int64,string,error){
 			a.hostHealth = health
 		}
 a.activeSessionID=targetSession
-			if boot.Workbench!=nil {a.workbench=*boot.Workbench}
+		if boot.Workbench != nil {
+			if a.workbenchEpoch != boot.ServerEpoch || boot.Workbench.CursorSeq >= a.workbench.CursorSeq {
+				a.workbenchRead++
+				a.workbenchEpoch = boot.ServerEpoch
+				a.workbench = *boot.Workbench
+			}
+		}
 			a.syncChatSessions(boot.Sessions)
 			if boot.UtilityModel != nil {
 				a.utilityCfg = *boot.UtilityModel
@@ -841,21 +849,37 @@ func (a *App) viewMainRightPane(c *ui.Context, p Palette) {
 	})
 }
 
+func (a *App) refreshWorkbench() {
+	if a.audit {
+		return
+	}
+	a.workbenchRead++
+	read := a.workbenchRead
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		wb, err := a.client.GetWorkbench(ctx)
+		a.runOnUI(func() {
+			if read != a.workbenchRead {
+				return
+			}
+			if err != nil {
+				a.workbench.Stale = true
+				a.workbench.Partial = a.workbench.AsOfMs == 0 && len(a.workbench.InProgress)+len(a.workbench.NoRecentActivity) == 0
+			} else if wb.CursorSeq >= a.workbench.CursorSeq {
+				a.workbench = wb
+			}
+			a.updateTrayTooltip()
+		})
+	}()
+}
+
 func (a *App) applyEventFrame(frame hostclient.EventFrame) {
 	switch frame.Type {
 	case "bunny.deliverables.attached":
 		a.refreshArtifacts(a.detail)
 	case "bunny.workbench.space_updated", "bunny.workbench.task_updated":
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-			defer cancel()
-			if wb, err := a.client.GetWorkbench(ctx); err == nil {
-				a.runOnUI(func() {
-					if wb.CursorSeq>=a.workbench.CursorSeq {a.workbench=wb}
- a.updateTrayTooltip()
-				})
-			}
-		}()
+		a.refreshWorkbench()
 	case "bunny.turn.started", "bunny.turn.ended", "bunny.assistant.response_discarded",
 		"bunny.message.delta", "bunny.message.committed", "bunny.message.final",
 		"bunny.turn.effort_decided", "bunny.turn.thinking_delta", "bunny.turn.tool_progress":

@@ -521,6 +521,14 @@
           "type": "integer",
           "minimum": 0
         },
+        "failedCount": { "type": "integer", "minimum": 0 },
+        "stalledCount": { "type": "integer", "minimum": 0 },
+        "releasedCount": { "type": "integer", "minimum": 0 },
+        "reviewPassedCount": { "type": "integer", "minimum": 0 },
+        "reportPendingCount": { "type": "integer", "minimum": 0 },
+        "reviewingCount": { "type": "integer", "minimum": 0 },
+        "stoppedCount": { "type": "integer", "minimum": 0 },
+        "endedTasks": { "type": "array", "items": { "$ref": "#/$defs/ActiveTaskNode" } },
         "activeTasks": {
           "type": "array",
           "items": {
@@ -578,6 +586,9 @@
         "asOfSeq"
       ],
       "properties": {
+        "asOfMs": { "type": "integer", "minimum": 0 },
+        "stale": { "type": "boolean" },
+        "partial": { "type": "boolean" },
         "inProgressSpaces": {
           "type": "array",
           "items": {

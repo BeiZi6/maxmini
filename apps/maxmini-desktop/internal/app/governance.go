@@ -158,18 +158,15 @@ func (a *App) govern(d *workspaceDetail, rev *int64) {
 			return
 		}
 		spaces, se := a.client.Spaces(ctx)
-		wb, we := a.client.GetWorkbench(ctx)
 		a.runOnUI(func() {
 			if se == nil {
 				a.spaces = spaces
 			}
-			if we == nil && wb.CursorSeq >= a.workbench.CursorSeq {
-				a.workbench = wb
-			}
+			a.refreshWorkbench()
 			if a.detail == d {
 				a.detail = nil
 			}
-			if se != nil || we != nil {
+			if se != nil {
 				a.setToast("事项已更新，列表刷新失败")
 			} else {
 				a.setToast("事项已更新")
