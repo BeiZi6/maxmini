@@ -34,6 +34,7 @@ export * from "./vendor-upstream/minimax-code/index.js";
 export * from "./search/index.js";
 export * from "./extensions/index.js";
 export * from "./agent/index.js";
+export * from "./magpie/magpie-bridge.js";
 
 export interface StartHostDaemonOptions {
   dataDir?: string;
@@ -106,6 +107,7 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
     hostStore,
     projector,
     outlet,
+    allowMagpieDefaultPortProbe: true,
     screenSupervisor,
     ownScreenSupervisor: Boolean(screenSupervisor) && !useExternalScreen,
     internalShutdownToken,
@@ -116,6 +118,10 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
     },
   });
 
+  const magpieRes = await server.probeAndBindMagpie({ autoBind: true }).catch(() => null);
+  if (magpieRes?.status.online) {
+    console.log(`[maxmini-host] Magpie auto-bridge online (${magpieRes.status.endpoint}, primary=${magpieRes.boundPrimaryModel ?? server.agentRuntime.configService.getConfig().model})`);
+  }
   const listening = await server.listen();
   const device = hostStore.listPairedDevices()[0];
   const deviceId = options.deviceId ?? device?.deviceId ?? setupRes.deviceId;

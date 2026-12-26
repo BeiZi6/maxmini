@@ -2,15 +2,25 @@ package hostclient
 
 import "encoding/json"
 
+type ModelEffortCapability struct {
+	Kind                  string   `json:"kind"`
+	SupportedEfforts      []string `json:"supportedEfforts"`
+	SupportsEffortControl bool     `json:"supportsEffortControl"`
+	DefaultEffort         string   `json:"defaultEffort"`
+}
+
 type RuntimeHealthSummary struct {
-	Mode             string   `json:"mode"`
-	Ready            bool     `json:"ready"`
-	Provider         string   `json:"provider"`
-	Model            string   `json:"model"`
-	APIKeyEnvVar     string   `json:"apiKeyEnvVar"`
-	APIKeyConfigured bool     `json:"apiKeyConfigured"`
-	MissingReason    string   `json:"missingReason,omitempty"`
-	LoadedTools      []string `json:"loadedTools,omitempty"`
+	Mode             string                 `json:"mode"`
+	Ready            bool                   `json:"ready"`
+	Provider         string                 `json:"provider"`
+	Model            string                 `json:"model"`
+	BaseURL          string                 `json:"baseUrl,omitempty"`
+	Effort           string                 `json:"effort,omitempty"`
+	EffortCapability *ModelEffortCapability `json:"effortCapability,omitempty"`
+	APIKeyEnvVar     string                 `json:"apiKeyEnvVar"`
+	APIKeyConfigured bool                   `json:"apiKeyConfigured"`
+	MissingReason    string                 `json:"missingReason,omitempty"`
+	LoadedTools      []string               `json:"loadedTools,omitempty"`
 }
 
 type SearchHealthSummary struct {
@@ -95,8 +105,14 @@ type ChatMessage struct {
 	Markdown    string   `json:"markdown,omitempty"`
 	Streaming   bool     `json:"streaming,omitempty"`
 	TurnID      string   `json:"turnId,omitempty"`
-	CreatedAtMs int64    `json:"createdAtMs"`
-	Attachments []string `json:"attachments,omitempty"`
+	CreatedAtMs     int64    `json:"createdAtMs"`
+	Attachments     []string `json:"attachments,omitempty"`
+	ThinkingText    string   `json:"thinkingText,omitempty"`
+	EffortMode      string   `json:"effortMode,omitempty"`
+	EffortResolved  string   `json:"effortResolved,omitempty"`
+	EffortReason    string   `json:"effortReason,omitempty"`
+	EffortLatencyMs int      `json:"effortLatencyMs,omitempty"`
+	ToolProgress    string   `json:"toolProgress,omitempty"`
 }
 
 func (m ChatMessage) Content() string {
@@ -268,4 +284,108 @@ type PairedDevicesResponse struct {
 	Devices      []PairedClientDevice `json:"devices"`
 	ActiveCount  int                  `json:"activeCount"`
 	RevokedCount int                  `json:"revokedCount"`
+}
+
+type MagpieBridgeStatus struct {
+	Detected            bool   `json:"detected"`
+	Online              bool   `json:"online"`
+	ConfigDirFound      bool   `json:"configDirFound"`
+	Endpoint            string `json:"endpoint,omitempty"`
+	Version             string `json:"version,omitempty"`
+	HostName            string `json:"hostName,omitempty"`
+	RoutedPrimaryModel  string `json:"routedPrimaryModel,omitempty"`
+	RoutedUtilityModel  string `json:"routedUtilityModel,omitempty"`
+	RoutedDecisionModel string `json:"routedDecisionModel,omitempty"`
+	MCPSearchReady      bool   `json:"mcpSearchReady"`
+	MCPSearchURL        string `json:"mcpSearchUrl,omitempty"`
+	ModelCount          int    `json:"modelCount"`
+	CheckedAtMs         int64  `json:"checkedAtMs"`
+	Error               string `json:"error,omitempty"`
+}
+
+type DecisionModelConfig struct {
+	Enabled   bool   `json:"enabled"`
+	Provider  string `json:"provider"`
+	Model     string `json:"model"`
+	BaseURL   string `json:"baseUrl,omitempty"`
+	TimeoutMs int    `json:"timeoutMs"`
+}
+
+type MagpieProbeResponse struct {
+	Status              MagpieBridgeStatus    `json:"status"`
+	BoundPrimaryModel   string                `json:"boundPrimaryModel,omitempty"`
+	BoundUtilityModel   string                `json:"boundUtilityModel,omitempty"`
+	BoundDecisionModel  string                `json:"boundDecisionModel,omitempty"`
+	BoundMCPSearch      bool                  `json:"boundMcpSearch"`
+	Runtime             *RuntimeHealthSummary `json:"runtime,omitempty"`
+	UtilityModel        *UtilityModelConfig   `json:"utilityModel,omitempty"`
+	Decision            *DecisionModelConfig  `json:"decision,omitempty"`
+}
+
+type SessionContextFill struct {
+	SessionID   string  `json:"sessionId"`
+	UsedTokens  int64   `json:"usedTokens"`
+	LimitTokens int64   `json:"limitTokens"`
+	FillPercent float64 `json:"fillPercent"`
+}
+
+type QuotaPoolSummary struct {
+	ID               string  `json:"id"`
+	Provider         string  `json:"provider"`
+	Label            string  `json:"label"`
+	Plan             string  `json:"plan,omitempty"`
+	Balance          string  `json:"balance,omitempty"`
+	RemainingPercent float64 `json:"remainingPercent"`
+	UsedPercent      float64 `json:"usedPercent"`
+	ResetsAt         string  `json:"resetsAt,omitempty"`
+	ResetInSeconds   *int64  `json:"resetInSeconds,omitempty"`
+}
+
+type UsageWindowAggregate struct {
+	InputTokens      int64   `json:"inputTokens"`
+	OutputTokens     int64   `json:"outputTokens"`
+	CacheReadTokens  int64   `json:"cacheReadTokens"`
+	CacheWriteTokens int64   `json:"cacheWriteTokens"`
+	TotalTokens      int64   `json:"totalTokens"`
+	EstimatedCostUSD float64 `json:"estimatedCostUsd"`
+	Turns            int     `json:"turns"`
+}
+
+type UsageModelBreakdown struct {
+	Model            string  `json:"model"`
+	Provider         string  `json:"provider"`
+	TotalTokens      int64   `json:"totalTokens"`
+	EstimatedCostUSD float64 `json:"estimatedCostUsd"`
+	SharePercent     float64 `json:"sharePercent"`
+}
+
+type UsageSummaryResponse struct {
+	SessionContext SessionContextFill `json:"sessionContext"`
+	QuotaPools     []QuotaPoolSummary `json:"quotaPools"`
+	Windows        struct {
+		Today  UsageWindowAggregate `json:"today"`
+		Week   UsageWindowAggregate `json:"week"`
+		Days30 UsageWindowAggregate `json:"days30"`
+	} `json:"windows"`
+	ByModel     []UsageModelBreakdown `json:"byModel"`
+	UpdatedAtMs int64                 `json:"updatedAtMs"`
+}
+
+type BootstrapResponse struct {
+	StewardName             string                 `json:"stewardName"`
+	HostName                string                 `json:"hostName"`
+	HostVersion             string                 `json:"hostVersion"`
+	ProtocolVersion         int                    `json:"protocolVersion"`
+	MainSessionID           string                 `json:"mainSessionId"`
+	ActiveModels            []string               `json:"activeModels"`
+	Runtime                 *RuntimeHealthSummary  `json:"runtime,omitempty"`
+	Decision                *DecisionModelConfig   `json:"decision,omitempty"`
+	Magpie                  *MagpieBridgeStatus    `json:"magpie,omitempty"`
+	UsageSummary            *UsageSummaryResponse  `json:"usageSummary,omitempty"`
+	UtilityModel            *UtilityModelConfig    `json:"utilityModel,omitempty"`
+	Workbench               *WorkbenchSnapshot     `json:"workbench,omitempty"`
+	PendingPermissions      []PermissionRequest    `json:"pendingPermissions,omitempty"`
+	PendingQuestionnaires   []QuestionnaireRequest `json:"pendingQuestionnaires,omitempty"`
+	DynamicModules          []DynamicModuleSchema  `json:"dynamicModules,omitempty"`
+	CursorSeq               int64                  `json:"cursorSeq"`
 }

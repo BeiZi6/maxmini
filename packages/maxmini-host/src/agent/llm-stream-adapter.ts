@@ -16,7 +16,41 @@ import {
   type ModelSpec,
   type StreamFn,
   type ToolCallContent,
+  type UsageMetrics,
 } from "../vendor-upstream/minimax-code/index.js";
+
+function isLoopbackEndpoint(urlStr: string): boolean {
+  try {
+    const h = new URL(urlStr).hostname.toLowerCase();
+    return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+function estimateTokensUtf8(text: string): number {
+  if (!text) return 0;
+  const bytes = Buffer.byteLength(text, "utf8");
+  return Math.max(1, Math.ceil(bytes / 3.6));
+}
+
+function estimateContextInputTokens(context: LlmContext): number {
+  let total = estimateTokensUtf8(context.systemPrompt);
+  for (const m of context.messages) {
+    if (m.role === "user") {
+      total += estimateTokensUtf8(extractTextFromUserMessage(m.content));
+    } else if (m.role === "assistant") {
+      for (const b of m.content) {
+        if (b.type === "text") total += estimateTokensUtf8(b.text);
+        else if (b.type === "thinking") total += estimateTokensUtf8(b.thinking);
+        else if (b.type === "toolCall") total += estimateTokensUtf8(b.name + JSON.stringify(b.arguments));
+      }
+    } else if (m.role === "toolResult") {
+      for (const b of m.content) total += estimateTokensUtf8(b.text);
+    }
+  }
+  return total;
+}
 
 function resolveApiFormat(model: ModelSpec): Exclude<ModelSpec["apiFormat"], "auto"> {
   if (model.apiFormat !== "auto") return model.apiFormat;
@@ -275,18 +309,49 @@ function finalizeMessage(
   model: ModelSpec,
   textBuf: string,
   thinkingBuf: string,
-  toolCalls: ToolCallContent[]
+  toolCalls: ToolCallContent[],
+  context?: LlmContext,
+  reportedUsage?: Partial<UsageMetrics> | null
 ): AssistantMessage {
   const content: AssistantContentBlock[] = [];
   if (thinkingBuf) content.push({ type: "thinking", thinking: thinkingBuf });
   if (textBuf) content.push({ type: "text", text: textBuf });
   for (const tc of toolCalls) content.push(tc);
+
+  let usage: UsageMetrics | undefined;
+  if (reportedUsage && ((reportedUsage.inputTokens ?? 0) > 0 || (reportedUsage.outputTokens ?? 0) > 0 || (reportedUsage.totalTokens ?? 0) > 0)) {
+    const inputTokens = Math.max(0, Math.round(reportedUsage.inputTokens ?? 0));
+    const outputTokens = Math.max(0, Math.round(reportedUsage.outputTokens ?? 0));
+    const cacheReadTokens = Math.max(0, Math.round(reportedUsage.cacheReadTokens ?? 0));
+    const cacheWriteTokens = Math.max(0, Math.round(reportedUsage.cacheWriteTokens ?? 0));
+    usage = {
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      totalTokens: Math.max(inputTokens + outputTokens, Math.round(reportedUsage.totalTokens ?? inputTokens + outputTokens)),
+      estimated: false,
+    };
+  } else if (context) {
+    const estIn = estimateContextInputTokens(context);
+    const estOut = estimateTokensUtf8(textBuf + thinkingBuf + toolCalls.map((t) => t.name + JSON.stringify(t.arguments)).join(""));
+    usage = {
+      inputTokens: estIn,
+      outputTokens: estOut,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      totalTokens: estIn + estOut,
+      estimated: true,
+    };
+  }
+
   return {
     role: "assistant",
     content,
     provider: model.provider,
     model: model.model,
     stopReason: toolCalls.length > 0 ? "toolUse" : "stop",
+    usage,
     timestamp: Date.now(),
   };
 }
@@ -322,11 +387,22 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
           const endpoint = joinEndpoint(model.baseUrl, "https://api.openai.com", "/v1/chat/completions");
           const headers: Record<string, string> = { "content-type": "application/json" };
           if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+          else if (isLoopbackEndpoint(endpoint)) headers.authorization = "Bearer magpie-local";
           const body: Record<string, unknown> = {
             model: model.model,
             messages: buildOpenAiChatMessages(context),
             stream: true,
+            stream_options: { include_usage: true },
           };
+          if (model.resolvedEffort) {
+            if (model.effortCapabilityKind === "binary" || model.resolvedEffort === "on") {
+              body.thinking = { type: model.resolvedEffort === "on" ? "enabled" : "disabled" };
+            } else if (model.resolvedEffort === "off") {
+              body.reasoning_effort = "none";
+            } else {
+              body.reasoning_effort = model.resolvedEffort;
+            }
+          }
           if (context.tools.length > 0) {
             body.tools = context.tools.map((t) => ({
               type: "function",
@@ -347,6 +423,7 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
 
           let textBuf = "";
           let thinkingBuf = "";
+          let reportedUsage: Partial<UsageMetrics> | null = null;
           const toolCallBuilders = new Map<number, { id: string; name: string; argsRaw: string }>();
           const contentType = (resp.headers.get("content-type") ?? "").toLowerCase();
 
@@ -358,6 +435,17 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
                 parsed = JSON.parse(evt.data) as Record<string, unknown>;
               } catch {
                 continue;
+              }
+              if (parsed.usage && typeof parsed.usage === "object") {
+                const u = parsed.usage as Record<string, unknown>;
+                const pd = (u.prompt_tokens_details ?? {}) as Record<string, unknown>;
+                reportedUsage = {
+                  inputTokens: Number(u.prompt_tokens ?? u.input_tokens ?? 0),
+                  outputTokens: Number(u.completion_tokens ?? u.output_tokens ?? 0),
+                  cacheReadTokens: Number(pd.cached_tokens ?? u.cache_read_input_tokens ?? 0),
+                  cacheWriteTokens: Number(u.cache_creation_input_tokens ?? 0),
+                  totalTokens: Number(u.total_tokens ?? 0),
+                };
               }
               const choices = parsed.choices as Array<Record<string, unknown>> | undefined;
               const delta = (choices?.[0]?.delta ?? {}) as Record<string, unknown>;
@@ -433,7 +521,7 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
               return tc;
             });
 
-          const finalMsg = finalizeMessage(model, textBuf, thinkingBuf, toolCalls);
+          const finalMsg = finalizeMessage(model, textBuf, thinkingBuf, toolCalls, context, reportedUsage);
           stream.push({ type: "done", reason: finalMsg.stopReason, message: finalMsg });
           return;
         }
@@ -442,12 +530,21 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
           const endpoint = joinEndpoint(model.baseUrl, "https://api.openai.com", "/v1/responses");
           const headers: Record<string, string> = { "content-type": "application/json" };
           if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+          else if (isLoopbackEndpoint(endpoint)) headers.authorization = "Bearer magpie-local";
           const body: Record<string, unknown> = {
             model: model.model,
             instructions: context.systemPrompt,
             input: buildOpenAiResponsesInput(context),
             stream: true,
           };
+          if (model.resolvedEffort) {
+            if (model.resolvedEffort === "off") {
+              body.reasoning = { effort: "none" };
+            } else {
+              const effortVal = model.resolvedEffort === "on" ? "medium" : model.resolvedEffort;
+              body.reasoning = { effort: effortVal, summary: "auto" };
+            }
+          }
           if (context.tools.length > 0) {
             body.tools = context.tools.map((t) => ({
               type: "function",
@@ -469,6 +566,8 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
           }
 
           let textBuf = "";
+          let thinkingBuf = "";
+          let reportedUsage: Partial<UsageMetrics> | null = null;
           const toolCallsById = new Map<string, { id: string; name: string; argsRaw: string }>();
           const itemIdToCallId = new Map<string, string>();
           const outputIndexToCallId = new Map<number, string>();
@@ -515,6 +614,9 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
               if (type === "response.output_text.delta" && typeof parsed.delta === "string") {
                 textBuf += parsed.delta;
                 stream.push({ type: "text_delta", delta: parsed.delta, partial });
+              } else if (type === "response.reasoning_summary_text.delta" && typeof parsed.delta === "string") {
+                thinkingBuf += parsed.delta;
+                stream.push({ type: "thinking_delta", delta: parsed.delta, partial });
               } else if (type === "response.output_item.added" || type === "response.output_item.done") {
                 const item = parsed.item as Record<string, unknown> | undefined;
                 if (item?.type === "function_call") {
@@ -549,6 +651,17 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
                 toolCallsById.set(callId, existing);
               } else if (type === "response.completed") {
                 const responseObj = parsed.response as Record<string, unknown> | undefined;
+                if (responseObj?.usage && typeof responseObj.usage === "object") {
+                  const u = responseObj.usage as Record<string, unknown>;
+                  const itd = (u.input_tokens_details ?? {}) as Record<string, unknown>;
+                  reportedUsage = {
+                    inputTokens: Number(u.input_tokens ?? 0),
+                    outputTokens: Number(u.output_tokens ?? 0),
+                    cacheReadTokens: Number(itd.cached_tokens ?? 0),
+                    cacheWriteTokens: 0,
+                    totalTokens: Number(u.total_tokens ?? 0),
+                  };
+                }
                 if (Array.isArray(responseObj?.output)) {
                   for (const item of responseObj.output as Array<Record<string, unknown>>) {
                     if (item.type === "function_call") {
@@ -607,7 +720,7 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
               return tc;
             });
 
-          const finalMsg = finalizeMessage(model, textBuf, "", toolCalls);
+          const finalMsg = finalizeMessage(model, textBuf, thinkingBuf, toolCalls, context, reportedUsage);
           stream.push({ type: "done", reason: finalMsg.stopReason, message: finalMsg });
           return;
         }
@@ -619,13 +732,29 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
             "anthropic-version": "2023-06-01",
           };
           if (apiKey) headers["x-api-key"] = apiKey;
+          else if (isLoopbackEndpoint(endpoint)) headers["x-api-key"] = "magpie-local";
+          let maxTokens = 4096;
           const body: Record<string, unknown> = {
             model: model.model,
-            max_tokens: 4096,
+            max_tokens: maxTokens,
             system: context.systemPrompt,
             messages: buildAnthropicMessages(context),
             stream: true,
           };
+          if (model.resolvedEffort && model.resolvedEffort !== "off") {
+            const budgetMap: Record<string, number> = {
+              minimal: 1024,
+              low: 2048,
+              medium: 8192,
+              on: 8192,
+              high: 16384,
+              xhigh: 31999,
+            };
+            const budget = budgetMap[model.resolvedEffort] ?? 8192;
+            maxTokens = Math.max(maxTokens, budget + 8192);
+            body.max_tokens = maxTokens;
+            body.thinking = { type: "enabled", budget_tokens: budget };
+          }
           if (context.tools.length > 0) {
             body.tools = context.tools.map((t) => ({
               name: t.name,
@@ -647,6 +776,7 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
 
           let textBuf = "";
           let thinkingBuf = "";
+          let reportedUsage: Partial<UsageMetrics> = {};
           const toolCallsByIdx = new Map<number, { id: string; name: string; argsRaw: string }>();
           const contentType = (resp.headers.get("content-type") ?? "").toLowerCase();
 
@@ -659,7 +789,20 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
                 continue;
               }
               const type = String(parsed.type ?? evt.event);
-              if (type === "content_block_start") {
+              if (type === "message_start") {
+                const msgObj = parsed.message as Record<string, unknown> | undefined;
+                const u = msgObj?.usage as Record<string, unknown> | undefined;
+                if (u) {
+                  reportedUsage.inputTokens = Number(u.input_tokens ?? 0);
+                  reportedUsage.cacheReadTokens = Number(u.cache_read_input_tokens ?? 0);
+                  reportedUsage.cacheWriteTokens = Number(u.cache_creation_input_tokens ?? 0);
+                }
+              } else if (type === "message_delta") {
+                const u = parsed.usage as Record<string, unknown> | undefined;
+                if (u) {
+                  reportedUsage.outputTokens = Number(u.output_tokens ?? reportedUsage.outputTokens ?? 0);
+                }
+              } else if (type === "content_block_start") {
                 const idx = Number(parsed.index ?? 0);
                 const block = parsed.content_block as Record<string, unknown> | undefined;
                 if (block?.type === "tool_use") {
@@ -714,7 +857,7 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
               return tc;
             });
 
-          const finalMsg = finalizeMessage(model, textBuf, thinkingBuf, toolCalls);
+          const finalMsg = finalizeMessage(model, textBuf, thinkingBuf, toolCalls, context, reportedUsage);
           stream.push({ type: "done", reason: finalMsg.stopReason, message: finalMsg });
           return;
         }
@@ -727,6 +870,23 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
           systemInstruction: { parts: [{ text: context.systemPrompt }] },
           contents: buildGeminiContents(context),
         };
+        if (model.resolvedEffort) {
+          const budgetMap: Record<string, number> = {
+            off: 0,
+            minimal: 1024,
+            low: 4096,
+            medium: 12288,
+            on: 12288,
+            high: 24576,
+            xhigh: 24576,
+          };
+          body.generationConfig = {
+            thinkingConfig: {
+              includeThoughts: model.resolvedEffort !== "off",
+              thinkingBudget: budgetMap[model.resolvedEffort] ?? 12288,
+            },
+          };
+        }
         if (context.tools.length > 0) {
           body.tools = [
             {
@@ -750,10 +910,15 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
         }
 
         let textBuf = "";
+        let thinkingBuf = "";
+        let reportedUsage: Partial<UsageMetrics> | null = null;
         const toolCalls: ToolCallContent[] = [];
         const processParts = (parts: Array<Record<string, unknown>>) => {
           for (const part of parts) {
-            if (typeof part.text === "string" && part.text) {
+            if (part.thought === true && typeof part.text === "string" && part.text) {
+              thinkingBuf += part.text;
+              stream.push({ type: "thinking_delta", delta: part.text, partial });
+            } else if (typeof part.text === "string" && part.text) {
               textBuf += part.text;
               stream.push({ type: "text_delta", delta: part.text, partial });
             }
@@ -778,7 +943,20 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
           for await (const evt of iterateSseEvents(resp.body)) {
             if (evt.data === "[DONE]") break;
             try {
-              const parsed = JSON.parse(evt.data) as { candidates?: Array<{ content?: { parts?: Array<Record<string, unknown>> } }> };
+              const parsed = JSON.parse(evt.data) as {
+                candidates?: Array<{ content?: { parts?: Array<Record<string, unknown>> } }>;
+                usageMetadata?: Record<string, unknown>;
+              };
+              if (parsed.usageMetadata) {
+                const u = parsed.usageMetadata;
+                reportedUsage = {
+                  inputTokens: Number(u.promptTokenCount ?? 0),
+                  outputTokens: Number(u.candidatesTokenCount ?? 0),
+                  cacheReadTokens: Number(u.cachedContentTokenCount ?? 0),
+                  cacheWriteTokens: 0,
+                  totalTokens: Number(u.totalTokenCount ?? 0),
+                };
+              }
               for (const cand of parsed.candidates ?? []) {
                 processParts(cand.content?.parts ?? []);
               }
@@ -787,13 +965,26 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
             }
           }
         } else {
-          const data = (await resp.json()) as { candidates?: Array<{ content?: { parts?: Array<Record<string, unknown>> } }> };
+          const data = (await resp.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<Record<string, unknown>> } }>;
+            usageMetadata?: Record<string, unknown>;
+          };
+          if (data.usageMetadata) {
+            const u = data.usageMetadata;
+            reportedUsage = {
+              inputTokens: Number(u.promptTokenCount ?? 0),
+              outputTokens: Number(u.candidatesTokenCount ?? 0),
+              cacheReadTokens: Number(u.cachedContentTokenCount ?? 0),
+              cacheWriteTokens: 0,
+              totalTokens: Number(u.totalTokenCount ?? 0),
+            };
+          }
           for (const cand of data.candidates ?? []) {
             processParts(cand.content?.parts ?? []);
           }
         }
 
-        const finalMsg = finalizeMessage(model, textBuf, "", toolCalls);
+        const finalMsg = finalizeMessage(model, textBuf, thinkingBuf, toolCalls, context, reportedUsage);
         stream.push({ type: "done", reason: finalMsg.stopReason, message: finalMsg });
       } catch (err) {
         const aborted = Boolean(options?.signal?.aborted) || (err instanceof Error && err.name === "AbortError");

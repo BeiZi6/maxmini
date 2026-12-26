@@ -99,10 +99,20 @@ export function createDefaultUtilityFeatureFlags(): UtilityModelFeatureFlags {
   };
 }
 
+function isLoopbackBaseUrl(raw: string | null): boolean {
+  if (!raw) return false;
+  try {
+    const h = new URL(raw).hostname.toLowerCase();
+    return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
 export function createDefaultUtilityModelConfig(): UtilityModelConfig {
   return {
-    provider: "openai-compatible",
-    model: "gpt-4o-mini",
+    provider: "local-fallback",
+    model: "",
     baseUrl: null,
     apiKeyEnvVar: "MAXMINI_UTILITY_API_KEY",
     thinkingMode: "off",
@@ -133,17 +143,20 @@ export interface UtilityModelServiceOptions {
   hostStore: MaxminiHostStore;
   env?: Record<string, string | undefined>;
   fetchImpl?: typeof fetch;
+  onUsageRecorded?: (sessionId: string) => void;
 }
 
 export class UtilityModelService {
   private readonly hostStore: MaxminiHostStore;
   private readonly env: Record<string, string | undefined>;
   private readonly fetchImpl: typeof fetch;
+  private readonly onUsageRecorded?: (sessionId: string) => void;
 
   constructor(options: UtilityModelServiceOptions) {
     this.hostStore = options.hostStore;
     this.env = options.env ?? process.env;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
+    this.onUsageRecorded = options.onUsageRecorded;
   }
 
   getConfig(): UtilityModelConfig {
@@ -158,8 +171,9 @@ export class UtilityModelService {
 
   getConfigView(): UtilityModelConfigView {
     const cfg = this.getConfig();
-    const apiKeyConfigured = this.hasEnvSecret(cfg.apiKeyEnvVar);
-    const translationApiKeyConfigured = this.hasEnvSecret(cfg.translationOverride.apiKeyEnvVar);
+    const apiKeyConfigured = this.hasEnvSecret(cfg.apiKeyEnvVar) || isLoopbackBaseUrl(cfg.baseUrl);
+    const translationApiKeyConfigured =
+      this.hasEnvSecret(cfg.translationOverride.apiKeyEnvVar) || isLoopbackBaseUrl(cfg.translationOverride.baseUrl);
     const effectiveMode =
       cfg.provider !== "local-fallback" && cfg.model.trim().length > 0 && apiKeyConfigured
         ? "remote-model"
@@ -786,10 +800,45 @@ export class UtilityModelService {
     if (!ep.model.trim()) {
       return { text: null, reason: "missing_model_id" };
     }
-    if (!ep.apiKey) {
+    const keylessLocal = isLoopbackBaseUrl(ep.baseUrl);
+    if (!ep.apiKey && !keylessLocal) {
       return { text: null, reason: `missing_env_${ep.apiKeyEnvVar}` };
     }
+    const started = Date.now();
     const res = await this.callRemoteText(ep, systemPrompt, userPrompt, maxTokens);
+    if (res.text) {
+      const latencyMs = Math.max(0, Date.now() - started);
+      const nowMs = Date.now();
+      const d = new Date(nowMs);
+      const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      const inTok = res.inputTokens ?? Math.max(1, Math.ceil(Buffer.byteLength(systemPrompt + userPrompt, "utf8") / 3.6));
+      const outTok = res.outputTokens ?? Math.max(1, Math.ceil(Buffer.byteLength(res.text, "utf8") / 3.6));
+      try {
+        this.hostStore.recordUsageEvent({
+          eventId: `util_${nowMs}_${Math.random().toString(36).slice(2, 8)}`,
+          tsMs: nowMs,
+          dayKey,
+          sessionId: "utility",
+          spaceId: null,
+          turnId: null,
+          sourceKind: "utility",
+          provider: ep.provider,
+          model: ep.model,
+          inputTokens: inTok,
+          outputTokens: outTok,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          estimatedCostUsd: 0,
+          contextFillTokens: 0,
+          contextWindowLimit: 0,
+          latencyMs,
+          estimated: res.inputTokens === undefined,
+        });
+        this.onUsageRecorded?.("utility");
+      } catch {
+        // Non-fatal telemetry recording error
+      }
+    }
     return { text: res.text, reason: res.error };
   }
 
@@ -798,7 +847,7 @@ export class UtilityModelService {
     systemPrompt: string,
     userPrompt: string,
     maxTokens: number
-  ): Promise<{ text: string | null; error: string | null }> {
+  ): Promise<{ text: string | null; error: string | null; inputTokens?: number; outputTokens?: number }> {
     try {
       const signal = AbortSignal.timeout(ep.timeoutMs);
       if (ep.provider === "anthropic") {
@@ -849,12 +898,12 @@ export class UtilityModelService {
 
       const base = ep.baseUrl ?? "https://api.openai.com/v1";
       const url = base.endsWith("/chat/completions") ? base : `${base}/chat/completions`;
+      const authHeader = ep.apiKey ? `Bearer ${ep.apiKey}` : isLoopbackBaseUrl(url) ? "Bearer magpie-local" : "";
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (authHeader) headers.authorization = authHeader;
       const resp = await this.fetchImpl(url, {
         method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${ep.apiKey!}`,
-        },
+        headers,
         body: JSON.stringify({
           model: ep.model,
           max_tokens: maxTokens,
@@ -869,9 +918,17 @@ export class UtilityModelService {
       if (!resp.ok) return { text: null, error: `openai_http_${resp.status}` };
       const json = (await resp.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
       };
       const text = json.choices?.[0]?.message?.content?.trim() ?? null;
-      return text ? { text, error: null } : { text: null, error: "empty_response" };
+      return text
+        ? {
+            text,
+            error: null,
+            inputTokens: json.usage?.prompt_tokens,
+            outputTokens: json.usage?.completion_tokens,
+          }
+        : { text: null, error: "empty_response" };
     } catch (err) {
       return { text: null, error: err instanceof Error ? err.message : "network_error" };
     }

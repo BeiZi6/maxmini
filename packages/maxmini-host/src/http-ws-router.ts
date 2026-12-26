@@ -7,11 +7,15 @@
  *   - Screen control contract proxy (`WS /ws/screen` with `epochId` geometry guard & `InputAckLane`)
  */
 
+import { exec as cpExec } from "node:child_process";
 import crypto from "node:crypto";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
+
+const execAsync = promisify(cpExec);
 import { WebSocketServer, WebSocket } from "ws";
 import {
   MAXMINI_BONJOUR_SERVICE_TYPE,
@@ -22,14 +26,19 @@ import {
   type AskQuestionnaireReplyAnswer,
   type AssignmentState,
   type BunnyEventFrame,
+  type HostTerminalExecResult,
   type PermissionDecision,
   type ReleaseTracksInfo,
   type ScreenInputAckFrame,
   type ScreenStatusFrame,
+  type ThinkingEffortPreference,
+  type UsageSummaryResponse,
   type WorkingStateKind,
 } from "../../../protocol/types.js";
+import { DecisionConfigError } from "./agent/decision-model-service.js";
 import { LiveBunnyHarnessRuntime } from "./agent/live-harness-runtime.js";
 import { AgentRuntimeConfigError } from "./agent/runtime-config.js";
+import { MagpieBridgeService, type MagpieBindResult } from "./magpie/magpie-bridge.js";
 import { AGENT_SETUP_PROMPT_VERSION, getAgentSetupPrompt, mintPairingBundle, runDoctor } from "./cli-commands.js";
 import type { MaxminiHostStore } from "./db/host-store.js";
 import { DynamicModuleError, DynamicModuleRegistry } from "./dynamic-modules.js";
@@ -80,6 +89,11 @@ export const HOST_CAPABILITIES: readonly string[] = [
   "screen.remote_desktop",
   "screen.single_window",
   "screen.privacy_curtain",
+  "magpie.auto_bridge",
+  "usage.t3_ledger",
+  "agent.effort_auto",
+  "agent.decision_model",
+  "terminal.exec_v1",
 ];
 
 const RING_BUFFER_CAPACITY = 4096;
@@ -99,6 +113,8 @@ export interface MaxminiHostServerOptions {
   minimaxHomeDir?: string;
   compatSkillDirs?: string[];
   agentRuntime?: LiveBunnyHarnessRuntime;
+  magpieBridge?: MagpieBridgeService;
+  allowMagpieDefaultPortProbe?: boolean;
   runtimeMode?: "live" | "contract";
   env?: Record<string, string | undefined>;
   allowLoopbackFetchForTests?: boolean;
@@ -124,6 +140,7 @@ export class MaxminiHostServer {
   readonly utilityModel: UtilityModelService;
   readonly searchRegistry: SearchPluginRegistry;
   readonly extensionRegistry: ExtensionRegistry;
+  readonly magpieBridge: MagpieBridgeService;
   readonly agentRuntime: LiveBunnyHarnessRuntime;
   readonly dynamicModules: DynamicModuleRegistry;
 
@@ -172,7 +189,15 @@ export class MaxminiHostServer {
     this.protocolVersion = options.protocolVersion ?? MAXMINI_PROTOCOL_VERSION;
     this.minClientProtocolVersion = options.minClientProtocolVersion ?? MAXMINI_MIN_CLIENT_PROTOCOL_VERSION;
     this.hostVersion = options.hostVersion ?? MAXMINI_HOST_VERSION;
-    this.utilityModel = options.utilityModel ?? new UtilityModelService({ hostStore: options.hostStore, env: options.env });
+    this.utilityModel =
+      options.utilityModel ??
+      new UtilityModelService({
+        hostStore: options.hostStore,
+        env: options.env,
+        onUsageRecorded: (sessionId) => {
+          this.publishEvent("bunny.usage.updated", { sessionId, sourceKind: "utility" });
+        },
+      });
     this.screenSupervisor = options.screenSupervisor;
     this.relayAgent = options.relayAgent;
     this.ownScreenSupervisor = Boolean(options.ownScreenSupervisor);
@@ -197,6 +222,12 @@ export class MaxminiHostServer {
         compatSkillDirs: options.compatSkillDirs,
         env: options.env,
       });
+    this.magpieBridge =
+      options.magpieBridge ??
+      new MagpieBridgeService({
+        env: options.env,
+        allowDefaultPortProbe: options.allowMagpieDefaultPortProbe ?? false,
+      });
     this.agentRuntime =
       options.agentRuntime ??
       new LiveBunnyHarnessRuntime({
@@ -205,6 +236,7 @@ export class MaxminiHostServer {
         outlet: this.outlet,
         searchRegistry: this.searchRegistry,
         extensionRegistry: this.extensionRegistry,
+        magpieBridge: this.magpieBridge,
         workspaceRoot: this.workspaceRoot,
         env: options.env,
         defaultMode: options.runtimeMode ?? "live",
@@ -278,6 +310,57 @@ export class MaxminiHostServer {
 
   get currentSeq(): number {
     return this.seq;
+  }
+
+  async probeAndBindMagpie(options?: { autoBind?: boolean; force?: boolean }): Promise<MagpieBindResult> {
+    const autoBind = options?.autoBind ?? true;
+    if (!autoBind) {
+      const status = await this.magpieBridge.probe();
+      this.publishEvent("bunny.magpie.status", { status });
+      return {
+        status,
+        boundPrimaryModel: null,
+        boundUtilityModel: null,
+        boundDecisionModel: null,
+        boundMcpSearch: false,
+      };
+    }
+    const res = await this.magpieBridge.probeAndBind({
+      runtimeConfigService: this.agentRuntime.configService,
+      utilityService: this.utilityModel,
+      decisionService: this.agentRuntime.decisionService,
+      searchRegistry: this.searchRegistry,
+      force: options?.force,
+    });
+    this.publishEvent("bunny.magpie.status", { status: res.status });
+    return res;
+  }
+
+  private resolveActiveModels(): string[] {
+    const list = new Set<string>();
+    const rtModel = this.agentRuntime.configService.getConfig().model.trim();
+    if (rtModel) list.add(rtModel);
+    for (const m of this.bridge.activeModels) {
+      if (m.trim()) list.add(m.trim());
+    }
+    const magpieStatus = this.magpieBridge.getStatus();
+    if (magpieStatus.online) {
+      for (const m of magpieStatus.models.slice(0, 12)) {
+        if (m.id.trim()) list.add(m.id.trim());
+      }
+    }
+    return [...list];
+  }
+
+  private buildUsageSummary(sessionId: string): UsageSummaryResponse {
+    const rtModel = this.agentRuntime.configService.getConfig().model.trim();
+    const modelMeta = rtModel ? this.magpieBridge.getModelMetadata(rtModel) : null;
+    const quotaPools = this.magpieBridge.readQuotaPools();
+    return this.hostStore.getUsageSummary({
+      sessionId,
+      quotaPools,
+      defaultContextLimit: modelMeta?.contextWindow ?? 0,
+    });
   }
 
   private createIosStreamAdapter(): OutboundChannelAdapter {
@@ -872,7 +955,12 @@ export class MaxminiHostServer {
             questionnaireReply: "/api/v1/bunny/questionnaires/:requestId/reply",
             artifacts: "/api/v1/bunny/artifacts",
             files: "/api/v1/host/files",
-            terminal: "/api/v1/host/terminal/sessions",
+            terminal: "/api/v1/host/terminal/exec",
+            terminalSessions: "/api/v1/host/terminal/sessions",
+            magpieStatus: "/api/v1/magpie/status",
+            magpieProbe: "/api/v1/magpie/probe",
+            usageSummary: "/api/v1/usage/summary",
+            agentDecision: "/api/v1/agent/decision",
             utilityConfig: "/api/v1/utility/config",
             utilityTest: "/api/v1/utility/test",
             utilityTitle: "/api/v1/utility/title",
@@ -972,8 +1060,11 @@ export class MaxminiHostServer {
           dynamicModules: this.dynamicModules.listModules(),
           mainSessionId: this.bridge.mainSessionId,
           permissionMode: this.bridge.permissionMode,
-          activeModels: this.bridge.activeModels,
+          activeModels: this.resolveActiveModels(),
           runtime: this.agentRuntime.getConfigView(),
+          decision: this.agentRuntime.getDecisionConfig(),
+          magpie: this.magpieBridge.getStatus(),
+          usageSummary: this.buildUsageSummary(this.bridge.mainSessionId),
           search: this.searchRegistry.getConfigView(),
           extensions: this.extensionRegistry.getSnapshot(),
           utilityModel: this.utilityModel.getConfigView(),
@@ -982,6 +1073,110 @@ export class MaxminiHostServer {
           pendingQuestionnaires: this.bridge.listPendingQuestionnaires(),
           cursorSeq: this.seq,
         });
+        return;
+      }
+
+      // Native Local Magpie Read-Only Bridge Routes (V3)
+      if (method === "GET" && pathname === "/api/v1/magpie/status") {
+        this.sendJson(res, 200, this.magpieBridge.getStatus());
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/magpie/probe") {
+        const body = await this.readJsonBody(req);
+        const autoBind = body.autoBind !== false;
+        const force = body.force === true;
+        const result = await this.probeAndBindMagpie({ autoBind, force });
+        this.sendJson(res, 200, {
+          ...result,
+          runtime: this.agentRuntime.getConfigView(),
+          utilityModel: this.utilityModel.getConfigView(),
+          decision: this.agentRuntime.getDecisionConfig(),
+        });
+        return;
+      }
+
+      // T3-Style Usage & Quota Summary Route (V3)
+      if (method === "GET" && pathname === "/api/v1/usage/summary") {
+        const sessionId = url.searchParams.get("sessionId")?.trim() || this.bridge.mainSessionId;
+        this.sendJson(res, 200, this.buildUsageSummary(sessionId));
+        return;
+      }
+
+      // Decision Model Config Routes (V3)
+      if (method === "GET" && pathname === "/api/v1/agent/decision") {
+        this.sendJson(res, 200, this.agentRuntime.getDecisionConfig());
+        return;
+      }
+
+      if (method === "PUT" && pathname === "/api/v1/agent/decision") {
+        const body = await this.readJsonBody(req);
+        const updated = this.agentRuntime.updateDecisionConfig(body);
+        this.sendJson(res, 200, updated);
+        return;
+      }
+
+      // Bounded Workspace Host Terminal Exec (V3 · replaces empty stub)
+      if (method === "POST" && pathname === "/api/v1/host/terminal/exec") {
+        const body = await this.readJsonBody(req);
+        const command = typeof body.command === "string" ? body.command.trim() : "";
+        if (!command) {
+          this.sendJson(res, 400, { error: "command_required" });
+          return;
+        }
+        if (/(?:\brm\s+-rf\s+\/(?:\s|$)|\bformat\s+[a-z]:|\bshutdown\b|\bmkfs\b)/i.test(command)) {
+          this.sendJson(res, 403, { error: "dangerous_command_blocked" });
+          return;
+        }
+        const relCwd = typeof body.cwd === "string" ? body.cwd.trim() : "";
+        const rootAbs = path.resolve(this.workspaceRoot);
+        const targetCwd = relCwd ? path.resolve(rootAbs, relCwd) : rootAbs;
+        if (!targetCwd.startsWith(rootAbs) || !fs.existsSync(targetCwd)) {
+          this.sendJson(res, 403, { error: "cwd_outside_workspace_or_missing" });
+          return;
+        }
+        const timeoutMs = Math.min(30_000, Math.max(1000, Number(body.timeoutMs ?? 15_000) || 15_000));
+        const started = Date.now();
+        const MAX_CAP = 32_768;
+        try {
+          const { stdout, stderr } = await execAsync(command, {
+            cwd: targetCwd,
+            timeout: timeoutMs,
+            maxBuffer: MAX_CAP * 4,
+            windowsHide: true,
+          });
+          const outStr = String(stdout ?? "");
+          const errStr = String(stderr ?? "");
+          const truncated = outStr.length > MAX_CAP || errStr.length > MAX_CAP;
+          const payload: HostTerminalExecResult = {
+            ok: true,
+            command,
+            cwd: targetCwd,
+            exitCode: 0,
+            stdout: outStr.slice(0, MAX_CAP),
+            stderr: errStr.slice(0, MAX_CAP),
+            timedOut: false,
+            truncated,
+            durationMs: Math.max(0, Date.now() - started),
+          };
+          this.sendJson(res, 200, payload);
+        } catch (err) {
+          const e = err as { code?: number | string; killed?: boolean; stdout?: string; stderr?: string; message?: string };
+          const outStr = String(e.stdout ?? "");
+          const errStr = String(e.stderr ?? e.message ?? "");
+          const payload: HostTerminalExecResult = {
+            ok: false,
+            command,
+            cwd: targetCwd,
+            exitCode: typeof e.code === "number" ? e.code : 1,
+            stdout: outStr.slice(0, MAX_CAP),
+            stderr: errStr.slice(0, MAX_CAP),
+            timedOut: Boolean(e.killed),
+            truncated: outStr.length > MAX_CAP || errStr.length > MAX_CAP,
+            durationMs: Math.max(0, Date.now() - started),
+          };
+          this.sendJson(res, 200, payload);
+        }
         return;
       }
 
@@ -1472,6 +1667,8 @@ export class MaxminiHostServer {
             turnId: result.turnId,
             text,
             spaceId: typeof body.spaceId === "string" ? body.spaceId : undefined,
+            effort: typeof body.effort === "string" ? (body.effort as ThinkingEffortPreference) : undefined,
+            attachmentCount: Array.isArray(body.attachments) ? body.attachments.length : 0,
           });
           const responsePayload = {
             accepted: true,
@@ -1565,6 +1762,13 @@ export class MaxminiHostServer {
       if (err instanceof UtilityConfigValidationError) {
         this.sendJson(res, 400, {
           error: "utility_validation_error",
+          message: err.message,
+        });
+        return;
+      }
+      if (err instanceof DecisionConfigError) {
+        this.sendJson(res, err.statusCode, {
+          error: "DECISION_CONFIG_INVALID",
           message: err.message,
         });
         return;

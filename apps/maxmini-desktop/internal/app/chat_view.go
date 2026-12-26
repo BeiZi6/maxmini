@@ -88,15 +88,68 @@ func (a *App) viewChatPane(c *ui.Context, p Palette) {
 	})
 }
 
+func effortLabelZH(tier string) string {
+	switch tier {
+	case "auto":
+		return "自动 (Auto)"
+	case "off":
+		return "关闭"
+	case "on":
+		return "开启"
+	case "minimal":
+		return "最低"
+	case "low":
+		return "低"
+	case "medium":
+		return "中"
+	case "high":
+		return "高"
+	case "xhigh":
+		return "超高"
+	default:
+		return tier
+	}
+}
+
+func effortPillShortLabel(pref string) string {
+	if pref == "" || pref == "auto" {
+		return "Auto"
+	}
+	return effortLabelZH(pref)
+}
+
+func (a *App) supportedEffortsForUI() ([]string, bool) {
+	cap := a.runtimeCfg.EffortCapability
+	if cap == nil {
+		return []string{"off", "low", "medium", "high"}, true
+	}
+	if !cap.SupportsEffortControl || cap.Kind == "fixed_only" || len(cap.SupportedEfforts) == 0 {
+		return nil, false
+	}
+	return cap.SupportedEfforts, true
+}
+
 func (a *App) viewEmptyChatHero(c *ui.Context, p Palette) {
+	svc := c.Services()
 	ui.Column(c).Fill().Center().Padding(32).Gap(12).Children(func() {
 		if bm := a.ensureAvatarBitmap(); bm != nil {
 			ui.Box(c).Padding(3).Radius(32).Background(p.Card).Border(1, p.Border).Shadow(0, 6, 20, -4, p.CardShadow).Children(func() {
 				ui.Image(c, bm).Size(56, 56).Radius(28)
 			})
 		}
-		ui.Text(c, "Sunny is ready").FontSize(19).FontWeight(600).TextColor(p.Foreground)
-		ui.Text(c, "Ask anything, coordinate agents, or pair your iPhone for remote desktop.").FontSize(13).TextColor(p.MutedFg)
+		ui.Text(c, "Sunny").FontSize(19).FontWeight(600).TextColor(p.Foreground)
+		sub := "已连接本机宿主机"
+		if a.runtimeCfg.Model != "" {
+			sub = "已连接 · " + a.runtimeCfg.Model
+		} else if !a.magpieStatus.Online && !a.runtimeCfg.Ready {
+			sub = "尚未绑定模型线路"
+		}
+		ui.Text(c, sub).FontSize(13).TextColor(p.MutedFg)
+		if a.runtimeCfg.Model == "" && !a.magpieStatus.Online {
+			if solidPillButton(c, "empty-copy-agent-cfg", "复制 Agent 自动配置指令", false, false, p).Clicked() {
+				a.copyAgentConfigPrompt(svc)
+			}
+		}
 	})
 }
 
@@ -149,13 +202,20 @@ func (a *App) viewChatMessageRow(c *ui.Context, p Palette, msg hostclient.ChatMe
 					}
 					ui.Text(c, "Sunny").FontSize(12.5).FontWeight(600).TextColor(p.Foreground)
 					if msg.Streaming {
-						statusTag(c, "Streaming", p.SecondaryFg, p.Secondary)
+						lbl := "思考中…"
+						if msg.ToolProgress != "" {
+							lbl = msg.ToolProgress
+						}
+						statusTag(c, lbl, p.SecondaryFg, p.Secondary)
 					}
 					ui.Spacer(c)
 					if !msg.Streaming {
 						a.viewCopyMarkdownButton(c, p, msg.ID, content)
 					}
 				})
+				if msg.ThinkingText != "" || msg.EffortResolved != "" {
+					a.viewThinkingDisclosure(c, p, msg)
+				}
 				ui.Box(c).FillWidth().PaddingStart(30).Children(func() {
 					if msg.Streaming {
 						markdown.Stream(c, content, &a.mdOpts)
@@ -165,6 +225,61 @@ func (a *App) viewChatMessageRow(c *ui.Context, p Palette, msg hostclient.ChatMe
 				})
 			})
 		})
+	})
+}
+
+func (a *App) viewThinkingDisclosure(c *ui.Context, p Palette, msg hostclient.ChatMessage) {
+	if a.thinkingExpanded == nil {
+		a.thinkingExpanded = map[string]bool{}
+	}
+	open := a.thinkingExpanded[msg.ID]
+	title := "思考过程"
+	if msg.Streaming {
+		title = "思考中"
+	}
+	if msg.EffortResolved != "" {
+		resZH := effortLabelZH(msg.EffortResolved)
+		if msg.EffortMode == "auto" {
+			if msg.Streaming {
+				title = fmt.Sprintf("思考中 · Auto (%s)", resZH)
+			} else {
+				title = fmt.Sprintf("思考过程 · Auto · %s", resZH)
+			}
+		} else {
+			title = fmt.Sprintf("%s · %s", title, resZH)
+		}
+	}
+	ui.Column(c.Key("think-box-"+msg.ID)).FillWidth().PaddingStart(30).Gap(6).Children(func() {
+		header := ui.Row(c.Key("think-toggle-"+msg.ID)).PaddingX(10).PaddingY(5).Radius(8).Background(p.RecessedWell).Border(1, p.Hairline).AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
+		if header.Hovered() {
+			header.Background(p.HoverFill)
+		}
+		if header.Clicked() {
+			a.thinkingExpanded[msg.ID] = !open
+		}
+		header.Children(func() {
+			ui.Box(c).Size(12, 12).Draw(func(pt *ui.Painter, r ui.Rect) {
+				if open {
+					drawIconChevronDown(pt, r, p.MutedFg)
+				} else {
+					drawIconChevronRight(pt, r, p.MutedFg)
+				}
+			})
+			ui.Text(c, title).FontSize(11.5).FontWeight(500).TextColor(p.SecondaryFg)
+			if open && msg.EffortReason != "" {
+				ui.Spacer(c)
+				meta := "智能判档 · " + msg.EffortReason
+				if msg.EffortLatencyMs > 0 {
+					meta = fmt.Sprintf("%s · %dms", meta, msg.EffortLatencyMs)
+				}
+				ui.Text(c, meta).FontSize(10.5).TextColor(p.MutedFg)
+			}
+		})
+		if open && msg.ThinkingText != "" {
+			ui.Box(c).FillWidth().Padding(10, 12).Radius(9).Background(p.RecessedWell).Border(1, p.Hairline).Children(func() {
+				ui.Text(c, msg.ThinkingText).FontSize(12).TextColor(p.MutedFg)
+			})
+		}
 	})
 }
 
@@ -371,14 +486,14 @@ func (a *App) viewComposerDock(c *ui.Context, p Palette) {
 
 			ui.TextAreaBase(c.Key("chat-composer"), &a.draftText).
 				Bind(&a.chatInputHandle).
-				Label("Message Sunny").
+				Label("向 Sunny 发消息").
 				FillWidth().
 				MinHeight(42).
 				MaxHeight(120).
 				FontSize(13.5).
 				TextColor(p.Foreground).
 				PlaceholderColor(p.MutedFg).
-				Placeholder("Message Sunny...  (Ctrl+V pastes native Markdown · drop files to attach)").
+				Placeholder("向 Sunny 发消息…  (Ctrl+V 粘贴 Markdown · 支持拖入文件)").
 				OnTextKey(func(k ui.TextKey) bool {
 					if k.Key != ui.KeyV || k.Mods != ui.Cmd || k.Composing() {
 						return false
@@ -426,8 +541,56 @@ func (a *App) viewComposerDock(c *ui.Context, p Palette) {
 					drawIconWand(pt, ui.Rect{X: r.X + 7, Y: r.Y + 7, W: 16, H: 16}, col)
 				})
 
+				// Auto thinking effort selector capsule (hidden for fixed_only models)
+				if supported, ok := a.supportedEffortsForUI(); ok {
+					curPref := a.selectedEffort
+					if curPref == "" {
+						curPref = "auto"
+					}
+					effBtn := ui.Row(c.Key("btn-effort-capsule")).Height(26).PaddingX(9).Radius(8).Background(p.RecessedWell).Border(1, p.Border).AlignItems(ui.Center).Gap(5).Cursor(ui.CursorPointer).Tooltip("思考强度（默认 Auto 智能判档）")
+					if effBtn.Hovered() || a.effortMenuOpen {
+						effBtn.Background(p.HoverFill)
+					}
+					if effBtn.Clicked() {
+						a.effortMenuOpen = !a.effortMenuOpen
+					}
+					effBtn.Children(func() {
+						ui.Box(c).Size(11, 11).Draw(func(pt *ui.Painter, r ui.Rect) {
+							drawIconSparkle(pt, r, p.SecondaryFg)
+						})
+						ui.Text(c, effortPillShortLabel(curPref)).FontSize(11.5).FontWeight(500).TextColor(p.SecondaryFg).NoWrap()
+					})
+					if a.effortMenuOpen {
+						options := append([]string{"auto"}, supported...)
+						ui.Row(c.Key("effort-picker-row")).Padding(2).Radius(8).Background(p.RecessedWell).Border(1, p.Border).Gap(2).AlignItems(ui.Center).Children(func() {
+							for _, opt := range options {
+								sel := curPref == opt
+								lbl := effortLabelZH(opt)
+								if opt == "auto" {
+									lbl = "Auto"
+								}
+								itemBtn := ui.Box(c.Key("eff-opt-"+opt)).PaddingX(7).PaddingY(3).Radius(6).Cursor(ui.CursorPointer)
+								tc := p.MutedFg
+								if sel {
+									itemBtn.Background(p.Card).Border(1, p.Hairline)
+									tc = p.Foreground
+								} else if itemBtn.Hovered() {
+									itemBtn.Background(p.HoverFill)
+									tc = p.Foreground
+								}
+								if itemBtn.Clicked() {
+									a.selectedEffort = opt
+									a.effortMenuOpen = false
+								}
+								itemBtn.Children(func() {
+									ui.Text(c, lbl).FontSize(11).FontWeight(500).TextColor(tc).NoWrap()
+								})
+							}
+						})
+					}
+				}
+
 				ui.Spacer(c)
-				ui.Text(c, "Direct · Loopback").FontSize(11).TextColor(p.MutedFg)
 
 				// Alma circular send button using achromatic Primary / PrimaryFg
 				canSend := strings.TrimSpace(a.draftText) != ""
@@ -478,12 +641,16 @@ func (a *App) sendCurrentDraft() {
 	a.chatList.FollowEnd = true
 	a.chatList.ScrollToEnd()
 
+	effort := a.selectedEffort
+	if effort == "" {
+		effort = "auto"
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		if err := a.client.SendMessage(ctx, sessionID, spaceID, clientMsgID, text, att); err != nil {
+		if err := a.client.SendMessageWithEffort(ctx, sessionID, spaceID, clientMsgID, text, effort, att); err != nil {
 			a.runOnUI(func() {
-				a.setToast("Send failed: " + err.Error())
+				a.setToast("发送失败：" + err.Error())
 			})
 		}
 	}()

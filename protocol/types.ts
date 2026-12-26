@@ -222,6 +222,11 @@ export interface BunnyEventFrame<TPayload = Record<string, unknown>> {
     | "bunny.thread.title_updated"
     | "bunny.utility.config_updated"
     | "bunny.dynamic.modules_updated"
+    | "bunny.turn.thinking_delta"
+    | "bunny.turn.tool_progress"
+    | "bunny.turn.effort_decided"
+    | "bunny.usage.updated"
+    | "bunny.magpie.status"
     | (string & {});
   idempotencyKey?: string;
   payload: TPayload;
@@ -624,6 +629,55 @@ export type AgentApiFormat =
   | "anthropic-messages"
   | "google-generate";
 
+export type ThinkingEffortPreference = "auto" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+
+export type ResolvedModelEffort = "off" | "on" | "minimal" | "low" | "medium" | "high" | "xhigh";
+
+export type ModelEffortCapabilityKind = "multi_tier" | "binary" | "fixed_only";
+
+export interface ModelEffortCapability {
+  kind: ModelEffortCapabilityKind;
+  supportedEfforts: ResolvedModelEffort[];
+  supportsEffortControl: boolean;
+  defaultEffort: ThinkingEffortPreference;
+}
+
+export interface DecisionModelConfig {
+  enabled: boolean;
+  provider: AgentModelProvider;
+  apiFormat: AgentApiFormat;
+  model: string;
+  baseUrl: string | null;
+  apiKeyEnvVar: string;
+  allowKeylessLocalBaseUrl: boolean;
+  timeoutMs: number;
+  updatedAtMs: number;
+}
+
+export type DecisionEffortSource =
+  | "manual"
+  | "fixed-model"
+  | "fast-rule"
+  | "session-continuity"
+  | "cache"
+  | "decision-model"
+  | "heuristic-fallback";
+
+export interface DecisionModelResult {
+  mode: ThinkingEffortPreference;
+  wantedEffort: ResolvedModelEffort | null;
+  resolvedEffort: ResolvedModelEffort | null;
+  source: DecisionEffortSource;
+  decisionModel: string | null;
+  latencyMs: number;
+  reason: string;
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+  };
+}
+
 export interface AgentRuntimeConfig {
   mode: AgentRuntimeMode;
   provider: AgentModelProvider;
@@ -635,6 +689,7 @@ export interface AgentRuntimeConfig {
   maxTurns: number;
   timeoutMs: number;
   permissionMode: "default" | "strict" | "auto-read";
+  effort?: ThinkingEffortPreference;
   updatedAtMs: number;
 }
 
@@ -644,6 +699,7 @@ export interface AgentRuntimeConfigView extends AgentRuntimeConfig {
   ready: boolean;
   missingReason?: string;
   loadedTools: string[];
+  effortCapability?: ModelEffortCapability;
   upstreamHarness: {
     repo: string;
     tag: string;
@@ -1004,4 +1060,123 @@ export interface PlainRelayScreenControlFrame {
 export interface PlainRelayScreenCloseFrame {
   kind: "screen_close";
   reason?: string;
+}
+
+// ============================================================================
+// V3 Native Local Magpie Bridge & T3-Style Usage/Quota Ledger Contracts
+// ============================================================================
+
+export interface MagpieModelInfo {
+  id: string;
+  displayName: string;
+  ownedBy?: string;
+  contextWindow: number;
+  reasoning?: boolean;
+  reasoningLevels?: string[];
+  pricing?: {
+    prompt?: number;
+    completion?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+  };
+}
+
+export interface MagpieBridgeStatus {
+  detected: boolean;
+  online: boolean;
+  configDirFound: boolean;
+  endpoint: string | null;
+  version: string | null;
+  hostName: string | null;
+  routedPrimaryModel: string | null;
+  routedUtilityModel: string | null;
+  routedDecisionModel: string | null;
+  mcpSearchReady: boolean;
+  mcpSearchUrl: string | null;
+  modelCount: number;
+  models: MagpieModelInfo[];
+  checkedAtMs: number;
+  error?: string;
+}
+
+export type UsageSourceKind = "chat" | "utility" | "subtask" | "decision";
+
+export interface UsageEventRecord {
+  eventId: string;
+  tsMs: number;
+  dayKey: string;
+  sessionId: string;
+  spaceId: string | null;
+  turnId: string | null;
+  sourceKind: UsageSourceKind;
+  provider: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  estimatedCostUsd: number;
+  contextFillTokens: number;
+  contextWindowLimit: number;
+  latencyMs: number;
+  estimated?: boolean;
+}
+
+export interface UsageWindowAggregate {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+  turns: number;
+}
+
+export interface QuotaPoolSummary {
+  id: string;
+  provider: string;
+  label: string;
+  plan?: string | null;
+  balance?: string | null;
+  remainingPercent: number;
+  usedPercent: number;
+  resetsAt?: string | null;
+  resetInSeconds?: number | null;
+}
+
+export interface UsageModelBreakdown {
+  model: string;
+  provider: string;
+  totalTokens: number;
+  estimatedCostUsd: number;
+  sharePercent: number;
+}
+
+export interface UsageSummaryResponse {
+  sessionContext: {
+    sessionId: string;
+    usedTokens: number;
+    limitTokens: number;
+    fillPercent: number;
+  };
+  quotaPools: QuotaPoolSummary[];
+  windows: {
+    today: UsageWindowAggregate;
+    week: UsageWindowAggregate;
+    days30: UsageWindowAggregate;
+  };
+  byModel: UsageModelBreakdown[];
+  updatedAtMs: number;
+}
+
+export interface HostTerminalExecResult {
+  ok: boolean;
+  command: string;
+  cwd: string;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  truncated: boolean;
+  durationMs: number;
 }

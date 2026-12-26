@@ -15,6 +15,7 @@ apps/maxmini-desktop/*.exe
 apps/maxmini-desktop/*.zip
 .desktop-ui-shots/
 .desktop-ui-shots-v2/
+.desktop-ui-shots-v3/
 .ui-audit-v2/
 
 # Local runtime & SQLite databases

@@ -36,7 +36,8 @@ func main() {
 	smokeCycleFile := flag.String("smoke-metrics-out", "", "Internal automated smoke-test metrics JSON output path")
 	smokeCycles := flag.Int("smoke-tray-cycles", 0, "Internal automated open->close-to-tray->reopen cycle count")
 	smokeControlDir := flag.String("smoke-control-dir", "", "Internal automated smoke-test control directory")
-	showcase := flag.Bool("showcase", false, "Seed realistic bilingual showcase data in isolated visual audit mode")
+	showcase := flag.Bool("showcase", false, "Seed visual audit fixture data in isolated visual audit mode")
+	uiAuditFixture := flag.Bool("ui-audit-fixture", false, "Seed isolated UI audit fixture data (never enabled in normal startup)")
 	flag.Parse()
 
 	// Detached Layer 2 crash-rollback watchdog mode (<5 MB, no GUI)
@@ -152,8 +153,12 @@ func main() {
 		HostOrigin:      sup.Origin(),
 		DesktopVersion:  app.DesktopVersion,
 		ManifestURL:     *manifestURL,
-		AvatarPNG:       embeddedAvatarPNG,
-		TrayPNG:         embeddedTrayPNG,
+		AvatarPNG:               embeddedAvatarPNG,
+		TrayPNG:                 embeddedTrayPNG,
+		SunnyNavDarkActivePNG:   embeddedSunnyNavDarkActivePNG,
+		SunnyNavDarkInactivePNG: embeddedSunnyNavDarkInactivePNG,
+		SunnyNavLightActivePNG:  embeddedSunnyNavLightActivePNG,
+		SunnyNavLightInactivePNG: embeddedSunnyNavLightInactivePNG,
 		Guard:           guard,
 		Supervisor:      sup,
 		ScreenServer:    embScreen,
@@ -191,12 +196,13 @@ func main() {
 				_, _ = hotupdate.CommitPendingUpgrade(baseDir)
 				go hotupdate.CleanupOldLeftovers(exeDir, 10*time.Minute)
 			}
-			if !*showcase {
+			auditMode := *showcase || *uiAuditFixture
+			if !auditMode {
 				desktopApp.StartBackgroundSync()
 			}
 		}()
 
-		if *showcase {
+		if *showcase || *uiAuditFixture {
 			desktopApp.SeedShowcaseData()
 		}
 		_ = desktopApp.SetupTray()
@@ -304,6 +310,14 @@ func runSmokeController(a *app.App, sup *sidecar.Supervisor, dir string, quit fu
 			a.SetLightMode(false)
 			a.RefreshFrame()
 			_ = os.WriteFile(ackPath, []byte("theme=dark"), 0o644)
+		case "usage:open":
+			a.SetUsagePopoverOpen(true)
+			a.RefreshFrame()
+			_ = os.WriteFile(ackPath, []byte("usage=open"), 0o644)
+		case "usage:close":
+			a.SetUsagePopoverOpen(false)
+			a.RefreshFrame()
+			_ = os.WriteFile(ackPath, []byte("usage=close"), 0o644)
 		case "quit":
 			_ = os.WriteFile(ackPath, []byte("quitting"), 0o644)
 			quit()

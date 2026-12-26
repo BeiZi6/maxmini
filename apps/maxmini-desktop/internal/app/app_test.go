@@ -84,8 +84,8 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 	if _, ok := tester.Find("Sunny Desktop · 3"); !ok {
 		t.Fatalf("expected Workbench card 'Sunny Desktop · 3' to render")
 	}
-	if _, ok := tester.Find("Ended · 1"); !ok {
-		t.Fatalf("expected Ended collapsible 'Ended · 1' to render")
+	if _, ok := tester.Find("已结束 · 1"); !ok {
+		t.Fatalf("expected Ended collapsible '已结束 · 1' to render")
 	}
 	if _, ok := tester.Find("Allow Once"); !ok {
 		t.Fatalf("expected inline ApprovalCard 'Allow Once' button to render")
@@ -108,20 +108,23 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 	a.handleSmartScrollDown()
 	tester.Frame()
 
-	for _, tabLabel := range []string{"Pairing", "Settings", "Updates", "Sunny"} {
+	for _, tabLabel := range []string{"配对", "设置", "更新", "Sunny"} {
 		if err := tester.Click(tabLabel); err != nil {
 			t.Fatalf("Click tab %q: %v", tabLabel, err)
 		}
 		tester.Frame()
 	}
 
-	_ = tester.Click("Settings")
+	_ = tester.Click("设置")
 	tester.Frame()
-	if _, ok := tester.Find("Future Telemetry"); !ok {
-		t.Fatalf("expected Dynamic Module 'Future Telemetry' to render")
+	if _, ok := tester.Find("本机 Magpie 与模型托管"); !ok {
+		t.Fatalf("expected Magpie model hosting card to render in Settings")
 	}
-	if _, ok := tester.Find("Future Slider"); !ok {
-		t.Fatalf("expected unknown future field 'Future Slider' to render without crashing")
+	if _, ok := tester.Find("复制 Agent 自动配置指令"); !ok {
+		t.Fatalf("expected Agent auto-config prompt button in Settings")
+	}
+	if _, ok := tester.Find("Dynamic Host Modules"); ok {
+		t.Fatalf("legacy Dynamic Host Modules debug card must be removed in V3")
 	}
 
 	// Test Light / Dark theme toggle cleanly
@@ -192,23 +195,23 @@ func TestFullMarkdownIconOnlyOptimizeAndDeviceRevocationUI(t *testing.T) {
 		t.Fatalf("expected display math TeX block to render in Sunny message")
 	}
 
-	// Switch to Pairing Center and verify device whitelist & Revoke button
-	if err := tester.Click("Pairing"); err != nil {
-		t.Fatalf("Click Pairing: %v", err)
+	// Switch to Pairing Center and verify device whitelist & 移除 button
+	if err := tester.Click("配对"); err != nil {
+		t.Fatalf("Click 配对: %v", err)
 	}
 	tester.Frame()
-	if _, ok := tester.Find("Paired Devices (Whitelist)"); !ok {
-		t.Fatalf("expected Paired Devices (Whitelist) card to render")
+	if _, ok := tester.Find("已授权设备"); !ok {
+		t.Fatalf("expected 已授权设备 card to render")
 	}
 	if _, ok := tester.Find("Sunny's iPhone 17 Pro"); !ok {
 		t.Fatalf("expected paired device name to render")
 	}
-	if err := tester.Click("Revoke"); err != nil {
-		t.Fatalf("Click Revoke: %v", err)
+	if err := tester.Click("移除"); err != nil {
+		t.Fatalf("Click 移除: %v", err)
 	}
 	tester.Frame()
-	if _, ok := tester.Find("Revoked"); !ok {
-		t.Fatalf("expected device status badge to update to Revoked immediately")
+	if _, ok := tester.Find("已吊销"); !ok {
+		t.Fatalf("expected device status badge to update to 已吊销 immediately")
 	}
 }
 
@@ -225,11 +228,14 @@ func TestSunnyBrandingInDesktopUI(t *testing.T) {
 	tester := ui.NewTester(a.View, 1200, 800)
 	tester.Frame()
 
-	if _, ok := tester.Find("Sunny v0.2.6"); !ok {
-		t.Fatalf("expected sidebar footer to display 'Sunny v0.2.6'")
+	if _, ok := tester.Find("Sunny 工作台"); !ok {
+		t.Fatalf("expected sidebar header to display 'Sunny 工作台'")
 	}
-	if _, ok := tester.Find("Maxmini v0.2.6"); ok {
-		t.Fatalf("unexpected legacy 'Maxmini' label in sidebar footer")
+	if _, ok := tester.Find("Sunny v0.2.6"); ok {
+		t.Fatalf("version clutter must not appear in V3 sidebar footer")
+	}
+	if _, ok := tester.Find("Maxmini"); ok {
+		t.Fatalf("unexpected legacy 'Maxmini' label in desktop UI")
 	}
 }
 
@@ -257,7 +263,7 @@ func TestChatComposerCtrlVDispatchesNativeMarkdownPaste(t *testing.T) {
 	tester.Frame()
 
 	// Focus the real chat composer widget via click
-	if err := tester.Click("Message Sunny"); err != nil {
+	if err := tester.Click("向 Sunny 发消息"); err != nil {
 		t.Fatalf("Click chat composer: %v", err)
 	}
 	tester.Type("Prefix: ")
@@ -283,7 +289,7 @@ func TestChatComposerCtrlVDispatchesNativeMarkdownPaste(t *testing.T) {
 	// 2. Dispatch real Cmd/Ctrl+V with plain Markdown (no semantic HTML) -> must fall back safely & preserve raw Markdown
 	a.draftText = ""
 	tester.Frame()
-	if err := tester.Click("Message Sunny"); err != nil {
+	if err := tester.Click("向 Sunny 发消息"); err != nil {
 		t.Fatalf("Click chat composer (second pass): %v", err)
 	}
 	activeHTML = "<!--StartFragment--><div style=\"color:#ccc\"><span># Raw MD</span></div><!--EndFragment-->"
@@ -307,7 +313,53 @@ func TestResolveDisplayLanLabelPrefersRealLanOverLoopbackAndWildcard(t *testing.
 	if got := resolveDisplayLanLabel("127.0.0.1:18788", "192.168.0.115:18788"); got != "LAN Direct · http://192.168.0.115:18788" {
 		t.Fatalf("expected health real LAN IP to override loopback bundle LAN, got %q", got)
 	}
-	if got := resolveDisplayLanLabel("0.0.0.0:18788", ""); got != "LAN Direct · Detecting local network address…" {
+	if got := resolveDisplayLanLabel("0.0.0.0:18788", ""); got != "LAN Direct · 正在探测局域网地址…" {
 		t.Fatalf("expected wildcard 0.0.0.0 to never be displayed, got %q", got)
+	}
+}
+
+func TestV3ZeroPresetUsagePopoverAndAutoEffortUI(t *testing.T) {
+	a := New(Config{
+		HostOrigin:     "http://127.0.0.1:1",
+		DesktopVersion: "0.2.6",
+		AllowAutoStart: false,
+	})
+	// 1. Fresh app must start 100% zero-preset clean with effort=auto
+	if len(a.messages) != 0 || len(a.workbench.InProgress) != 0 {
+		t.Fatalf("expected zero-preset initial state, got %d messages and %d spaces", len(a.messages), len(a.workbench.InProgress))
+	}
+	if a.selectedEffort != "auto" || a.activeSessionID != "mvs_sunny_root" {
+		t.Fatalf("expected selectedEffort=auto & activeSessionID=mvs_sunny_root, got %q / %q", a.selectedEffort, a.activeSessionID)
+	}
+
+	// 2. Seed isolated audit fixture and verify V3 Usage popover, Auto Effort badge, and clean Update page
+	a.SeedShowcaseData()
+	a.SetUsagePopoverOpen(true)
+	tester := ui.NewTester(a.View, 1280, 820)
+	tester.Frame()
+	if _, ok := tester.Find("额度与用量"); !ok {
+		t.Fatalf("expected T3 Code usage popover to render")
+	}
+	if _, ok := tester.Find("Antigravity · Claude & GPT"); !ok {
+		t.Fatalf("expected Magpie quota pool label to render")
+	}
+	if _, ok := tester.Find("思考过程 · Auto · 高"); !ok {
+		t.Fatalf("expected Auto effort thinking header badge to render")
+	}
+	if _, ok := tester.Find("Auto"); !ok {
+		t.Fatalf("expected Auto effort capsule in composer")
+	}
+
+	// 3. Verify Update page has zero Layer 1 / Layer 2 technical clutter
+	a.SetUsagePopoverOpen(false)
+	if err := tester.Click("更新"); err != nil {
+		t.Fatalf("Click 更新: %v", err)
+	}
+	tester.Frame()
+	if _, ok := tester.Find("软件更新"); !ok {
+		t.Fatalf("expected 软件更新 title")
+	}
+	if _, ok := tester.Find("Layer 1"); ok {
+		t.Fatalf("Layer 1 technical blurb must be removed in V3")
 	}
 }

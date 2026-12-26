@@ -99,6 +99,10 @@ func (c *Client) GetMessages(ctx context.Context, sessionID string) ([]ChatMessa
 }
 
 func (c *Client) SendMessage(ctx context.Context, sessionID, spaceID, clientMsgID, text string, attachments []string) error {
+	return c.SendMessageWithEffort(ctx, sessionID, spaceID, clientMsgID, text, "auto", attachments)
+}
+
+func (c *Client) SendMessageWithEffort(ctx context.Context, sessionID, spaceID, clientMsgID, text, effort string, attachments []string) error {
 	att := make([]map[string]string, 0, len(attachments))
 	for _, a := range attachments {
 		att = append(att, map[string]string{"name": a})
@@ -106,6 +110,9 @@ func (c *Client) SendMessage(ctx context.Context, sessionID, spaceID, clientMsgI
 	payload := map[string]any{
 		"clientMsgId": clientMsgID,
 		"text":        text,
+	}
+	if effort != "" {
+		payload["effort"] = effort
 	}
 	if spaceID != "" {
 		payload["spaceId"] = spaceID
@@ -211,4 +218,35 @@ func (c *Client) GetPairedDevices(ctx context.Context) (PairedDevicesResponse, e
 
 func (c *Client) RevokePairedDevice(ctx context.Context, clientDeviceID string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/devices/"+url.PathEscape(clientDeviceID)+"/revoke", map[string]any{}, nil)
+}
+
+func (c *Client) GetBootstrap(ctx context.Context) (BootstrapResponse, error) {
+	var out BootstrapResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/bunny/bootstrap", nil, &out)
+	return out, err
+}
+
+func (c *Client) GetMagpieStatus(ctx context.Context) (MagpieBridgeStatus, error) {
+	var out MagpieBridgeStatus
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/magpie/status", nil, &out)
+	return out, err
+}
+
+func (c *Client) ProbeMagpie(ctx context.Context, autoBind, force bool) (MagpieProbeResponse, error) {
+	var out MagpieProbeResponse
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/magpie/probe", map[string]any{
+		"autoBind": autoBind,
+		"force":    force,
+	}, &out)
+	return out, err
+}
+
+func (c *Client) GetUsageSummary(ctx context.Context, sessionID string) (UsageSummaryResponse, error) {
+	var out UsageSummaryResponse
+	p := "/api/v1/usage/summary"
+	if sessionID != "" {
+		p += "?sessionId=" + url.QueryEscape(sessionID)
+	}
+	err := c.doJSON(ctx, http.MethodGet, p, nil, &out)
+	return out, err
 }

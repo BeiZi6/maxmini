@@ -139,6 +139,10 @@ func (a *App) onWindowDestroyedToTray() {
 	}
 	// Release decoded avatar/QR pointers and old window ListState references so GC reclaims them
 	a.avatarBM = nil
+	a.sunnyNavDarkActiveBM = nil
+	a.sunnyNavDarkInactBM = nil
+	a.sunnyNavLightActiveBM = nil
+	a.sunnyNavLightInactBM = nil
 	a.qrBM = nil
 	a.qrURI = ""
 	a.chatList = ui.ListState{FollowEnd: true}

@@ -13,7 +13,7 @@ func (a *App) SetupTray() error {
 	}
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		Icon:    a.cfg.TrayPNG,
-		ToolTip: "Sunny (Standby)",
+		ToolTip: "Sunny（后台运行中）",
 	})
 	if err != nil {
 		return err
@@ -30,9 +30,9 @@ func (a *App) rebuildTrayMenu() {
 	if a.tray == nil {
 		return
 	}
-	curtainLabel := "Enable Privacy Curtain"
+	curtainLabel := "开启隐私幕布"
 	if a.screenSrv != nil && a.screenSrv.PrivacyCurtainEnabled() {
-		curtainLabel = "Disable Privacy Curtain"
+		curtainLabel = "关闭隐私幕布"
 	}
 	autoStartChecked := a.autoStartOn
 	if a.cfg.AllowAutoStart {
@@ -42,11 +42,11 @@ func (a *App) rebuildTrayMenu() {
 
 	m := mygo.NewMenu([]*mygo.MenuItem{
 		{
-			Label: "Open Sunny Workbench",
+			Label: "打开 Sunny 工作台",
 			Click: func(*mygo.MenuItem, *mygo.Window) { _, _ = a.EnsureWindow() },
 		},
 		{
-			Label: "Pairing Center (QR / 6-Digit Code)",
+			Label: "设备配对（二维码 / 6 位短码）",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				a.activeTab = TabPairing
 				_, _ = a.EnsureWindow()
@@ -64,7 +64,7 @@ func (a *App) rebuildTrayMenu() {
 			},
 		},
 		{
-			Label:   "Launch at Login",
+			Label:   "开机自启动",
 			Type:    mygo.MenuItemCheckbox,
 			Checked: autoStartChecked,
 			Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -80,7 +80,7 @@ func (a *App) rebuildTrayMenu() {
 			},
 		},
 		{
-			Label: "Check for Updates",
+			Label: "检查更新",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				a.activeTab = TabUpdate
 				_, _ = a.EnsureWindow()
@@ -89,7 +89,7 @@ func (a *App) rebuildTrayMenu() {
 		},
 		{Type: mygo.MenuItemSeparator},
 		{
-			Label: "Quit Sunny",
+			Label: "退出 Sunny",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				a.quitting.Store(true)
 				if a.cfg.OnQuitRequested != nil {
@@ -111,7 +111,7 @@ func (a *App) updateTrayTooltip() {
 	for _, sp := range a.workbench.InProgress {
 		running += sp.RunningCount
 	}
-	tip := fmt.Sprintf("Sunny (%d running, %d pending approvals)", running, len(a.approvals))
+	tip := fmt.Sprintf("Sunny（%d 进行中 · %d 待审批）", running, len(a.approvals))
 	a.tray.SetToolTip(tip)
 }
 

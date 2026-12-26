@@ -32,6 +32,9 @@ export interface UsageMetrics {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  estimated?: boolean;
 }
 
 export interface UserMessage {
@@ -125,6 +128,8 @@ export interface ModelSpec {
   model: string;
   baseUrl: string | null;
   apiFormat: "auto" | "openai-responses" | "openai-chat" | "anthropic-messages" | "google-generate";
+  resolvedEffort?: "off" | "on" | "minimal" | "low" | "medium" | "high" | "xhigh" | null;
+  effortCapabilityKind?: "multi_tier" | "binary" | "fixed_only";
 }
 
 export type AssistantMessageEvent =

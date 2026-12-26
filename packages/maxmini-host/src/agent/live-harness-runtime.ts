@@ -13,7 +13,16 @@ import {
   MAXMINI_STEWARD_NAME,
   type AgentRuntimeConfigView,
   type ArtifactRecord,
+  type DecisionModelConfig,
+  type ThinkingEffortPreference,
+  type UsageSourceKind,
 } from "../../../../protocol/types.js";
+import type { MagpieBridgeService } from "../magpie/magpie-bridge.js";
+import {
+  DecisionModelService,
+  normalizeThinkingEffortPreference,
+  resolveModelEffortCapability,
+} from "./decision-model-service.js";
 import type { MaxminiHostStore } from "../db/host-store.js";
 import type { ExtensionRegistry, LoadedPluginSubagent } from "../extensions/extension-registry.js";
 import type { MaxminiRealtimeOutlet } from "../realtime-outlet.js";
@@ -43,6 +52,8 @@ export interface LiveHarnessRuntimeOptions {
   outlet: MaxminiRealtimeOutlet;
   searchRegistry: SearchPluginRegistry;
   extensionRegistry?: ExtensionRegistry;
+  magpieBridge?: MagpieBridgeService;
+  decisionService?: DecisionModelService;
   workspaceRoot: string;
   env?: Record<string, string | undefined>;
   fetchImpl?: typeof fetch;
@@ -57,6 +68,8 @@ export interface DispatchTurnInput {
   turnId: string;
   text: string;
   spaceId?: string;
+  effort?: ThinkingEffortPreference;
+  attachmentCount?: number;
 }
 
 export interface DispatchTurnReceipt {
@@ -195,12 +208,37 @@ export function updateSpaceContextLatestProgress(
   return `${normalized.replace(/\n+$/, "")}\n\n## Latest Progress\n${summaryLine}\n`;
 }
 
+function formatLocalDayKey(tsMs: number): string {
+  const d = new Date(tsMs);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function summarizeToolProgress(toolName: string): string {
+  const map: Record<string, string> = {
+    read_file: "读取文件",
+    write_file: "写入文件",
+    search_files: "搜索代码",
+    run_command: "执行命令",
+    web_search: "检索信息",
+    web_fetch: "读取网页",
+    load_skill: "加载技能",
+    delegate_assignment: "委派子任务",
+    record_deliverable: "登记交付物",
+    send_to_user: "同步进展",
+    ask_user: "等待确认",
+  };
+  return map[toolName] ?? `调用工具 ${toolName}`;
+}
+
 export class LiveBunnyHarnessRuntime extends EventEmitter {
   readonly configService: AgentRuntimeConfigService;
+  readonly decisionService: DecisionModelService;
+  private readonly hostStore: MaxminiHostStore;
   private readonly bridge: LocalBunnyRuntimeBridge;
   private readonly outlet: MaxminiRealtimeOutlet;
   private readonly searchRegistry: SearchPluginRegistry;
   private readonly extensionRegistry?: ExtensionRegistry;
+  private readonly magpieBridge?: MagpieBridgeService;
   private readonly workspaceRoot: string;
   private readonly fetchImpl?: typeof fetch;
   private readonly streamFn: StreamFn;
@@ -210,13 +248,16 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
   private readonly activeControllers = new Map<string, AbortController>();
   private readonly sessionHistory = new Map<string, AgentMessage[]>();
   private readonly startedHookSessions = new Set<string>();
+  private readonly sessionTurnMeta = new Map<string, { usedTools: boolean; hadError: boolean }>();
 
   constructor(options: LiveHarnessRuntimeOptions) {
     super();
+    this.hostStore = options.hostStore;
     this.bridge = options.bridge;
     this.outlet = options.outlet;
     this.searchRegistry = options.searchRegistry;
     this.extensionRegistry = options.extensionRegistry;
+    this.magpieBridge = options.magpieBridge;
     this.workspaceRoot = options.workspaceRoot;
     this.fetchImpl = options.fetchImpl;
     this.streamFn = options.streamFn ?? createMultiProviderStreamFn({ fetchImpl: options.fetchImpl });
@@ -225,9 +266,95 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       env: options.env,
       defaultMode: options.defaultMode ?? "live",
     });
+    this.decisionService =
+      options.decisionService ??
+      new DecisionModelService({
+        hostStore: options.hostStore,
+        env: options.env,
+        fetchImpl: options.fetchImpl,
+        onDecisionUsage: (u) => {
+          this.recordTurnUsage({
+            sessionId: u.sessionId,
+            spaceId: null,
+            turnId: null,
+            sourceKind: "decision",
+            provider: u.provider,
+            model: u.model,
+            inputTokens: u.inputTokens,
+            outputTokens: u.outputTokens,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            latencyMs: u.latencyMs,
+            estimated: false,
+          });
+        },
+      });
     this.permissionGate = new AgentPermissionGate(this.bridge);
     this.onMessageDelta = options.onMessageDelta;
     this.onRuntimeEvent = options.onRuntimeEvent;
+  }
+
+  private recordTurnUsage(params: {
+    sessionId: string;
+    spaceId: string | null;
+    turnId: string | null;
+    sourceKind: UsageSourceKind;
+    provider: string;
+    model: string;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    latencyMs: number;
+    estimated?: boolean;
+  }): void {
+    const nowMs = Date.now();
+    const meta = this.magpieBridge?.getModelMetadata(params.model) ?? null;
+    const contextWindowLimit = meta?.contextWindow ?? 0;
+    const contextFillTokens =
+      params.sourceKind === "chat" || params.sourceKind === "subtask"
+        ? params.inputTokens + params.cacheReadTokens + params.cacheWriteTokens + params.outputTokens
+        : 0;
+    let estimatedCostUsd = 0;
+    if (meta?.pricing) {
+      estimatedCostUsd =
+        params.inputTokens * (meta.pricing.prompt ?? 0) +
+        params.outputTokens * (meta.pricing.completion ?? 0) +
+        params.cacheReadTokens * (meta.pricing.cacheRead ?? 0) +
+        params.cacheWriteTokens * (meta.pricing.cacheWrite ?? 0);
+    }
+    try {
+      this.hostStore.recordUsageEvent({
+        eventId: `usg_${nowMs}_${crypto.randomUUID().slice(0, 8)}`,
+        tsMs: nowMs,
+        dayKey: formatLocalDayKey(nowMs),
+        sessionId: params.sessionId,
+        spaceId: params.spaceId,
+        turnId: params.turnId,
+        sourceKind: params.sourceKind,
+        provider: params.provider,
+        model: params.model,
+        inputTokens: params.inputTokens,
+        outputTokens: params.outputTokens,
+        cacheReadTokens: params.cacheReadTokens,
+        cacheWriteTokens: params.cacheWriteTokens,
+        estimatedCostUsd,
+        contextFillTokens,
+        contextWindowLimit,
+        latencyMs: params.latencyMs,
+        estimated: params.estimated,
+      });
+      this.onRuntimeEvent?.("bunny.usage.updated", {
+        sessionId: params.sessionId,
+        sourceKind: params.sourceKind,
+        model: params.model,
+        totalTokens: params.inputTokens + params.outputTokens + params.cacheReadTokens + params.cacheWriteTokens,
+        contextFillTokens,
+        contextWindowLimit,
+      });
+    } catch {
+      // Usage ledger error must never break live agent turn
+    }
   }
 
   listRegisteredToolNames(): string[] {
@@ -246,11 +373,23 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
   }
 
   getConfigView(): AgentRuntimeConfigView {
-    return this.configService.getConfigView(this.listRegisteredToolNames());
+    const cur = this.configService.getConfig();
+    const magpieMeta = this.magpieBridge?.getModelMetadata(cur.model) ?? null;
+    return this.configService.getConfigView(this.listRegisteredToolNames(), magpieMeta);
   }
 
   updateConfig(patch: Record<string, unknown>): AgentRuntimeConfigView {
-    return this.configService.updateConfig(patch, this.listRegisteredToolNames());
+    const view = this.configService.updateConfig(patch, this.listRegisteredToolNames());
+    const magpieMeta = this.magpieBridge?.getModelMetadata(view.model) ?? null;
+    return this.configService.getConfigView(this.listRegisteredToolNames(), magpieMeta);
+  }
+
+  getDecisionConfig(): DecisionModelConfig {
+    return this.decisionService.getConfig();
+  }
+
+  updateDecisionConfig(patch: Record<string, unknown>): DecisionModelConfig {
+    return this.decisionService.updateConfig(patch);
   }
 
   async testConnection(): Promise<{ ok: boolean; latencyMs: number; message: string; sampleReply?: string }> {
@@ -480,11 +619,10 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         creds.missingReason ??
         `Main model credentials (${creds.config.apiKeyEnvVar}) are not configured.`;
       const guideMarkdown = [
-        "**Sunny Live Harness 尚未配置主模型密钥**（当前线路：" + creds.config.provider + " / " + creds.config.model + "）。",
+        "**Sunny 尚未绑定可用模型线路**",
         "",
         "- 原因：" + missingReason,
-        "- 命令行配置示例：maxmini config set runtime.provider openai-compatible / runtime.model <model> / runtime.apiKeyEnvVar " + creds.config.apiKeyEnvVar,
-        "- 或通过 PUT /api/v1/runtime/config 与动态能力面板完成配置，并在环境变量中注入 " + creds.config.apiKeyEnvVar + " 后即可真机实聊。",
+        "- 推荐：启动本机 Magpie 后在设置页点击「重新探测」，或复制「Agent 自动配置指令」交给电脑端 Agent 执行 `maxmini config auto --json` 即可一键自动配好。",
       ].join("\n");
 
       const completion = (async () => {
@@ -651,6 +789,36 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         timestamp: Date.now(),
       };
 
+      const magpieMeta = this.magpieBridge?.getModelMetadata(cfg.model) ?? null;
+      const capability = resolveModelEffortCapability(cfg.model, magpieMeta);
+      const effortPref = normalizeThinkingEffortPreference(input.effort ?? cfg.effort ?? "auto");
+      const prevMeta = this.sessionTurnMeta.get(input.sessionId) ?? { usedTools: false, hadError: false };
+      const decision = await this.decisionService.decideTurnEffort({
+        sessionId: input.sessionId,
+        targetModel: cfg.model,
+        preference: effortPref,
+        prompt: input.text,
+        attachmentCount: input.attachmentCount ?? 0,
+        historyTurns: priorHistory.length,
+        toolCountInContext: tools.length,
+        lastTurnUsedTools: prevMeta.usedTools,
+        lastTurnHadError: prevMeta.hadError,
+        magpieModelInfo: magpieMeta,
+      });
+      this.onRuntimeEvent?.("bunny.turn.effort_decided", {
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        mode: decision.mode,
+        wantedEffort: decision.wantedEffort,
+        resolvedEffort: decision.resolvedEffort,
+        source: decision.source,
+        decisionModel: decision.decisionModel,
+        latencyMs: decision.latencyMs,
+        reason: decision.reason,
+      });
+
+      const turnStartedAt = Date.now();
+      let usedToolsThisTurn = false;
       const systemPrompt = this.buildCoordinatorSystemPrompt(spaceId, hookContextLines);
       const loopConfig = {
         model: {
@@ -658,6 +826,8 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
           model: cfg.model,
           baseUrl: cfg.baseUrl,
           apiFormat: cfg.apiFormat,
+          resolvedEffort: decision.resolvedEffort,
+          effortCapabilityKind: capability.kind,
         },
         apiKey,
         timeoutMs: cfg.timeoutMs,
@@ -667,8 +837,25 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         afterToolCall,
       };
 
-      const onEvent = (event: AgentEvent) =>
+      const onEvent = (event: AgentEvent) => {
+        if (event.type === "tool_execution_start") usedToolsThisTurn = true;
         this.handleAgentEvent(input.sessionId, input.turnId, event, (msg) => {
+          if (msg.usage) {
+            this.recordTurnUsage({
+              sessionId: input.sessionId,
+              spaceId,
+              turnId: input.turnId,
+              sourceKind: "chat",
+              provider: msg.provider,
+              model: msg.model,
+              inputTokens: msg.usage.inputTokens,
+              outputTokens: msg.usage.outputTokens,
+              cacheReadTokens: msg.usage.cacheReadTokens ?? 0,
+              cacheWriteTokens: msg.usage.cacheWriteTokens ?? 0,
+              latencyMs: Math.max(0, Date.now() - turnStartedAt),
+              estimated: msg.usage.estimated,
+            });
+          }
           const txt = msg.content
             .filter((b) => b.type === "text")
             .map((b) => (b as { text: string }).text)
@@ -679,6 +866,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
             terminalError = msg.errorMessage;
           }
         });
+      };
 
       let newMessages = await runAgentLoop(
         [userPrompt],
@@ -723,6 +911,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       }
 
       this.sessionHistory.set(input.sessionId, trimSessionHistoryToTurnBoundary([...priorHistory, ...newMessages], 60));
+      this.sessionTurnMeta.set(input.sessionId, { usedTools: usedToolsThisTurn, hadError: Boolean(terminalError) });
     } catch (err) {
       terminalError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -1002,8 +1191,22 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     if (event.type === "message_update") {
       if (event.assistantMessageEvent.type === "text_delta" && event.assistantMessageEvent.delta) {
         this.onMessageDelta?.(sessionId, turnId, event.assistantMessageEvent.delta);
+      } else if (event.assistantMessageEvent.type === "thinking_delta" && event.assistantMessageEvent.delta) {
+        this.onRuntimeEvent?.("bunny.turn.thinking_delta", {
+          sessionId,
+          turnId,
+          delta: event.assistantMessageEvent.delta,
+        });
       }
     } else if (event.type === "tool_execution_start") {
+      this.onRuntimeEvent?.("bunny.turn.tool_progress", {
+        sessionId,
+        turnId,
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        phase: "start",
+        summary: summarizeToolProgress(event.toolName),
+      });
       this.onRuntimeEvent?.("bunny.tool.start", {
         sessionId,
         turnId,

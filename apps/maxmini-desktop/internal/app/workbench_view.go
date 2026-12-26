@@ -22,7 +22,7 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 				} else {
 					ui.Box(c).Size(18, 18).Radius(9).Background(p.Secondary)
 				}
-				ui.Text(c, "Sunny workbench").FontSize(12).FontWeight(600).TextColor(p.Foreground)
+				ui.Text(c, "Sunny 工作台").FontSize(12).FontWeight(600).TextColor(p.Foreground)
 				dot := p.Amber
 				if a.wsConnected || a.hostHealth.OK {
 					dot = p.Green
@@ -62,7 +62,7 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 
 		// Section heading: My items
 		ui.Column(c).FillWidth().Grow(1).PaddingX(12).PaddingY(6).Gap(10).Children(func() {
-			ui.Text(c, "My items").FontSize(16).Bold().TextColor(p.Foreground).PaddingStart(2)
+			ui.Text(c, "我的事项").FontSize(16).Bold().TextColor(p.Foreground).PaddingStart(2)
 
 			if a.showSearchBox || a.searchQuery != "" {
 				ui.Row(c).FillWidth().PaddingX(10).PaddingY(6).Radius(8).Background(p.RecessedWell).Border(1, p.Border).AlignItems(ui.Center).Gap(7).Children(func() {
@@ -92,11 +92,11 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 
 			ui.Scroll(c).FillWidth().Grow(1).Children(func() {
 				ui.Column(c).FillWidth().Gap(10).PaddingY(2).Children(func() {
-					ui.Text(c, "In progress").FontSize(11.5).FontWeight(500).TextColor(p.MutedFg).PaddingStart(2)
+					ui.Text(c, "进行中").FontSize(11.5).FontWeight(500).TextColor(p.MutedFg).PaddingStart(2)
 					if len(a.workbench.InProgress) == 0 {
 						ui.Column(c).FillWidth().Padding(14).Radius(12).Background(p.RecessedWell).Border(1, p.Hairline).Gap(4).Children(func() {
-							ui.Text(c, "No active items yet").FontSize(12.5).FontWeight(600).TextColor(p.Foreground)
-							ui.Text(c, "Message Sunny to start tracking work.").FontSize(11.5).TextColor(p.MutedFg)
+							ui.Text(c, "暂无进行中的事项").FontSize(12.5).FontWeight(600).TextColor(p.Foreground)
+							ui.Text(c, "发消息给 Sunny 即可自动推进并追踪任务。").FontSize(11.5).TextColor(p.MutedFg)
 						})
 					}
 					for _, sp := range a.workbench.InProgress {
@@ -108,7 +108,7 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 
 					if len(a.workbench.NoRecentActivity) > 0 {
 						ui.Box(c).Height(4)
-						ui.Text(c, "No recent activity").FontSize(11.5).FontWeight(500).TextColor(p.MutedFg).PaddingStart(2)
+						ui.Text(c, "近期无活动").FontSize(11.5).FontWeight(500).TextColor(p.MutedFg).PaddingStart(2)
 						for _, sp := range a.workbench.NoRecentActivity {
 							if !containsFold(sp.Name, a.searchQuery) {
 								continue
@@ -120,15 +120,20 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 			})
 		})
 
-		// Alma sbFooter: subtle bottom status strip inside the floating sidebar card
+		// Subtle bottom status strip inside the floating sidebar card (no debug/version clutter)
 		ui.Row(c).FillWidth().PaddingX(12).PaddingY(8).BorderWidth(1, 0, 0, 0).BorderColor(p.Hairline).AlignItems(ui.Center).Gap(6).Children(func() {
-			ver := a.hostHealth.HostVersion
-			if ver == "" {
-				ver = a.cfg.DesktopVersion
+			dot := p.MutedFg
+			label := "未连接宿主机"
+			if a.wsConnected || a.hostHealth.OK {
+				dot = p.Green
+				if a.hostHealth.HostName != "" {
+					label = "已连接 · " + a.hostHealth.HostName
+				} else {
+					label = "本机已连接"
+				}
 			}
-			ui.Text(c, "Sunny v"+ver).FontSize(11).TextColor(p.MutedFg)
-			ui.Spacer(c)
-			ui.Text(c, "Native D3D11 GPU").FontSize(10.5).TextColor(p.MutedFg)
+			ui.Box(c).Size(6, 6).Radius(3).Background(dot)
+			ui.Text(c, label).FontSize(11).TextColor(p.MutedFg)
 		})
 	})
 }
@@ -164,7 +169,7 @@ func (a *App) viewSpaceCardInProgress(c *ui.Context, p Palette, sp hostclient.Sp
 		}
 		hdr := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
 		if hdr.Clicked() {
-			a.switchActiveSession(sp.SpaceID, "bunny-main")
+			a.switchActiveSession(sp.SpaceID, "mvs_sunny_root")
 		}
 		hdr.Children(func() {
 			ui.Text(c, fmt.Sprintf("%s · %d", sp.Name, sp.TotalTasks)).FontSize(13).FontWeight(600).TextColor(p.Foreground).Grow(1)
@@ -172,7 +177,7 @@ func (a *App) viewSpaceCardInProgress(c *ui.Context, p Palette, sp hostclient.Sp
 				ui.Box(c).Size(9, 9).Draw(func(pt *ui.Painter, r ui.Rect) {
 					pt.Stroke(ui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: 8, H: 8}, p.MutedFg, 4, 1.1)
 				})
-				ui.Text(c, fmt.Sprintf("%d running", sp.RunningCount)).FontSize(11).TextColor(p.SecondaryFg)
+				ui.Text(c, fmt.Sprintf("%d 运行中", sp.RunningCount)).FontSize(11).TextColor(p.SecondaryFg)
 			}
 			if sp.RelativeTimeText != "" {
 				ui.Text(c, sp.RelativeTimeText).FontSize(10.5).TextColor(p.MutedFg)
@@ -208,7 +213,7 @@ func (a *App) viewSpaceCardInProgress(c *ui.Context, p Palette, sp hostclient.Sp
 				chevDeg := tog.AnimateTo("ended-chev", chevTarget, MotionSnappySpring)
 				applyTactileButtonPose(tog, false, 0.985)
 				tog.Children(func() {
-					ui.Text(c, fmt.Sprintf("Ended · %d", len(sp.EndedTasks))).FontSize(11.5).FontWeight(500).TextColor(p.SecondaryFg)
+					ui.Text(c, fmt.Sprintf("已结束 · %d", len(sp.EndedTasks))).FontSize(11.5).FontWeight(500).TextColor(p.SecondaryFg)
 					ui.Box(c).Size(12, 12).Draw(func(pt *ui.Painter, r ui.Rect) {
 						drawIconChevronRotated(pt, r, p.MutedFg, float64(chevDeg))
 					})

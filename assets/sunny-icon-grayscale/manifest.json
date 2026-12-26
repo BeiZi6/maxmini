@@ -1,0 +1,30 @@
+{
+  "source": "assets/persona-source/avatar-source.jpg",
+  "crop": {
+    "x0": 0.24,
+    "y0": 0.135,
+    "size": 0.65
+  },
+  "luminance": "blue_aware_grayscale(0.56*R + 0.36*G + 0.08*B - 0.48*max(0, B-R))",
+  "sizesPt": [
+    15,
+    18,
+    24,
+    64
+  ],
+  "scales": [
+    1,
+    2,
+    3
+  ],
+  "desktopResourcesUpdated": [
+    "sunny-nav-dark-active.png",
+    "sunny-nav-dark-inactive.png",
+    "sunny-nav-light-active.png",
+    "sunny-nav-light-inactive.png",
+    "tray@2x.png",
+    "trayTemplate@2x.png"
+  ],
+  "previewPng": ".desktop-ui-shots-v3/sunny-grayscale-avatar-icon-check.png",
+  "templateCount": 24
+}

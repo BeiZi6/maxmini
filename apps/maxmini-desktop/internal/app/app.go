@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,8 +29,12 @@ type Config struct {
 	HostOrigin      string
 	DesktopVersion  string
 	ManifestURL     string
-	AvatarPNG       []byte
-	TrayPNG         []byte
+	AvatarPNG                []byte
+	TrayPNG                  []byte
+	SunnyNavDarkActivePNG    []byte
+	SunnyNavDarkInactivePNG  []byte
+	SunnyNavLightActivePNG   []byte
+	SunnyNavLightInactivePNG []byte
 	Guard           *memguard.Guard
 	Supervisor      *sidecar.Supervisor
 	ScreenServer    *screen.Embedded
@@ -101,9 +104,25 @@ type App struct {
 	setupPrompt      hostclient.SetupPromptResponse
 	pairedDevices    []hostclient.PairedClientDevice
 	revokingDeviceID string
-	qrURI         string
-	qrBM          *ui.Bitmap
-	avatarBM      *ui.Bitmap
+	qrURI                 string
+	qrBM                  *ui.Bitmap
+	avatarBM              *ui.Bitmap
+	sunnyNavDarkActiveBM  *ui.Bitmap
+	sunnyNavDarkInactBM   *ui.Bitmap
+	sunnyNavLightActiveBM *ui.Bitmap
+	sunnyNavLightInactBM  *ui.Bitmap
+
+	magpieStatus            hostclient.MagpieBridgeStatus
+	magpieProbing           bool
+	runtimeCfg              hostclient.RuntimeHealthSummary
+	decisionCfg             hostclient.DecisionModelConfig
+	usageSummary            hostclient.UsageSummaryResponse
+	usageOpen               bool
+	usageWindow             string
+	selectedEffort          string
+	effortMenuOpen          bool
+	thinkingExpanded        map[string]bool
+	showManualModelOverride bool
 
 	utilityCfg      hostclient.UtilityModelConfig
 	dynamicModules  []hostclient.DynamicModuleSchema
@@ -152,12 +171,15 @@ func New(cfg Config) *App {
 		darkMdTheme:     dMd,
 		lightMdTheme:    lMd,
 		splitWidth:      324,
-		activeTab:       TabChat,
-		activeSessionID: "bunny-main",
-		endedOpen:       map[string]bool{},
-		questChoices:    map[string]map[string]string{},
-		dynamicStrVals:  map[string]map[string]string{},
-		dynamicBoolVals: map[string]map[string]bool{},
+		activeTab:        TabChat,
+		activeSessionID:  "mvs_sunny_root",
+		selectedEffort:   "auto",
+		usageWindow:      "today",
+		endedOpen:        map[string]bool{},
+		thinkingExpanded: map[string]bool{},
+		questChoices:     map[string]map[string]string{},
+		dynamicStrVals:   map[string]map[string]string{},
+		dynamicBoolVals:  map[string]map[string]bool{},
 		manifestURL:     cfg.ManifestURL,
 		closeToTray:     true,
 		chatList:        ui.ListState{FollowEnd: true},
@@ -227,28 +249,60 @@ func (a *App) StopBackgroundSync() {
 }
 
 func (a *App) RefreshAll(ctx context.Context) {
+	boot, berr := a.client.GetBootstrap(ctx)
 	health, herr := a.client.GetHealth(ctx)
-	wb, werr := a.client.GetWorkbench(ctx)
-	utl, uerr := a.client.GetUtilityConfig(ctx)
-	dyn, derr := a.client.GetDynamicModules(ctx)
 	prompt, perr := a.client.GetSetupPrompt(ctx)
 	devs, devErr := a.client.GetPairedDevices(ctx)
+
+	targetSession := a.activeSessionID
+	if berr == nil && boot.MainSessionID != "" && (targetSession == "" || targetSession == "bunny-main" || targetSession == "mvs_sunny_root") {
+		targetSession = boot.MainSessionID
+	}
 
 	a.runOnUI(func() {
 		if herr == nil {
 			a.hostHealth = health
 		}
-		if werr == nil {
-			a.workbench = wb
-			if a.activeSpaceID == "" && len(wb.InProgress) > 0 {
-				a.activeSpaceID = wb.InProgress[0].SpaceID
+		if berr == nil {
+			if targetSession != "" {
+				a.activeSessionID = targetSession
 			}
-		}
-		if uerr == nil {
-			a.utilityCfg = utl
-		}
-		if derr == nil {
-			a.setDynamicModules(dyn.Modules)
+			if boot.Workbench != nil {
+				a.workbench = *boot.Workbench
+				if a.activeSpaceID == "" && len(a.workbench.InProgress) > 0 {
+					a.activeSpaceID = a.workbench.InProgress[0].SpaceID
+				}
+			}
+			if boot.UtilityModel != nil {
+				a.utilityCfg = *boot.UtilityModel
+			}
+			if boot.Runtime != nil {
+				a.runtimeCfg = *boot.Runtime
+				if a.selectedEffort == "" && boot.Runtime.Effort != "" {
+					a.selectedEffort = boot.Runtime.Effort
+				}
+			}
+			if boot.Decision != nil {
+				a.decisionCfg = *boot.Decision
+			}
+			if boot.Magpie != nil {
+				a.magpieStatus = *boot.Magpie
+			}
+			if boot.UsageSummary != nil {
+				a.usageSummary = *boot.UsageSummary
+			}
+			if len(boot.DynamicModules) > 0 {
+				a.setDynamicModules(boot.DynamicModules)
+			}
+			a.approvals = boot.PendingPermissions
+			a.questionnaires = boot.PendingQuestionnaires
+		} else {
+			if wb, werr := a.client.GetWorkbench(ctx); werr == nil {
+				a.workbench = wb
+			}
+			if utl, uerr := a.client.GetUtilityConfig(ctx); uerr == nil {
+				a.utilityCfg = utl
+			}
 		}
 		if perr == nil {
 			a.setupPrompt = prompt
@@ -258,12 +312,56 @@ func (a *App) RefreshAll(ctx context.Context) {
 		}
 		a.updateTrayTooltip()
 	})
-	a.loadSessionMessages(ctx, a.activeSessionID)
+	a.loadSessionMessages(ctx, targetSession)
+}
+
+func (a *App) refreshUsageAsync() {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	if sum, err := a.client.GetUsageSummary(ctx, a.activeSessionID); err == nil {
+		a.runOnUI(func() {
+			a.usageSummary = sum
+		})
+	}
+}
+
+func (a *App) probeMagpieAsync(autoBind, force bool) {
+	a.runOnUI(func() {
+		a.magpieProbing = true
+	})
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		res, err := a.client.ProbeMagpie(ctx, autoBind, force)
+		a.runOnUI(func() {
+			a.magpieProbing = false
+			if err != nil {
+				a.setToast("探测本机 Magpie 失败：" + err.Error())
+				return
+			}
+			a.magpieStatus = res.Status
+			if res.Runtime != nil {
+				a.runtimeCfg = *res.Runtime
+			}
+			if res.UtilityModel != nil {
+				a.utilityCfg = *res.UtilityModel
+			}
+			if res.Decision != nil {
+				a.decisionCfg = *res.Decision
+			}
+			if res.Status.Online {
+				a.setToast("已自动接入本机 Magpie (" + res.Status.Endpoint + ")")
+				go a.refreshUsageAsync()
+			} else {
+				a.setToast("未检测到在线的本机 Magpie 服务")
+			}
+		})
+	}()
 }
 
 func (a *App) loadSessionMessages(ctx context.Context, sessionID string) {
 	if sessionID == "" {
-		sessionID = "bunny-main"
+		sessionID = "mvs_sunny_root"
 	}
 	msgs, err := a.client.GetMessages(ctx, sessionID)
 	if err != nil {
@@ -311,6 +409,38 @@ func (a *App) ensureAvatarBitmap() *ui.Bitmap {
 	return nil
 }
 
+func (a *App) ensureSunnyNavBitmap(light, active bool) *ui.Bitmap {
+	var key string
+	var data []byte
+	var slot **ui.Bitmap
+	switch {
+	case light && active:
+		key, data, slot = "sunny-nav-la", a.cfg.SunnyNavLightActivePNG, &a.sunnyNavLightActiveBM
+	case light && !active:
+		key, data, slot = "sunny-nav-li", a.cfg.SunnyNavLightInactivePNG, &a.sunnyNavLightInactBM
+	case !light && active:
+		key, data, slot = "sunny-nav-da", a.cfg.SunnyNavDarkActivePNG, &a.sunnyNavDarkActiveBM
+	default:
+		key, data, slot = "sunny-nav-di", a.cfg.SunnyNavDarkInactivePNG, &a.sunnyNavDarkInactBM
+	}
+	if *slot != nil {
+		return *slot
+	}
+	if bm, ok := a.bitmaps.Get(key); ok {
+		*slot = bm
+		return bm
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	if bm, err := ui.DecodeBitmap(data); err == nil {
+		a.bitmaps.Put(key, bm)
+		*slot = bm
+		return bm
+	}
+	return nil
+}
+
 // View renders Alma's exact floating-sidebar-card + integrated mainpane architecture.
 func (a *App) View(c *ui.Context) {
 	p := a.pal()
@@ -350,6 +480,7 @@ func (a *App) View(c *ui.Context) {
 				})
 			}
 			a.viewMainRightPane(c, p)
+			a.viewUsagePopoverOverlay(c, p)
 		})
 	})
 }
@@ -367,16 +498,16 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 			}
 			ui.Text(c, viewTitle).FontSize(13.5).FontWeight(600).TextColor(p.Foreground).MaxLines(1).Ellipsis("…").Shrink(1).MinWidth(0)
 		} else {
-			statusText := "Sunny · Local Host"
+			statusText := "Sunny · 本机宿主机"
 			if a.wsConnected || a.hostHealth.OK {
-				statusText = "Sunny · Online"
+				statusText = "Sunny · 已在线"
 			}
 			ui.Text(c, statusText).FontSize(12).FontWeight(500).TextColor(p.MutedFg).MaxLines(1).Shrink(1).MinWidth(0)
 		}
 
 		ui.Spacer(c)
 
-		// Center-right: Alma segmented pill switcher with shared-geometry sliding indicator
+		// Center-right: Alma segmented pill switcher with grayscale converted Sunny avatar icon
 		ui.Row(c).Padding(3).Radius(10).Background(p.RecessedWell).Border(1, p.Border).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
 			navItems := []struct {
 				key   string
@@ -384,18 +515,19 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 				tab   Tab
 				icon  func(*ui.Painter, ui.Rect, ui.Color)
 			}{
-				{"nav-chat", "Sunny", TabChat, drawIconSunny},
-				{"nav-pair", "Pairing", TabPairing, drawIconPairing},
-				{"nav-tools", "Settings", TabUtility, drawIconSliders},
-				{"nav-upd", "Updates", TabUpdate, drawIconUpdate},
+				{"nav-chat", "Sunny", TabChat, nil},
+				{"nav-pair", "配对", TabPairing, drawIconPairing},
+				{"nav-tools", "设置", TabUtility, drawIconSliders},
+				{"nav-upd", "更新", TabUpdate, drawIconUpdate},
 			}
 			for _, item := range navItems {
 				active := a.activeTab == item.tab
 				btn := ui.Box(c.Key(item.key)).Radius(8).Cursor(ui.CursorPointer)
 				tc := p.SecondaryFg
+				hovered := btn.Hovered()
 				if active {
 					tc = p.Foreground
-				} else if btn.Hovered() {
+				} else if hovered {
 					btn.Background(p.HoverFill)
 					tc = p.Foreground
 				}
@@ -405,6 +537,7 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 						a.sunnyTabSpinCount++
 					}
 					a.activeTab = item.tab
+					a.usageOpen = false
 					if item.tab == TabPairing {
 						if a.pairingBundle.Code == "" {
 							go a.refreshPairingBundle()
@@ -412,23 +545,25 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 						go a.refreshPairedDevices()
 					}
 				}
-				var sunnyRayRad float64
-				if item.tab == TabChat {
-					rotDeg := btn.AnimateTo("sunny-ray-rot", float32(a.sunnyTabSpinCount)*45.0, MotionSnappySpring)
-					sunnyRayRad = float64(rotDeg) * math.Pi / 180.0
-				}
 				iconFn := item.icon
 				textCol := tc
 				tabKind := item.tab
 				label := item.label
+				isBright := active || hovered
 				renderContent := func() {
-					ui.Box(c).Size(14, 14).Draw(func(pt *ui.Painter, r ui.Rect) {
-						if tabKind == TabChat {
-							drawIconSunnyRotated(pt, r, textCol, sunnyRayRad)
-						} else if iconFn != nil {
-							iconFn(pt, r, textCol)
+					if tabKind == TabChat {
+						if navBM := a.ensureSunnyNavBitmap(a.lightMode, isBright); navBM != nil {
+							ui.Image(c, navBM).Size(15, 15)
+						} else {
+							ui.Box(c).Size(15, 15).Draw(func(pt *ui.Painter, r ui.Rect) { drawIconSunny(pt, r, textCol) })
 						}
-					})
+					} else {
+						ui.Box(c).Size(14, 14).Draw(func(pt *ui.Painter, r ui.Rect) {
+							if iconFn != nil {
+								iconFn(pt, r, textCol)
+							}
+						})
+					}
 					ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(textCol).NoWrap()
 				}
 				btn.Children(func() {
@@ -448,8 +583,13 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 
 		ui.Box(c).Width(8)
 
+		// Compact T3 Code-style usage/quota micro-capsule
+		a.viewTopBarUsagePill(c, p)
+
+		ui.Box(c).Width(6)
+
 		// Subtle Dark/Light switch button
-		themeBtn := ui.Box(c.Key("win-theme")).Size(30, 30).Shrink(0).Radius(8).Center().Cursor(ui.CursorPointer).Tooltip("Switch Dark / Light theme")
+		themeBtn := ui.Box(c.Key("win-theme")).Size(30, 30).Shrink(0).Radius(8).Center().Cursor(ui.CursorPointer).Tooltip("切换深色 / 浅色外观")
 		if themeBtn.Hovered() {
 			themeBtn.Background(p.HoverFill)
 		}
@@ -630,12 +770,98 @@ func (a *App) applyEventFrame(frame hostclient.EventFrame) {
 		if json.Unmarshal(frame.Payload, &p) == nil && len(p.Modules) > 0 {
 			a.setDynamicModules(p.Modules)
 		}
+	case "bunny.turn.effort_decided":
+		var p struct {
+			SessionID      string `json:"sessionId"`
+			TurnID         string `json:"turnId"`
+			Mode           string `json:"mode"`
+			ResolvedEffort string `json:"resolvedEffort"`
+			Reason         string `json:"reason"`
+			LatencyMs      int    `json:"latencyMs"`
+		}
+		if json.Unmarshal(frame.Payload, &p) == nil && (p.SessionID == a.activeSessionID || p.SessionID == "") {
+			msgID := "stream-" + p.TurnID
+			idx := -1
+			for i := len(a.messages) - 1; i >= 0; i-- {
+				if a.messages[i].ID == msgID || a.messages[i].TurnID == p.TurnID {
+					idx = i
+					break
+				}
+			}
+			if idx >= 0 {
+				a.messages[idx].EffortMode = p.Mode
+				a.messages[idx].EffortResolved = p.ResolvedEffort
+				a.messages[idx].EffortReason = p.Reason
+				a.messages[idx].EffortLatencyMs = p.LatencyMs
+			} else {
+				a.messages = append(a.messages, hostclient.ChatMessage{
+					ID:              msgID,
+					SessionID:       p.SessionID,
+					Role:            "assistant",
+					StewardName:     "Sunny",
+					Streaming:       true,
+					TurnID:          p.TurnID,
+					EffortMode:      p.Mode,
+					EffortResolved:  p.ResolvedEffort,
+					EffortReason:    p.Reason,
+					EffortLatencyMs: p.LatencyMs,
+					CreatedAtMs:     frame.Ts,
+				})
+			}
+		}
+	case "bunny.turn.thinking_delta":
+		var p struct {
+			SessionID string `json:"sessionId"`
+			TurnID    string `json:"turnId"`
+			Delta     string `json:"delta"`
+		}
+		if json.Unmarshal(frame.Payload, &p) == nil && p.Delta != "" && (p.SessionID == a.activeSessionID || p.SessionID == "") {
+			msgID := "stream-" + p.TurnID
+			if n := len(a.messages); n > 0 && (a.messages[n-1].ID == msgID || a.messages[n-1].TurnID == p.TurnID) {
+				a.messages[n-1].ThinkingText += p.Delta
+				a.messages[n-1].Streaming = true
+			} else {
+				a.messages = append(a.messages, hostclient.ChatMessage{
+					ID:           msgID,
+					SessionID:    p.SessionID,
+					Role:         "assistant",
+					StewardName:  "Sunny",
+					ThinkingText: p.Delta,
+					Streaming:    true,
+					TurnID:       p.TurnID,
+					CreatedAtMs:  frame.Ts,
+				})
+			}
+		}
+	case "bunny.turn.tool_progress":
+		var p struct {
+			SessionID string `json:"sessionId"`
+			TurnID    string `json:"turnId"`
+			Summary   string `json:"summary"`
+		}
+		if json.Unmarshal(frame.Payload, &p) == nil && (p.SessionID == a.activeSessionID || p.SessionID == "") {
+			for i := len(a.messages) - 1; i >= 0; i-- {
+				if a.messages[i].TurnID == p.TurnID {
+					a.messages[i].ToolProgress = p.Summary
+					break
+				}
+			}
+		}
+	case "bunny.usage.updated":
+		go a.refreshUsageAsync()
+	case "bunny.magpie.status":
+		var p struct {
+			Status hostclient.MagpieBridgeStatus `json:"status"`
+		}
+		if json.Unmarshal(frame.Payload, &p) == nil {
+			a.magpieStatus = p.Status
+		}
 	}
 }
 
 func (a *App) switchActiveSession(spaceID, sessionID string) {
 	if sessionID == "" {
-		sessionID = "bunny-main"
+		sessionID = "mvs_sunny_root"
 	}
 	a.activeSpaceID = spaceID
 	a.activeSessionID = sessionID
@@ -657,102 +883,6 @@ func (a *App) SeedWorkbenchForTest(wb hostclient.WorkbenchSnapshot, msgs []hostc
 	if len(wb.InProgress) > 0 {
 		a.activeSpaceID = wb.InProgress[0].SpaceID
 	}
-}
-
-func (a *App) SeedShowcaseData() {
-	a.wsConnected = true
-	a.hostHealth = hostclient.HealthResponse{
-		OK: true, Service: "maxmini-host", StewardName: "Sunny", HostName: "SUNNY-WIN11",
-		LanAddress: "192.168.1.24:18788", HostVersion: "0.2.6", ProtocolVersion: 2,
-		Channels: []string{"ios_stream", "wechat"},
-	}
-	a.workbench = hostclient.WorkbenchSnapshot{
-		InProgress: []hostclient.SpaceCard{
-			{
-				SpaceID:            "sp-maxmini",
-				Name:               "Sunny 桌面端与远控",
-				TotalTasks:         4,
-				RunningCount:       2,
-				LatestProgress:     "已同步 Alma 原生色阶与悬浮卡片布局，正在核验低内存实测。",
-				SuggestedNextSteps: []string{"实拍 Windows 11 真窗口截图逐张复核"},
-				RelativeTimeText:   "Now",
-				ActiveTasks: []hostclient.TaskNode{
-					{SessionID: "t-ui", SpaceID: "sp-maxmini", Title: "Alma 风格视觉重塑与矢量图标", State: "running", LatestArtifact: "DESKTOP_APP_PLAN.md", RelativeTimeText: "Now"},
-					{SessionID: "t-hot", SpaceID: "sp-maxmini", Title: "两层免重装热更新四象限验收", State: "running", LatestArtifact: "host-manifest.json", RelativeTimeText: "Now"},
-				},
-				EndedTasks: []hostclient.TaskNode{
-					{SessionID: "t-m3", SpaceID: "sp-maxmini", Title: "M3 合进程远控引擎", State: "completed"},
-					{SessionID: "t-d1", SpaceID: "sp-maxmini", Title: "D1 回环关停与 SQLite PRAGMA", State: "completed"},
-				},
-			},
-			{
-				SpaceID:          "sp-study",
-				Name:             "数学和英语学习系统",
-				TotalTasks:       12,
-				RunningCount:     1,
-				LatestProgress:   "两科正在本地 main 合并旧版与 AI 教练并联调。",
-				RelativeTimeText: "10m ago",
-				ActiveTasks: []hostclient.TaskNode{
-					{SessionID: "t-eng", SpaceID: "sp-study", Title: "英语学习系统 main 分支合并", State: "running", RelativeTimeText: "Now"},
-				},
-				EndedTasks: []hostclient.TaskNode{
-					{SessionID: "t-math", SpaceID: "sp-study", Title: "数学错题本同步脚本", State: "completed"},
-				},
-			},
-		},
-		NoRecentActivity: []hostclient.SpaceCard{
-			{SpaceID: "sp-wx", Name: "Sunny 微信消息延迟", TotalTasks: 1, RelativeTimeText: "3m ago"},
-			{SpaceID: "sp-magpie", Name: "Sunny 与 Magpie 模型路由", TotalTasks: 1, RelativeTimeText: "6h ago"},
-			{SpaceID: "sp-audio", Name: "电脑录音与微信语音接收", TotalTasks: 1, RelativeTimeText: "6h ago"},
-		},
-	}
-	a.activeSpaceID = "sp-maxmini"
-	a.messages = []hostclient.ChatMessage{
-		{
-			ID: "m-1", SessionID: "bunny-main", Role: "user",
-			Text: "把 Sunny Windows 桌面端直接对齐极简原生视觉体系，保持零浏览器内核低内存，并支持软件内免重装热更新。",
-		},
-		{
-			ID: "m-2", SessionID: "bunny-main", Role: "assistant", StewardName: "Sunny",
-			Markdown: "已完成 **Sunny Desktop (`mygo/ui` 原生 GPU)** 视觉对齐与低内存闭环，关键实测如下：\n\n- **纯原生 GPU 渲染**：全生命周期零浏览器子进程，关窗即销毁 D3D11 SwapChain，托盘休眠全进程树私有工作集实测仅 **42.87 MB**。\n- **合进程远控引擎**：M3 远控引擎直接进程内编译进 Sunny 桌面端，断开 3 秒自动进入 `BackgroundPark`（0 FPS）。\n- **两层软件内热更新**：Sunny 宿主机核心窗口零重启秒切（5s 自动回滚），桌面端支持原位原子替换与 8s 看门狗回滚 `.old`。\n\n```powershell\n# Windows 11 实测 (Win32_PerfRawData_PerfProc_Process)\nActiveWindow : Sunny Desktop 26.41 MB + node.exe 28.14 MB = 54.55 MB\nTrayIdle     : Sunny Desktop 20.66 MB + node.exe 22.21 MB = 42.87 MB\nHotRebuild   : 18.50 ms (20-cycle avg 21.54 ms)\n```\n\n如需批准下一步自动化构建，请在下方确认权限卡片。",
-		},
-	}
-	a.approvals = []hostclient.PermissionRequest{
-		{
-			RequestID: "req-demo-1", SessionID: "bunny-main", ToolName: "release-host.yml",
-			Summary:     "触发 GitHub Actions windows-latest 打包 Sunny Desktop 并生成 host-manifest.json",
-			CommandLine: "go tool mygo build -o ../../dist-release/desktop",
-		},
-	}
-	a.pairingBundle = hostclient.PairingBundle{
-		Code: "842915", FormattedCode: "842 915", DeviceID: "dev-win11-01", HostName: "SUNNY-WIN11",
-		PairingURI:         "maxmini://pair?code=842915&host=SUNNY-WIN11&lan=192.168.1.24:18788",
-		PrimaryRelayOrigin: "wss://relay.example.com/e2e",
-		BackupRelayOrigin:  "wss://workers-backup.example.com/e2e",
-		LanAddress:         "192.168.1.24:18788",
-	}
-	a.utilityCfg = hostclient.UtilityModelConfig{
-		Enabled: true, Provider: "openai-compatible", BaseURL: "https://api.minimax.chat/v1", Model: "MiniMax-Text-01",
-		Features: hostclient.UtilityModelFeatures{
-			AutoTitle: true, PromptOptimize: true, PromptGenerate: true, Suggestions: true,
-			Summarize: true, DictationPolish: true, Translate: true, ToolGroupSummary: true,
-			GitCommit: true, SlugAndExtract: true,
-		},
-	}
-	a.setDynamicModules([]hostclient.DynamicModuleSchema{
-		{
-			ID: "relay-policy", Title: "Dual-Relay HedgedDial Strategy", Version: "1.2",
-			Description: "Dynamically pushed from Sunny host without reinstalling Sunny Desktop.",
-			Fields: []hostclient.DynamicFieldSchema{
-				{Key: "preferLan", Label: "Prefer LAN Direct (Bonjour)", Type: "boolean", DefaultValue: true},
-				{Key: "failoverMode", Label: "Relay Failover Policy", Type: "select", Options: []hostclient.DynamicFieldOption{{Value: "hedged-fast", Label: "Hedged Fast"}, {Value: "primary-first", Label: "Primary First"}}, DefaultValue: "hedged-fast"},
-				{Key: "wechatGraceMs", Label: "WeChat Fallback Grace Window (ms)", Type: "number", DefaultValue: "3500"},
-			},
-			Values: map[string]any{"preferLan": true, "failoverMode": "hedged-fast", "wechatGraceMs": "3500"},
-			Actions: []hostclient.DynamicActionSchema{{ID: "relay.probe", Label: "Run Health Probe"}},
-		},
-	})
-	a.updateBanner = "Up to date · Desktop Shell v0.2.6 / Host Core v0.2.6 · Ready for zero-restart Layer 1 hot-swap"
 }
 
 func (a *App) RefreshFrame()            { a.runOnUI(func() {}) }

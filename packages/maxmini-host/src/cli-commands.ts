@@ -35,14 +35,16 @@ import {
   probeWindowsSecdeskReadiness,
   ScreenSupervisor,
 } from "./screen-supervisor.js";
+import { DecisionModelService } from "./agent/decision-model-service.js";
 import { AgentRuntimeConfigService } from "./agent/runtime-config.js";
 import { ExtensionRegistry } from "./extensions/extension-registry.js";
+import { MagpieBridgeService, type MagpieBindResult } from "./magpie/magpie-bridge.js";
 import { SearchPluginRegistry } from "./search/search-registry.js";
 import { UtilityModelService } from "./utility-model-service.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export const AGENT_SETUP_PROMPT_VERSION = "2.5" as const;
+export const AGENT_SETUP_PROMPT_VERSION = "3.0" as const;
 
 export class HostConfigSecretError extends Error {
   readonly code = "PLAINTEXT_SECRET_FORBIDDEN";
@@ -101,6 +103,15 @@ const ALLOWED_CONFIG_KEYS = new Set([
   "runtime.maxTurns",
   "runtime.timeoutMs",
   "runtime.permissionMode",
+  "runtime.effort",
+  "decision.enabled",
+  "decision.provider",
+  "decision.apiFormat",
+  "decision.model",
+  "decision.baseUrl",
+  "decision.apiKeyEnvVar",
+  "decision.allowKeylessLocalBaseUrl",
+  "decision.timeoutMs",
   "search.enabled",
   "search.defaultPlugin",
   "search.fallbackEnabled",
@@ -501,6 +512,20 @@ export async function runDoctor(options: {
       if (ownsExt) extReg.dispose();
     }
 
+    const magpieBridge = new MagpieBridgeService({ allowDefaultPortProbe: !options.skipRelayProbe });
+    const magpieStatus = await magpieBridge.probe();
+    checks.push({
+      id: "magpie_bridge",
+      label: "Local Magpie Read-Only Bridge",
+      status: magpieStatus.online ? "ok" : "warn",
+      detail: magpieStatus.online
+        ? `Magpie v${magpieStatus.version ?? "local"} online at ${magpieStatus.endpoint} (${magpieStatus.modelCount} models, primary=${magpieStatus.routedPrimaryModel ?? "none"}, utility=${magpieStatus.routedUtilityModel ?? "none"}, mcp=${magpieStatus.mcpSearchReady}).`
+        : `Local Magpie gateway not detected/online (${magpieStatus.error ?? "standby"}). BYOK env-var routing remains available.`,
+      hint: magpieStatus.online
+        ? undefined
+        : "Start local Magpie or run 'maxmini config auto --json' after Magpie is online.",
+    });
+
     const lanIps = detectLanIpv4Addresses();
     checks.push({
       id: "firewall",
@@ -652,12 +677,13 @@ export function runConfigGet(options: { dataDir?: string; key?: string } = {}): 
         ...DEFAULT_HOST_CONFIG,
         ...hostStore.getAllHostConfig(),
         runtime: rtSvc.getConfigView(),
+        decision: new DecisionModelService({ hostStore }).getConfig(),
         search: searchReg.getConfigView(),
         extensions: extReg.getConfig(),
         utility: utilSvc.getConfigView(),
       };
       if (options.key) {
-        for (const prefix of ["utility.", "runtime.", "search.", "extensions."] as const) {
+        for (const prefix of ["utility.", "runtime.", "decision.", "search.", "extensions."] as const) {
           if (options.key.startsWith(prefix)) {
             const rootKey = prefix.slice(0, -1);
             const parts = options.key.slice(prefix.length).split(".");
@@ -684,6 +710,7 @@ const INTEGER_CONFIG_KEYS = new Set([
   "utility.timeoutMs",
   "runtime.maxTurns",
   "runtime.timeoutMs",
+  "decision.timeoutMs",
   "search.timeoutMs",
   "search.maxResults",
   "search.localMcp.timeoutMs",
@@ -694,6 +721,8 @@ const BOOLEAN_CONFIG_KEYS = new Set([
   "wechatFallbackEnabled",
   "utility.translationOverride.enabled",
   "runtime.allowKeylessLocalBaseUrl",
+  "decision.enabled",
+  "decision.allowKeylessLocalBaseUrl",
   "search.enabled",
   "search.fallbackEnabled",
   "search.localMcp.enabled",
@@ -751,6 +780,10 @@ export function runConfigSet(options: { dataDir?: string; key: string; rawValue:
       const rtSvc = new AgentRuntimeConfigService({ hostStore });
       const sub = options.key.slice("runtime.".length);
       rtSvc.updateConfig({ [sub]: typedVal });
+    } else if (options.key.startsWith("decision.")) {
+      const decSvc = new DecisionModelService({ hostStore });
+      const sub = options.key.slice("decision.".length);
+      decSvc.updateConfig({ [sub]: typedVal });
     } else if (options.key.startsWith("search.")) {
       const searchReg = new SearchPluginRegistry({ hostStore, dataDir });
       const sub = options.key.slice("search.".length);
@@ -1117,4 +1150,100 @@ export function runDeviceRevoke(options: { dataDir?: string; clientDeviceId: str
   } finally {
     hostStore.close();
   }
+}
+
+export async function runMagpieProbe(options: {
+  configDir?: string;
+  endpointOverride?: string;
+  fetchImpl?: typeof fetch;
+} = {}) {
+  const bridge = new MagpieBridgeService({
+    configDir: options.configDir,
+    endpointOverride: options.endpointOverride,
+    fetchImpl: options.fetchImpl,
+  });
+  const status = await bridge.probe();
+  const quotaPools = bridge.readQuotaPools();
+  return {
+    ok: status.online,
+    status,
+    quotaPools,
+  };
+}
+
+export async function runMagpieBindAuto(options: {
+  dataDir?: string;
+  configDir?: string;
+  endpointOverride?: string;
+  fetchImpl?: typeof fetch;
+  force?: boolean;
+} = {}): Promise<{ ok: boolean; dataDir: string; result: MagpieBindResult }> {
+  const dataDir = resolveIsolatedDataDir(options.dataDir);
+  fs.mkdirSync(path.join(dataDir, "host-data"), { recursive: true });
+  const hostStore = new MaxminiHostStore(path.join(dataDir, "host-data"));
+  try {
+    const bridge = new MagpieBridgeService({
+      configDir: options.configDir,
+      endpointOverride: options.endpointOverride,
+      fetchImpl: options.fetchImpl,
+    });
+    const runtimeConfigService = new AgentRuntimeConfigService({ hostStore });
+    const utilityService = new UtilityModelService({ hostStore });
+    const decisionService = new DecisionModelService({ hostStore });
+    const searchRegistry = new SearchPluginRegistry({ hostStore, dataDir });
+    const result = await bridge.probeAndBind({
+      runtimeConfigService,
+      utilityService,
+      decisionService,
+      searchRegistry,
+      force: options.force,
+    });
+    return {
+      ok: result.status.online,
+      dataDir,
+      result,
+    };
+  } finally {
+    hostStore.close();
+  }
+}
+
+export async function runConfigAuto(options: {
+  dataDir?: string;
+  configDir?: string;
+  endpointOverride?: string;
+  fetchImpl?: typeof fetch;
+  force?: boolean;
+  skipRelayProbe?: boolean;
+  skipPortProbe?: boolean;
+} = {}) {
+  const dataDir = resolveIsolatedDataDir(options.dataDir);
+  const setup = await runSetup({
+    dataDir,
+    skipRelayProbe: options.skipRelayProbe ?? true,
+    skipPortProbe: options.skipPortProbe ?? true,
+  });
+  const magpieBind = await runMagpieBindAuto({
+    dataDir,
+    configDir: options.configDir,
+    endpointOverride: options.endpointOverride,
+    fetchImpl: options.fetchImpl,
+    force: options.force,
+  });
+  const doctor = await runDoctor({
+    dataDir,
+    port: setup.port,
+    skipRelayProbe: options.skipRelayProbe ?? true,
+    skipPortProbe: options.skipPortProbe ?? true,
+  });
+  const currentConfig = runConfigGet({ dataDir });
+  return {
+    ok: doctor.ok,
+    dataDir,
+    deviceId: setup.deviceId,
+    hostName: setup.hostName,
+    magpie: magpieBind.result,
+    config: currentConfig.config,
+    doctor,
+  };
 }

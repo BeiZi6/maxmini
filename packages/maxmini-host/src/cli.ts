@@ -14,11 +14,14 @@
 import path from "node:path";
 import {
   getAgentSetupPrompt,
+  runConfigAuto,
   runConfigGet,
   runConfigSet,
   runDeviceRevoke,
   runDevicesList,
   runDoctor,
+  runMagpieBindAuto,
+  runMagpieProbe,
   runPair,
   runPluginsList,
   runPluginsReload,
@@ -97,17 +100,84 @@ export async function runCli(argv: string[]): Promise<number> {
         emit(res);
         return 0;
       }
+      if (action === "auto") {
+        const res = await runConfigAuto({
+          dataDir,
+          force: hasFlag(argv, "--force"),
+          skipRelayProbe: true,
+          skipPortProbe: hasFlag(argv, "--skip-port-probe"),
+        });
+        emit(
+          res,
+          `Sunny config auto complete: deviceId=${res.deviceId}, magpieOnline=${res.magpie.status.online}, primary=${res.magpie.boundPrimaryModel ?? "kept"}, utility=${res.magpie.boundUtilityModel ?? "kept"}, decision=${res.magpie.boundDecisionModel ?? "kept"}`
+        );
+        return res.ok ? 0 : 1;
+      }
       if (action === "set") {
+        const flagMappings: Array<[string, string]> = [
+          ["--runtime-model", "runtime.model"],
+          ["--utility-model", "utility.model"],
+          ["--decision-model", "decision.model"],
+          ["--effort", "runtime.effort"],
+          ["--relay", "primaryRelayOrigin"],
+          ["--relay-primary", "primaryRelayOrigin"],
+          ["--relay-backup", "backupRelayOrigin"],
+        ];
+        const batchUpdates: Array<{ key: string; value: unknown }> = [];
+        for (const [flag, cfgKey] of flagMappings) {
+          const val = parseFlag(argv, flag);
+          if (val !== undefined) {
+            const r = runConfigSet({ dataDir, key: cfgKey, rawValue: val });
+            batchUpdates.push({ key: r.key, value: r.value });
+          }
+        }
+        if (batchUpdates.length > 0) {
+          emit({ ok: true, dataDir, updated: batchUpdates });
+          return 0;
+        }
         const key = argv[2];
         const rawValue = argv[3];
         if (!key || rawValue === undefined || key.startsWith("--")) {
-          throw new Error("Usage: maxmini config set <key> <value> [--json]");
+          throw new Error("Usage: maxmini config set <key> <value> [--json] OR --runtime-model <id> --utility-model <id> --decision-model <id> --relay <url>");
         }
         const res = runConfigSet({ dataDir, key, rawValue });
         emit(res, `Updated ${res.key} = ${JSON.stringify(res.value)}`);
         return 0;
       }
-      throw new Error("Usage: maxmini config <get|set> ...");
+      throw new Error("Usage: maxmini config <get|set|auto> ...");
+    }
+
+    if (cmd === "magpie") {
+      const action = argv[1] ?? "probe";
+      if (action === "probe") {
+        const res = await runMagpieProbe({
+          configDir: parseFlag(argv, "--magpie-dir"),
+          endpointOverride: parseFlag(argv, "--endpoint"),
+        });
+        emit(
+          res,
+          res.status.online
+            ? `Magpie online at ${res.status.endpoint} (v${res.status.version ?? "local"}, ${res.status.modelCount} models, ${res.quotaPools.length} quota pools)`
+            : `Magpie offline (${res.status.error ?? "not detected"})`
+        );
+        return res.ok ? 0 : 1;
+      }
+      if (action === "bind") {
+        const res = await runMagpieBindAuto({
+          dataDir,
+          configDir: parseFlag(argv, "--magpie-dir"),
+          endpointOverride: parseFlag(argv, "--endpoint"),
+          force: hasFlag(argv, "--force") || hasFlag(argv, "--auto"),
+        });
+        emit(
+          res,
+          res.ok
+            ? `Magpie bound: primary=${res.result.boundPrimaryModel ?? "unchanged"}, utility=${res.result.boundUtilityModel ?? "unchanged"}, decision=${res.result.boundDecisionModel ?? "unchanged"}, mcpSearch=${res.result.boundMcpSearch}`
+            : `Magpie bind skipped: ${res.result.skippedReason ?? "offline"}`
+        );
+        return res.ok ? 0 : 1;
+      }
+      throw new Error("Usage: maxmini magpie <probe|bind> [--auto] [--json]");
     }
 
     if (cmd === "pair") {

@@ -7,7 +7,15 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { DeliveryLedgerStatus, UtilityModelConfig } from "../../../../protocol/types.js";
+import type {
+  DeliveryLedgerStatus,
+  QuotaPoolSummary,
+  UsageEventRecord,
+  UsageModelBreakdown,
+  UsageSummaryResponse,
+  UsageWindowAggregate,
+  UtilityModelConfig,
+} from "../../../../protocol/types.js";
 
 export interface DeliveryLedgerRow {
   deliveryKey: string;
@@ -147,6 +155,31 @@ export class MaxminiHostStore {
         config_json TEXT NOT NULL,
         updated_at_ms INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS usage_events (
+        event_id TEXT PRIMARY KEY,
+        ts_ms INTEGER NOT NULL,
+        day_key TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        space_id TEXT,
+        turn_id TEXT,
+        source_kind TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        estimated_cost_usd REAL NOT NULL DEFAULT 0,
+        context_fill_tokens INTEGER NOT NULL DEFAULT 0,
+        context_window_limit INTEGER NOT NULL DEFAULT 0,
+        latency_ms INTEGER NOT NULL DEFAULT 0,
+        estimated INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_usage_events_ts ON usage_events(ts_ms);
+      CREATE INDEX IF NOT EXISTS idx_usage_events_day ON usage_events(day_key);
+      CREATE INDEX IF NOT EXISTS idx_usage_events_session ON usage_events(session_id);
     `);
   }
 
@@ -550,6 +583,144 @@ export class MaxminiHostStore {
     const row = this.getClientPairedDevice(clientDeviceId);
     if (!row || row.revokedAtMs !== null) return false;
     return timingSafeTokenEqual(row.clientTokenHash, hashClientToken(rawToken));
+  }
+
+  recordUsageEvent(event: UsageEventRecord): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO usage_events (
+           event_id, ts_ms, day_key, session_id, space_id, turn_id, source_kind,
+           provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+           estimated_cost_usd, context_fill_tokens, context_window_limit, latency_ms, estimated
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        event.eventId,
+        Math.round(event.tsMs),
+        event.dayKey,
+        event.sessionId,
+        event.spaceId ?? null,
+        event.turnId ?? null,
+        event.sourceKind,
+        event.provider,
+        event.model,
+        Math.max(0, Math.round(event.inputTokens)),
+        Math.max(0, Math.round(event.outputTokens)),
+        Math.max(0, Math.round(event.cacheReadTokens)),
+        Math.max(0, Math.round(event.cacheWriteTokens)),
+        Number.isFinite(event.estimatedCostUsd) ? Math.max(0, event.estimatedCostUsd) : 0,
+        Math.max(0, Math.round(event.contextFillTokens)),
+        Math.max(0, Math.round(event.contextWindowLimit)),
+        Math.max(0, Math.round(event.latencyMs)),
+        event.estimated ? 1 : 0
+      );
+  }
+
+  getLatestSessionContextFill(sessionId: string): { usedTokens: number; limitTokens: number } {
+    const row = this.db
+      .prepare(
+        `SELECT context_fill_tokens, context_window_limit
+         FROM usage_events
+         WHERE session_id = ? AND source_kind IN ('chat', 'subtask') AND context_fill_tokens > 0
+         ORDER BY ts_ms DESC LIMIT 1`
+      )
+      .get(sessionId) as Record<string, unknown> | undefined;
+    if (!row) return { usedTokens: 0, limitTokens: 0 };
+    return {
+      usedTokens: Number(row.context_fill_tokens ?? 0),
+      limitTokens: Number(row.context_window_limit ?? 0),
+    };
+  }
+
+  private aggregateUsageSince(sinceMs: number): UsageWindowAggregate {
+    const row = this.db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(input_tokens), 0) AS input_tokens,
+           COALESCE(SUM(output_tokens), 0) AS output_tokens,
+           COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+           COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+           COALESCE(SUM(estimated_cost_usd), 0) AS estimated_cost_usd,
+           COUNT(*) AS turns
+         FROM usage_events
+         WHERE ts_ms >= ?`
+      )
+      .get(sinceMs) as Record<string, unknown> | undefined;
+    const inputTokens = Number(row?.input_tokens ?? 0);
+    const outputTokens = Number(row?.output_tokens ?? 0);
+    const cacheReadTokens = Number(row?.cache_read_tokens ?? 0);
+    const cacheWriteTokens = Number(row?.cache_write_tokens ?? 0);
+    return {
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      totalTokens: inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens,
+      estimatedCostUsd: Number(Number(row?.estimated_cost_usd ?? 0).toFixed(4)),
+      turns: Number(row?.turns ?? 0),
+    };
+  }
+
+  getUsageSummary(options: {
+    sessionId: string;
+    nowMs?: number;
+    quotaPools?: QuotaPoolSummary[];
+    defaultContextLimit?: number;
+  }): UsageSummaryResponse {
+    const nowMs = options.nowMs ?? Date.now();
+    const nowDate = new Date(nowMs);
+    const startOfToday = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+    const startOfWeek = nowMs - 7 * 24 * 60 * 60 * 1000;
+    const startOf30d = nowMs - 30 * 24 * 60 * 60 * 1000;
+
+    const today = this.aggregateUsageSince(startOfToday);
+    const week = this.aggregateUsageSince(startOfWeek);
+    const days30 = this.aggregateUsageSince(startOf30d);
+
+    const modelRows = this.db
+      .prepare(
+        `SELECT
+           model,
+           provider,
+           COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS total_tokens,
+           COALESCE(SUM(estimated_cost_usd), 0) AS estimated_cost_usd
+         FROM usage_events
+         WHERE ts_ms >= ?
+         GROUP BY model, provider
+         ORDER BY total_tokens DESC
+         LIMIT 12`
+      )
+      .all(startOf30d) as Array<Record<string, unknown>>;
+
+    const grandTotal = modelRows.reduce((acc, r) => acc + Number(r.total_tokens ?? 0), 0);
+    const byModel: UsageModelBreakdown[] = modelRows.map((r) => {
+      const totalTokens = Number(r.total_tokens ?? 0);
+      return {
+        model: String(r.model ?? ""),
+        provider: String(r.provider ?? ""),
+        totalTokens,
+        estimatedCostUsd: Number(Number(r.estimated_cost_usd ?? 0).toFixed(4)),
+        sharePercent: grandTotal > 0 ? Number(((totalTokens / grandTotal) * 100).toFixed(1)) : 0,
+      };
+    });
+
+    const ctxFill = this.getLatestSessionContextFill(options.sessionId);
+    const limitTokens = ctxFill.limitTokens > 0 ? ctxFill.limitTokens : Math.max(0, options.defaultContextLimit ?? 0);
+    const fillPercent =
+      limitTokens > 0 ? Number(Math.min(100, (ctxFill.usedTokens / limitTokens) * 100).toFixed(1)) : 0;
+
+    return {
+      sessionContext: {
+        sessionId: options.sessionId,
+        usedTokens: ctxFill.usedTokens,
+        limitTokens,
+        fillPercent,
+      },
+      quotaPools: options.quotaPools ?? [],
+      windows: { today, week, days30 },
+      byModel,
+      updatedAtMs: nowMs,
+    };
   }
 
   close(): void {

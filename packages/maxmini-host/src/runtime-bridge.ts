@@ -129,7 +129,7 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
 
     this.mainSessionId = options.mainSessionId ?? "mvs_sunny_root";
     this.permissionMode = options.permissionMode ?? "default";
-    this.activeModels = options.activeModels ?? ["gemini-4-neon", "gemini-4-carbon"];
+    this.activeModels = options.activeModels ?? [];
 
     this.bunnyDb
       .prepare(`INSERT OR IGNORE INTO bunny_settings (key, value_json, updated_at_ms) VALUES (?, ?, ?)`)

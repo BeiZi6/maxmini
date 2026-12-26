@@ -15,7 +15,7 @@ func (a *App) checkUpdatesAsync() {
 		return
 	}
 	a.updateBusy = true
-	a.updateBanner = "Checking host-manifest.json..."
+	a.updateBanner = "正在检查更新…"
 	mURL := a.manifestURL
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -24,7 +24,7 @@ func (a *App) checkUpdatesAsync() {
 		a.runOnUI(func() {
 			a.updateBusy = false
 			if err != nil {
-				a.updateBanner = "Update check failed: " + err.Error()
+				a.updateBanner = "检查更新失败：" + err.Error()
 				return
 			}
 			a.latestManifest = &m
@@ -38,11 +38,11 @@ func (a *App) checkUpdatesAsync() {
 			a.plannedLayer = hotupdate.PlanUpdate(a.cfg.DesktopVersion, hostVer, m)
 			switch a.plannedLayer {
 			case hotupdate.LayerNone:
-				a.updateBanner = fmt.Sprintf("Up to date · Desktop v%s / Host v%s", a.cfg.DesktopVersion, hostVer)
+				a.updateBanner = "当前已是最新版本"
 			case hotupdate.LayerHost:
-				a.updateBanner = fmt.Sprintf("Sunny core v%s ready for zero-restart hot update", m.Version)
+				a.updateBanner = fmt.Sprintf("发现新版本 v%s，可免重启更新", m.Version)
 			case hotupdate.LayerShell:
-				a.updateBanner = fmt.Sprintf("Sunny Desktop v%s ready for in-place self-update", m.Version)
+				a.updateBanner = fmt.Sprintf("发现新版本 v%s，可一键更新", m.Version)
 			}
 		})
 	}()
@@ -54,7 +54,7 @@ func (a *App) triggerLayer1HotSwap() {
 	}
 	a.updateBusy = true
 	a.updateProgress = 0
-	a.updateBanner = "Downloading & verifying hostBundle (SHA-256)..."
+	a.updateBanner = "正在下载并校验更新包…"
 	manifest := *a.latestManifest
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -69,13 +69,13 @@ func (a *App) triggerLayer1HotSwap() {
 			a.updateBusy = false
 			a.updateProgress = 1
 			if err != nil {
-				a.updateBanner = "Hot update rolled back safely: " + err.Error()
+				a.updateBanner = "更新已安全回滚：" + err.Error()
 				a.setToast(a.updateBanner)
 				return
 			}
 			a.updateBanner = res.Detail
 			a.plannedLayer = hotupdate.LayerNone
-			a.setToast(res.Detail)
+			a.setToast("更新已完成")
 		})
 		go a.RefreshAll(context.Background())
 	}()
@@ -87,7 +87,7 @@ func (a *App) triggerLayer2ShellUpdate() {
 	}
 	a.updateBusy = true
 	a.updateProgress = 0
-	a.updateBanner = "Downloading & verifying Sunny Desktop portable package..."
+	a.updateBanner = "正在下载新版 Sunny…"
 	manifest := *a.latestManifest
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -101,91 +101,72 @@ func (a *App) triggerLayer2ShellUpdate() {
 		a.runOnUI(func() {
 			a.updateBusy = false
 			if err != nil {
-				a.updateBanner = "Self-update aborted cleanly: " + err.Error()
+				a.updateBanner = "更新失败，已保持原版本：" + err.Error()
 				a.setToast(a.updateBanner)
 				return
 			}
-			if out.Mode == "fallback_nsis_installer" {
-				a.updateBanner = "Verified installer ready (read-only install dir): " + out.InstallerPath
-				_ = mygo.Shell.OpenPath(out.InstallerPath)
-				return
-			}
-			a.updateBanner = "Updated binary launched with 8s rollback watchdog; exiting old shell..."
+			a.updateProgress = 1
+			_ = out
+			a.updateBanner = fmt.Sprintf("已就绪，正在重启至 v%s…", manifest.Version)
+			a.quitting.Store(true)
 			if a.cfg.OnQuitRequested != nil {
 				a.cfg.OnQuitRequested()
+			} else {
+				mygo.App.Quit()
 			}
 		})
 	}()
 }
 
 func (a *App) viewUpdateSettings(c *ui.Context, p Palette) {
-	ui.Scroll(c).Fill().Children(func() {
+	ui.Scroll(c.Key("update-scroll")).Fill().Children(func() {
 		ui.Row(c).FillWidth().Justify(ui.Center).Padding(24, 28, 32, 28).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(740).Gap(18).Children(func() {
-				ui.Column(c).Gap(4).Children(func() {
-					ui.Text(c, "Software Updates").FontSize(20).Bold().TextColor(p.Foreground)
-					ui.Text(c, "Two-layer in-app hot updates with SHA-256 verification and automatic rollback.").FontSize(13).TextColor(p.MutedFg)
-				})
+			ui.Column(c).FillWidth().MaxWidth(740).Gap(16).Children(func() {
+				ui.Text(c, "软件更新").FontSize(20).Bold().TextColor(p.Foreground)
 
-				hostVer := a.hostHealth.HostVersion
-				if hostVer == "" && a.supervisor != nil {
-					hostVer = a.supervisor.ActiveVersion()
-				}
-				if hostVer == "" {
-					hostVer = a.cfg.DesktopVersion
-				}
-
+				// 极简单卡：一行状态 + 检查更新 / 立即无感更新 + 细进度条（零技术内幕、零版本标签墙）
 				ui.Column(c).FillWidth().Padding(18).Radius(16).Background(p.Card).Border(1, p.CardEdge).Gap(14).Children(func() {
-					ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-						statusTag(c, "Desktop Shell v"+a.cfg.DesktopVersion, p.Foreground, p.Secondary)
-						statusTag(c, "Host Core v"+hostVer, p.Foreground, p.Secondary)
-						if a.screenSrv != nil {
-							state := "M3 Screen · Parked (0 FPS)"
-							if !a.screenSrv.Parked() {
-								state = "M3 Screen · Active"
-							}
-							statusTag(c, state, p.Green, p.GreenSoft)
+					statusLine := a.updateBanner
+					if statusLine == "" {
+						statusLine = "当前已是最新版本"
+					}
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+						dot := p.Green
+						if a.updateBusy {
+							dot = p.Amber
 						}
+						ui.Box(c).Size(7, 7).Radius(3.5).Background(dot)
+						ui.Text(c, statusLine).FontSize(13).FontWeight(500).TextColor(p.Foreground).Grow(1)
 					})
 
-					ui.Column(c).FillWidth().Gap(5).Children(func() {
-						ui.Text(c, "Manifest Source (host-manifest.json)").FontSize(11.5).FontWeight(500).TextColor(p.SecondaryFg)
-						ui.TextInput(c.Key("upd-manifest-url"), &a.manifestURL).FillWidth()
-					})
-
-					if a.updateBanner != "" {
-						ui.Row(c).FillWidth().PaddingX(12).PaddingY(10).Radius(10).Background(p.RecessedWell).Border(1, p.Hairline).AlignItems(ui.Center).Gap(8).Children(func() {
-							ui.Box(c).Size(6, 6).Radius(3).Background(p.Green)
-							ui.Text(c, a.updateBanner).FontSize(12).TextColor(p.Foreground)
+					if a.updateBusy && a.updateProgress > 0 {
+						barW := a.updateProgress
+						if barW > 1 {
+							barW = 1
+						}
+						ui.Box(c).FillWidth().Height(4).Radius(2).Background(p.RecessedWell).Clip().Children(func() {
+							ui.Box(c).Width(barW * 680).Height(4).Radius(2).Background(p.Primary)
 						})
 					}
 
 					ui.Row(c).Wrap().Gap(8).Children(func() {
-						if solidPillButton(c, "upd-check", "Check for Updates", true, a.updateBusy, p).Clicked() {
+						checkLabel := "检查更新"
+						if a.updateBusy {
+							checkLabel = "检查中…"
+						}
+						if solidPillButton(c, "upd-check", checkLabel, a.plannedLayer == hotupdate.LayerNone, a.updateBusy, p).Clicked() {
 							a.checkUpdatesAsync()
 						}
-						if a.latestManifest != nil && a.latestManifest.Assets.HostBundle != nil {
-							if solidPillButton(c, "upd-apply-host", "Hot-Update Host Core (Zero Restart)", false, a.updateBusy, p).Clicked() {
+						if a.latestManifest != nil && a.plannedLayer == hotupdate.LayerHost {
+							if solidPillButton(c, "upd-host", "立即无感更新", true, a.updateBusy, p).Clicked() {
 								a.triggerLayer1HotSwap()
 							}
 						}
-						if a.latestManifest != nil && (a.latestManifest.Assets.DesktopPortable != nil || a.latestManifest.Assets.NSISSetup != nil) {
-							if solidPillButton(c, "upd-apply-shell", "Self-Update Sunny Desktop", false, a.updateBusy, p).Clicked() {
+						if a.latestManifest != nil && a.plannedLayer == hotupdate.LayerShell {
+							if solidPillButton(c, "upd-shell", "立即无感更新", true, a.updateBusy, p).Clicked() {
 								a.triggerLayer2ShellUpdate()
 							}
 						}
-					})
-				})
-
-				// Two-Layer Architecture Overview Cards (equal stretched height)
-				ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Stretch).Children(func() {
-					ui.Column(c).Grow(1).Padding(16).Radius(14).Background(p.Card).Border(1, p.CardEdge).Gap(6).Children(func() {
-						ui.Text(c, "Layer 1 · Host Core Hot-Swap").FontSize(13).FontWeight(600).TextColor(p.Foreground)
-						ui.Text(c, "Swaps Sunny host core via ReplaceFileW without closing the desktop window or touching data/. Auto-rolls back if /healthz fails within 5s.").FontSize(12).LineHeight(1.48).TextColor(p.MutedFg)
-					})
-					ui.Column(c).Grow(1).Padding(16).Radius(14).Background(p.Card).Border(1, p.CardEdge).Gap(6).Children(func() {
-						ui.Text(c, "Layer 2 · Shell In-Place Self-Update").FontSize(13).FontWeight(600).TextColor(p.Foreground)
-						ui.Text(c, "Atomically replaces the running Sunny Desktop binary inside your Per-User install dir (zero UAC). Detached 8s watchdog restores .old on crash.").FontSize(12).LineHeight(1.48).TextColor(p.MutedFg)
 					})
 				})
 			})

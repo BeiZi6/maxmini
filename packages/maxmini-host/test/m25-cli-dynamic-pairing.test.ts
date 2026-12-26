@@ -124,7 +124,7 @@ describe("M2.5 Idempotent JSON CLI & Agent Setup Prompt", () => {
 
   it("loads canonical AGENT_SETUP_PROMPT.md and executes CLI binary in --json mode", () => {
     const promptInfo = getAgentSetupPrompt();
-    assert.equal(promptInfo.version, "2.5");
+    assert.equal(promptInfo.version, "3.0");
     assert.ok(promptInfo.promptText.includes("setup --non-interactive --json"));
     assert.ok(promptInfo.promptText.includes("doctor --json"));
     assert.ok(promptInfo.promptText.includes("pair --qr --json"));
@@ -189,7 +189,7 @@ describe("M2.5 Decoupled Updates, Dynamic Modules, Short-Code Redeem & mDNS", ()
       assert.equal(versionResp.updateStatus, "up-to-date");
 
       const promptResp = (await (await fetch(`${listening.origin}/api/v1/host/setup-prompt`)).json()) as Record<string, unknown>;
-      assert.equal(promptResp.version, "2.5");
+      assert.equal(promptResp.version, "3.0");
       assert.equal(typeof promptResp.promptText, "string");
 
       const beacon = (await (await fetch(`${listening.origin}/api/v1/discovery/beacon`)).json()) as Record<string, unknown>;

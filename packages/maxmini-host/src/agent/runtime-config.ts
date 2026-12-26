@@ -9,7 +9,10 @@ import type {
   AgentRuntimeConfig,
   AgentRuntimeConfigView,
   AgentRuntimeMode,
+  MagpieModelInfo,
+  ThinkingEffortPreference,
 } from "../../../../protocol/types.js";
+import { normalizeThinkingEffortPreference, resolveModelEffortCapability } from "./decision-model-service.js";
 import type { MaxminiHostStore } from "../db/host-store.js";
 
 const HOST_CONFIG_KEY = "agent.runtime.config";
@@ -63,13 +66,14 @@ export function createDefaultAgentRuntimeConfig(): AgentRuntimeConfig {
     mode: "live",
     provider: "openai-compatible",
     apiFormat: "auto",
-    model: "gpt-4.1-mini",
+    model: "",
     baseUrl: null,
     apiKeyEnvVar: "MAXMINI_AGENT_API_KEY",
     allowKeylessLocalBaseUrl: false,
     maxTurns: 12,
     timeoutMs: 120_000,
     permissionMode: "default",
+    effort: "auto",
     updatedAtMs: Date.now(),
   };
 }
@@ -235,6 +239,10 @@ export class AgentRuntimeConfigService {
       next.permissionMode = patch.permissionMode as AgentRuntimeConfig["permissionMode"];
     }
 
+    if (patch.effort !== undefined) {
+      next.effort = normalizeThinkingEffortPreference(patch.effort);
+    }
+
     this.hostStore.setHostConfigValue(HOST_CONFIG_KEY, next, next.updatedAtMs);
     return this.getConfigView(loadedTools);
   }
@@ -254,9 +262,11 @@ export class AgentRuntimeConfigService {
     const apiKey = rawKey || null;
     const apiKeyConfigured = Boolean(apiKey);
     const keylessLocal =
-      (config.provider === "local-proxy" || config.allowKeylessLocalBaseUrl) && isLoopbackUrl(config.baseUrl);
+      (config.provider === "local-proxy" || config.allowKeylessLocalBaseUrl || isLoopbackUrl(config.baseUrl)) &&
+      isLoopbackUrl(config.baseUrl);
+    const hasModel = Boolean(config.model && config.model.trim().length > 0);
 
-    if (apiKeyConfigured || keylessLocal) {
+    if (hasModel && (apiKeyConfigured || keylessLocal)) {
       return {
         config,
         apiKey,
@@ -265,24 +275,31 @@ export class AgentRuntimeConfigService {
       };
     }
 
+    const missingReason = !hasModel
+      ? `尚未绑定主模型：请启动本机 Magpie 自动接入（maxmini config auto --json），或配置外部模型并设置环境变量 ${config.apiKeyEnvVar}。`
+      : `Main model API key env var '${config.apiKeyEnvVar}' is not set. Set ${config.apiKeyEnvVar} in your shell environment (or connect local Magpie proxy) and retry.`;
+
     return {
       config,
       apiKey: null,
       apiKeyConfigured: false,
       ready: false,
-      missingReason: `Main model API key env var '${config.apiKeyEnvVar}' is not set. Set ${config.apiKeyEnvVar} in your shell environment (or configure a local proxy with baseUrl + allowKeylessLocalBaseUrl=true) and retry.`,
+      missingReason,
     };
   }
 
-  getConfigView(loadedTools: string[] = []): AgentRuntimeConfigView {
+  getConfigView(loadedTools: string[] = [], magpieModelInfo?: MagpieModelInfo | null): AgentRuntimeConfigView {
     const resolved = this.resolveCredentials();
+    const effort = normalizeThinkingEffortPreference(resolved.config.effort);
     return {
       ...resolved.config,
+      effort,
       effectiveMode: resolved.config.mode === "live" ? "live-harness" : "contract",
       apiKeyConfigured: resolved.apiKeyConfigured,
       ready: resolved.ready,
       missingReason: resolved.missingReason,
       loadedTools,
+      effortCapability: resolveModelEffortCapability(resolved.config.model, magpieModelInfo),
       upstreamHarness: { ...UPSTREAM_HARNESS_META },
     };
   }
