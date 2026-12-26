@@ -8,7 +8,10 @@ Maxmini incorporates, integrates with, or derives compatible open-source compone
 - **Repository**: https://github.com/MiniMax-AI/minimax-code
 - **Pinned Release Tag & Commit**: `v0.8.5` (`bafeb38276f881d152fbb17848f81f3b063cdc9a`; architecture review commit `83d6ef829e`)
 - **License**: MIT License (`third_party/pi-mono/packages/{agent,ai}`, `packages/local-runtime-v2`, `packages/local-runtime`, `packages/harness`, `packages/agent-core`, `packages/agent-tools`, `packages/shared`); Apache License 2.0 (`third_party/sandbox-runtime`)
-- **Usage in Maxmini**: Vendored & adapted MIT Agent Harness loop (`packages/maxmini-host/src/vendor-upstream/minimax-code/`), `EventStream`, `send_to_user` delivery boundary projection contract, Bunny Coordinator, `bunny.sqlite` 15-table storage contract, Spaces/Worklines, Assignments, Working-State ledger, Permissions, Questionnaires (`ask_user`), and Deliverables catalog.
+- **Direct port**: `packages/harness/src/engine/kernel/in-flight-calls.ts` (MIT, Copyright (c) 2026 MiniMax Code), used for admission and drain of live runs.
+- **Adaptations**: Pi event stream, agent types and loop (MIT, Copyright (c) 2025 Mario Zechner), and the MiniMax Code send-to-user contract. The event stream is modified, not an unchanged upstream file. Sunny also adapts the MiniMax Code MIT space context parser and revision handling (`governance/space-context.ts`), ledger prioritization and CJK token estimates (`governance/ledger-render.ts`), and assignment routing, review and reopening rules (`bunny/assignment-rules.ts`). Copyright (c) 2026 MiniMax Code. These use Sunny stores, message types and HTTP adapters.
+- **Turn steering** (MIT, Copyright (c) 2026 MiniMax Code): adapted `packages/agent-core/src/pi-turn-runner/llm-preemption.ts`, Harness wake-reason predicates and the local-runtime-v2 `bunny-steer-timing.ts` outcome mapping. Sunny supplies its own durable queue and stream bindings; see `turn-wake.ts`, `turn-wake-reasons.ts` and `llm-preemption.ts`.
+- **Sunny implementations**: embedded host, runtime assembly, HTTP/WS entry, native clients and coordination adapters. A local factory name does not imply that the upstream Harness or Desktop was imported. See `packages/maxmini-host/src/vendor-upstream/minimax-code/UPSTREAM_MANIFEST.json` for source-level scope. The same directory contains the full MIT licenses, NOTICE and Pi modification ledger. Sandbox Runtime, Mediabunny and mcode-tools are not part of these ports.
 
 ## 2. yetone/alma
 - **Repository**: https://github.com/yetone/alma
@@ -56,6 +59,7 @@ Maxmini incorporates, integrates with, or derives compatible open-source compone
 - **Upstream**: https://github.com/yetone/magpie
 - **License**: MIT License
 - **Copyright**: Copyright (c) 2026 yetone
+- **Source port**: v0.1.7612 `internal/catalog/catalog.go:3367-3414` → `packages/maxmini-host/src/vendor-upstream/magpie/effort.ts` (Go to TypeScript, with Sunny off/none normalization). Full MIT text: `dist/licenses/MAGPIE-LICENSE`; source and archive digests in `UPSTREAM_MANIFEST.json`.
 - **Usage in Sunny**: Architectural & interaction design for model catalog normalization, provider model-selection sheets, per-model capability overrides, and `group/*` failover routing groups (implemented in pure TypeScript / Go / SwiftUI with zero embedded JS VM dependencies).
 
 ---

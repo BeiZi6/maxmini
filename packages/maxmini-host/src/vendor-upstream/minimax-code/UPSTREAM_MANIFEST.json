@@ -1,30 +1,219 @@
 {
-  "upstreamRepo": "https://github.com/MiniMax-AI/minimax-code",
-  "tag": "v0.8.5",
-  "commit": "bafeb38276f881d152fbb17848f81f3b063cdc9a",
-  "architectureReferenceCommit": "83d6ef829e",
-  "license": "MIT",
-  "sandboxRuntimeNotice": "Apache-2.0 (third_party/sandbox-runtime; retained in THIRD_PARTY_NOTICES.md)",
+  "upstreamRepos": [
+    {
+      "repo": "https://github.com/MiniMax-AI/minimax-code",
+      "tag": "v0.8.5",
+      "commit": "bafeb38276f881d152fbb17848f81f3b063cdc9a",
+      "license": "MIT (first-party) + Apache-2.0 (sandbox-runtime); MPL-2.0 mediabunny excluded"
+    },
+    {
+      "repo": "https://github.com/yetone/magpie",
+      "tag": "v0.1.7612",
+      "license": "MIT (Copyright (c) 2026 yetone); moejs/goja excluded"
+    },
+    {
+      "repo": "https://github.com/yetone/alma",
+      "license": "MIT (front-end visual tokens & native shell reference; mascots/AGPL/EPL excluded)"
+    }
+  ],
   "modules": [
     {
-      "localPath": "event-stream.ts",
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/event-stream.ts",
       "upstreamPath": "third_party/pi-mono/packages/ai/src/utils/event-stream.ts",
-      "license": "MIT"
+      "license": "MIT (Copyright (c) 2025 Mario Zechner)",
+      "classification": "adapted-port",
+      "productionCallsite": "packages/maxmini-host/src/agent/llm-stream-adapter.ts",
+      "changes": "Local Pi type import, typing of end sentinel, comments, event branching and formatting."
     },
     {
-      "localPath": "pi-agent-types.ts",
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/pi-agent-types.ts",
       "upstreamPath": "third_party/pi-mono/packages/agent/src/types.ts",
-      "license": "MIT"
+      "license": "MIT (Copyright (c) 2025 Mario Zechner)",
+      "classification": "adapted-port",
+      "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts"
     },
     {
-      "localPath": "pi-agent-loop.ts",
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/pi-agent-loop.ts",
       "upstreamPath": "third_party/pi-mono/packages/agent/src/agent-loop.ts",
-      "license": "MIT"
+      "license": "MIT (Copyright (c) 2025 Mario Zechner)",
+      "classification": "adapted-port",
+      "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts"
     },
     {
-      "localPath": "send-to-user-contract.ts",
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/send-to-user-contract.ts",
       "upstreamPath": "packages/agent-tools/src/send-to-user/index.ts + packages/harness/src/agent-host/runner/output/send-to-user-display-projection.ts",
-      "license": "MIT"
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "classification": "adapted-port",
+      "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts"
+    },
+    {
+      "localPath": "packages/maxmini-host/src/runtime/local-runtime-host-v2.ts",
+      "upstreamPath": "packages/tui/src/runtime/embedded-host.ts + packages/local-runtime-v2/src/runtime.ts + packages/harness/src/engine/create-harness.ts",
+      "license": "MIT",
+      "classification": "independent-implementation",
+      "productionCallsite": "packages/maxmini-host/src/index.ts:startHostDaemon"
+    },
+    {
+      "localPath": "packages/maxmini-host/src/bunny/bunny-orchestrator.ts",
+      "upstreamPath": "packages/local-runtime-v2/src/service/assignment/{orchestration,verdict,state}",
+      "license": "MIT",
+      "classification": "independent-implementation",
+      "productionCallsite": "packages/maxmini-host/src/runtime/local-runtime-host-v2.ts + packages/maxmini-host/src/agent/live-harness-runtime.ts"
+    },
+    {
+      "localPath": "packages/maxmini-host/src/runtime/worktree-service.ts",
+      "upstreamPath": "packages/local-runtime-v2/src/service/assignment/orchestration/execution-location.ts",
+      "license": "MIT",
+      "classification": "independent-implementation",
+      "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts:dispatchAsyncAssignment"
+    },
+    {
+      "localPath": "packages/maxmini-host/src/runtime/cron-scheduler.ts",
+      "upstreamPath": "packages/local-runtime/src/cron",
+      "license": "MIT",
+      "classification": "independent-implementation",
+      "productionCallsite": "packages/maxmini-host/src/runtime/local-runtime-host-v2.ts"
+    },
+    {
+      "localPath": "packages/maxmini-host/src/runtime/background-subagent.ts",
+      "upstreamPath": "packages/agent-modules/background-task + packages/local-runtime-v2/src/service/turn-system/execution/subagent-concurrency-admission.ts",
+      "license": "MIT",
+      "classification": "independent-implementation",
+      "productionCallsite": "packages/maxmini-host/src/agent/bunny-tools.ts:task_manage"
+    },
+    {
+      "localPath": "packages/maxmini-host/src/runtime/history-compaction.ts",
+      "upstreamPath": "packages/harness/src/agent-host/{history,compaction} + packages/local-runtime-v2/src/service/working-state/working-state.service.ts",
+      "license": "MIT",
+      "classification": "independent-implementation",
+      "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts"
+    },
+    {
+      "localPath": "packages/maxmini-host/src/models/model-catalog-service.ts",
+      "upstreamPath": "yetone/magpie (MIT) provider/model sheet + group failover routing",
+      "license": "MIT (Copyright (c) 2026 yetone)",
+      "classification": "independent-implementation",
+      "productionCallsite": "packages/maxmini-host/src/runtime/local-runtime-host-v2.ts + packages/maxmini-host/src/http-ws-router.ts"
+    },
+    {
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/in-flight-calls.ts",
+      "upstreamPath": "packages/harness/src/engine/kernel/in-flight-calls.ts",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "classification": "direct-port",
+      "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts:dispatchUserTurn, close",
+      "dependencies": [],
+      "changes": "None"
+    },
+    {
+      "localPath": "packages/maxmini-host/src/governance/space-context.ts",
+      "upstreamPath": "packages/local-runtime-v2/src/service/session-system/files/library/space-context.ts",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "classification": "adapted-port",
+      "productionCallsite": "packages/maxmini-host/src/runtime-bridge.ts + packages/maxmini-host/src/governance/spaces.ts",
+      "dependencies": [
+        "node:crypto",
+        "node:fs",
+        "node:path"
+      ],
+      "changes": "Adapt the parser, revision and conflict details to the Sunny bridge, which serializes file updates and maps HTTP errors.",
+      "tests": [
+        "packages/maxmini-host/test/v3-governance.test.ts",
+        "packages/maxmini-host/test/v3-governance-http.test.ts"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/governance/ledger-render.ts",
+      "upstreamPath": "packages/local-runtime-v2/src/service/working-state/render.ts + packages/agent-modules/context-manager/src/count-tokens-body.ts",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "classification": "adapted-port",
+      "productionCallsite": "packages/maxmini-host/src/governance/ledger.ts + packages/maxmini-host/src/runtime/history-compaction.ts",
+      "dependencies": [
+        "governance/ledger.ts (type only)"
+      ],
+      "changes": "Adapt token estimation, tiered selection and expiry to the local ledger and prompt format.",
+      "tests": [
+        "packages/maxmini-host/test/v3-history-recovery.test.ts",
+        "packages/maxmini-host/test/v3-governance.test.ts"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/bunny/assignment-rules.ts",
+      "upstreamPath": "packages/local-runtime-v2/src/service/assignment/{state/origin-routing.ts,verdict/review-give-up.ts,closed-task-background.service.ts}",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "classification": "adapted-port",
+      "productionCallsite": "packages/maxmini-host/src/bunny/bunny-orchestrator.ts",
+      "dependencies": [
+        "bunny/assignment-store.ts (types only)"
+      ],
+      "changes": "Map retry, failure and late-result rules onto Sunny assignment facts and completion types.",
+      "tests": [
+        "packages/maxmini-host/test/v3-orchestration.test.ts"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/vendor-upstream/magpie/effort.ts",
+      "upstreamPath": "internal/catalog/catalog.go:3367-3414",
+      "upstreamRepo": "yetone/magpie",
+      "tag": "v0.1.7612",
+      "sourceSha256": "0040fbe97fd617ebaf695947d33e64bdc4516587fca109cb880007a456de26b9",
+      "archiveSha256": "29dc0c3cb0ddb894b0a3426c6114dc56f2a3eed1f1bf249a81928847c1aa52d9",
+      "license": "MIT (Copyright (c) 2026 yetone)",
+      "classification": "cross-language-port",
+      "productionCallsite": "packages/maxmini-host/src/agent/decision-model-service.ts:clampEffort; magpie/magpie-bridge.ts:probe; models/model-catalog-service.ts:fetchProviderModels",
+      "dependencies": [],
+      "changes": "Translate EffortRank, EffortLevel and NearestEffort from Go, adapt off/none and parse string or object levels from /v1/models.",
+      "tests": [
+        "packages/maxmini-host/test/v3-magpie-preservation.test.ts"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/turn-wake.ts",
+      "upstreamPath": "packages/harness/src/agent-host/{preparation/turn-wake-reasons.ts,execution/user-steering-preemption.ts} + packages/local-runtime-v2/src/application/session/bunny-steer-timing.ts",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "classification": "adapted-port",
+      "productionCallsite": "agent/live-harness-runtime.ts and vendor-upstream/minimax-code/pi-agent-loop.ts",
+      "changes": "Copy ordering, silence rules and preemptionOutcome; adapt provenance, cancellation scopes and durable hand-back to Sunny.",
+      "tests": [
+        "packages/maxmini-host/test/v3-turn-integrity.test.ts",
+        "packages/maxmini-host/test/v3-background-host.test.ts"
+      ],
+      "dependencies": [
+        "llm-preemption.ts",
+        "turn-wake-reasons.ts",
+        "pi-agent-types.ts",
+        "protocol/types.ts"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/llm-preemption.ts",
+      "upstreamPath": "packages/agent-core/src/pi-turn-runner/llm-preemption.ts",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "classification": "adapted-port",
+      "productionCallsite": "vendor-upstream/minimax-code/turn-wake.ts → agent/live-harness-runtime.ts",
+      "changes": "Sunny stream and provider types; signal abort must succeed before resolving the discard sentinel. The fault path retains the live iterator and polls the pending queue at the next safe point.",
+      "tests": [
+        "packages/maxmini-host/test/v3-turn-integrity.test.ts",
+        "packages/maxmini-host/test/v3-background-host.test.ts"
+      ],
+      "dependencies": [
+        "pi-agent-types.ts",
+        "event-stream.ts"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/turn-wake-reasons.ts",
+      "upstreamPath": "packages/harness/src/agent-host/preparation/turn-wake-reasons.ts",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "classification": "adapted-port",
+      "productionCallsite": "vendor-upstream/minimax-code/turn-wake.ts → agent/live-harness-runtime.ts",
+      "changes": "Use Sunny local typed inputs, transport and stream types.",
+      "tests": [
+        "packages/maxmini-host/test/v3-turn-integrity.test.ts",
+        "packages/maxmini-host/test/v3-background-host.test.ts"
+      ],
+      "dependencies": [
+        "protocol/types.ts"
+      ]
     }
   ]
 }

@@ -11,14 +11,15 @@
 3. 全程使用非交互命令与 --json 输出核对结果。
 
 【二、一键自动配置与本机 Magpie 优先接入】
-1. 先运行体检，查看当前宿主机、本机 Magpie 网关（127.0.0.1:3425）与只读扩展状态：
-   npx maxmini doctor --json
+1. 使用随 Sunny 安装的本地 maxmini 命令，先幂等初始化，再检查宿主机、本机 Magpie 网关（127.0.0.1:3425）与只读扩展状态。请勿从网络下载同名命令。
+   maxmini setup --non-interactive --json
+   maxmini doctor --json
 2. 执行一键自动配置（优先只读探测并绑定本机 Magpie 主模型、轻量工具模型、Decision 自动思考决策模型及本地免费 MCP 搜索，同步发现只读 ~/.minimax/skills 与 ~/.minimax/plugins）：
-   npx maxmini config auto --json
+   maxmini config auto --json
 3. 若本机未运行 Magpie 或我额外口头指定了主模型 / 工具模型 / Decision 决策模型 / 中继地址，请按需执行幂等配置（外部模型仅传环境变量名，绝不传明文 Key）：
-   npx maxmini config set --runtime-model <主模型ID> --utility-model <工具模型ID> --decision-model <决策模型ID> --effort auto --relay <中继地址> --json
+   maxmini config set --runtime-model <主模型ID> --utility-model <工具模型ID> --decision-model <决策模型ID> --effort auto --relay <中继地址> --json
 4. 重新校验体检结果确认 ok 为 true：
-   npx maxmini doctor --json
+   maxmini doctor --json
 5. 如我需要手机配对，请生成最新 6 位短码与局域网/中继配对信息并清晰回报：
-   npx maxmini pair --qr --json
+   maxmini pair --qr --json
 ```
