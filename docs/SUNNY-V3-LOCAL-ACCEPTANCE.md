@@ -1,5 +1,53 @@
 # Sunny 0.3.0 / iOS build 5 · 规范第 10 章本地验收
 
+**本次唯一产品 SHA：`b482d44c652870136a2d8179034226563ee95733`**，分支 `feat/v3-magpie-models-token-tab`。`a87e8c32fb20406676b96079b822838193e4ffed` 接入目标、启动修复及候选流程；其独立检出在 `.tmp/check-a87e8c3/compliance.log` 报 IPA 工作流自身五条禁用词。最终版仅将规则文件例外从旧路径迁至新路径，原扫描规则保留。验收表另提交。20 组有本机证据，完整双端安装实操 0/20。
+
+### 本版独立检出
+
+`.tmp/check-b482d44/src` 干净检出，不含四项并行修改；日志在上一级。离线冻结安装、类型检查、构建、合规、stage、helper、MyGo vet、桌面 9 个测试包、MyGo 跳过安装器构建、屏幕服务编译、离线宿主检查均通过。`test.log:9–10,282–283` 中继 3/3、宿主 197/197。屏幕测试沿用下方基线。`static.log` 首次仅等到 6 图；落盘后重跑 `.tmp/sunny-goal-static.py` 通过，核对 8 项归属、Node 许可、公开来源与编译文件。完整图哈希见下。独立检出 diff 检查及最终状态干净。
+
+### 第 13 组增量：会话目标
+
+- 实测：GET/POST `/api/v1/bunny/sessions/:sessionId/goal` → V2 → SQLite → 主循环 `get_goal/update_goal` → 独立只读核验。隔离 SSE 模拟提供方，真实文件和 HTTP。`test.log:117–129` 共 13 项：退回续跑再通过（两轮、9 请求、81 Token）、重启、请求/Token/执行秒上限、变更与过期写保护、暂停继续停止、同阻碍阈值、不同阻碍及无进展、模拟 429、空答重试、迟到核验、漏报已登记文件、删除待答会话、模型只填未设限额、核验中断恢复。四项独立 verify_goal 不计入这 13 项。
+- Windows 设置 → 会话目标：`desktop.log:38–52` 原生测试器键入目标与 12，点击启动、暂停、继续、保存、刷新、清除确认，核验读 native.txt；改为 15 由测试写字段。非物理人工操作。Swift `SunnyGoalView`、`MaxminiClient.threadGoal`、设置入口和 XCTest 已实现，仅静态核对；真实模型未补发，旧 low 429。
+- 来源：MiniMax Code v0.8.5 `bafeb38276f881d152fbb17848f81f3b063cdc9a`，MIT © 2026 MiniMax Code。`packages/agent-modules/goal/src/` 的 types、objective-digest、reply-fingerprint、final-reply、continuation 五份 TS 逐字节相同；internal-context-fragment 仅改 Pi 类型导入。Sunny `agent/thread-goal.ts` 独立实现。总清单 26：直接 6、改编 11、独立 8、跨语言 1。静态 CLI 可达 74/74，额外快照仍 drift，完整移植 blocked。
+- 未完整移植：分类用量账本、子会话继承、分渠道免核验策略、目标资源编辑。Sunny 统一只读核验，最多 12 文件，未登记且仅口头提到的路径依赖核验器；目标轮限制脱离计量的派发和后台命令。不能据此认定完整上游运行时等价。
+
+### 随包首启与候选构建
+
+`.tmp/factory-before.log` 旧慢探测 5.0861138 s 超时；可选探测移至监听之后。`factory.log:3–7` 解压验证 ZIP 后生产 Supervisor、随包 Node、独立用户目录、动态回环端口、真实 SQLite：离线首启/重启 676.9208/355.8426 ms，慢探测 435.4523/352.4402 ms。原 5 s 就绪、8 s 上下文不变。计时只到 ready，非套件总时长；不能唯一归因历史两次超时。
+
+`.github/workflows/sunny-v3-candidate.yml` 支持 `sunny-candidate/<完整产品 SHA>` 或已注册后手动 product_sha，与 GITHUB_SHA 核对。只读复用 ios-ui-visual-audit 和 sunny-sidestore-artifact；Xcode 26、iOS 26、18 图、仅 app.maxmini 和 app.maxmini.widgets、仅嵌入 SunnyWidgetsExtension。Windows Node 24.13.0 x64、pnpm 11.21.0、Go 1.27.3。`ci.log` 为静态检查。未推送或启动云端。Swift 未解析、未编译，无模拟器或 iPhone 验收；LibrariesDev main 仍须解析。`dist-ipa/Sunny-v3-polished.ipa`、`.ui-audit-v3/` 苹果真图、`dist-win-v3/` NSIS 与便携包均待构建、安装及复核，验证 ZIP 不作发行。
+
+### Windows 11 真窗 `.ui-audit-v3/windows/b482d44/`
+
+显式审计夹具。逐格审阅 22 图总览，goal 另看原图：核验反馈、暂停/清除和三项限额可见；设置各页新增导航未见明显遮挡，模型弹层和明暗用量图可辨。长页首屏不代表滚动完成；画面数字不是联网实测。下列为尺寸和 SHA256。
+
+- `approval.png 1184 791 d6c75e2ab18f6492088d40fc4461f343e151a8f8cfab6184fabb957a6fe2a7e0`
+- `artifacts.png 1184 791 2dbff23413f8261ce11b1f8def0ef1431e22bc7713136b7d924d07bd8d890421`
+- `assist.png 1184 791 4e2287adeddc721c9d2a6ef222a77bb27551b43e985b56cc362cf944fb7de196`
+- `chat.png 1184 791 5a7984248482dac8a8e2510e71a2fcc6c9b61aafc80f7756ebec6f57ef4c3210`
+- `conclude.png 1184 791 9427e4755e8aa1d2de77706110bd836bb6863d3cbd085cb453ef7caceb3ca03a`
+- `goal.png 1184 791 bf52691817cfb8548c25b9dff358905b639665f184eb5d360d0b5a058b8ae323`
+- `governance.png 1184 791 62952bc2a3fa754051c5bb83444cfec8d51f9d88d1313dbc66cb86ddac8e896f`
+- `memory.png 1184 791 20dd3dd85c9d4ad083a4a030fe0344348e1acfe9a94b83cf67ec7460bbec7ff5`
+- `models.png 1184 791 7afa36de5f78f21551980cb333af150a31c3c164dadaa27a12b11e52fc593679`
+- `pairing.png 1184 791 af7b2aacd6566a6289dca4357e7d06a90f6a28464200058f27854674b692d65b`
+- `picker.png 1184 791 a35d92d2ab97090b6152e12ec99e53a8a4bbaf79451c68926319d1bbcf82de49`
+- `preview.png 1184 791 d7e769079aa5ed2485a258500ee2651d07421d0a4644b868c3c24d5f2a837b55`
+- `questionnaire.png 1184 791 6412447282d9e11949caaf7fafba0f620bd57e7c5070981721ff5da8431b724f`
+- `retry.png 1184 791 1abcc2de0590d1d9e3d8d7d6d3a8331bb4028c17819f6614ee1d7a9373a2ed7f`
+- `review.png 1184 791 b19890ebe19f82d43a3cf97d4c28e9c929898457935b7906e23aa55b89eae422`
+- `settings.png 1184 791 7146708cd8d1bf40f4675f5fce0d7d8701b2233386ccd544ffe945688f032994`
+- `stale.png 1184 791 31020f4f6c82c5c985c6adb6187bc2fda51e32b7f6c2526aaa5ed8695ed145e0`
+- `task.png 1184 791 6b20339cf350a6e4707a69df35b38bc397c77ad2d14e2615b291c39882e985b3`
+- `update.png 1184 791 db0b4a24faa7a68b50f3c846c723a5afd668fc326f3385d61e7a8e2aa4ee8961`
+- `usage-light.png 1184 791 b1b92b8ec4eb5f55258ca3eb7437769eedb4a82cc55aad87f1bd1f53f413ca9d`
+- `usage.png 1184 791 f986bbad409c224ed5c7494a2aea210d87cbfe5812728eb617d6aefe6a3563ca`
+- `workbench.png 1184 791 fbee2aaf34372398051ec4a7b89fd5334d3573eb2ccfae8b6a6da21571e127e1`
+
+## 历史基线 af12f0e（以下表格 T、截图及行号均属旧版，当前增量以上文为准）
+
 **统一构建的产品提交：`af12f0ef90f498c8d41e7a3231c325ecc8d3c8f6`。** 分支 `feat/v3-magpie-models-token-tab`。本表作为产品之后的单文件文档提交，文档 SHA 由 Git 记录。`49f994e4edc95dc58da83b3c77cc17143270bca9` 接通交付物、记忆审阅、本机中继及受限目标核验；本次再改 15 个文件，补正式快照回退、双端工作台、原生控件回归。`bf38678` 及更早验收仅作历史对照。
 
 **本地回归已跑完，桌面测试出现一次启动超时，原条件复跑通过。20 组都有证据，完整双端安装实操通过 0/20。** 不据此认定整套 MiniMax Code Harness 或所有 Bunny 行为已经等价。未推送、合并、构建云端产物或更新安装。共享树的发布工作流、`.gitignore`、`docs/SUNNY-V3-HARNESS-CLOSURE.json` 和 `scripts/audit-harness-closure.mjs` 属于并行工作，均不在这两次产品提交内；额外闭包快照此前有 drift，未重生成，未当作合规门通过。
@@ -32,7 +80,7 @@ T、D、S 后是上述日志的 1 起算行号。宿主路径相对 `packages/ma
 |10|A/H reviewer、claim、conclude 与返工|闸门、子任务自报、旧 verdict、partial、仅 claim、返工后新版本、连续失败、手动中止|本版 pass 且有效 claim 才可确认，旧 claim 失效；普通复核重试上限 2，用户停止后不自动重试，只有普通自动通过可自动重开|T149、212、236、241–242；D71、113；review、conclude、retry|`BunnyTaskView`；真实独立核验模型和两端并行结案未验|
 |11|A/H `assignment-rules`、`sweepStalledTasks`、`readSnapshot`|可控钟 599999/600000 ms、同工具三同错、成功清零、审批及后台 24 小时、挂起开关 0/1、3599999/3600000 ms；投影异常和异步超时|异常释放 1、核验通过 0；旧快照保留 asOfSeq/asOfMs 并标 stale，冷读 partial；事件订阅游标单列|T160、243–244；D58–71；stale|`AppStore.swift:752–770,853`；同步阻塞的 SQLite/文件 IO 不保证可在 200 ms 抢占|
 |12|P/H `admitQueuedTurn`、`getSteeringMessages`、`turn_queue`|七源同轮、生成时插话、权限等待、取消抛错和轮次结束；本地模型流|preempted、merged、waited、preempt_failed、handed_back、turn_ended；来源不丢、每条持久消费一次，用户不可静默，cron 可静默|T96–110、250–257；D73–83|`SunnyChatView`；两台设备与真实供应商同时插话未验|
-|13|H `extension-registry`、`plugin-mcp-manager`、`task_manage.verify_goal`、PTC|本机插件/技能、stdio 与 HTTP MCP、逐个运行 11 类 Hook；模拟 HTTP 401/403；后台命令及子代理、PTC 嵌套与预算；只读目标核验|禁用/重载后旧句柄失效，重新发现；增量偏移、停止、重启补送；pass/fail/unread/malformed 四路，只有实读指定证据且通过、证据非空、无未核项才通过|T32–37、96–101、113–130、139–143、218–219、258；`v3-extension-policy.test.ts:211–240`|`MaxminiClient`；第三方 OAuth 真实续期及生产插件全集未验。受限核验、派发复核、子代理、命令各自独立，不等同完整上游 GoalManager|
+|13|H `extension-registry`、`plugin-mcp-manager`、`task_manage.verify_goal`、PTC、`agent.thread_goal`（本版详见上方）|本机插件/技能、stdio 与 HTTP MCP、逐个运行 11 类 Hook；模拟 HTTP 401/403；后台命令及子代理、PTC 嵌套与预算；只读目标核验；本版另测会话目标执行、退回续跑、限额和结案|禁用/重载后旧句柄失效，重新发现；增量偏移、停止、重启补送；pass/fail/unread/malformed 四路，只有实读指定证据且通过、证据非空、无未核项才通过|T32–37、96–101、113–130、139–143、218–219、258；`v3-extension-policy.test.ts:211–240`|`MaxminiClient`；第三方 OAuth 真实续期及生产插件全集未验。受限核验、派发复核、子代理、命令各自独立，不等同完整上游 GoalManager|
 |14|H `runtime/worktree-service`、`dispatchAsyncAssignment`|隔离 Git 子目录、路径嵌套、重复任务、脏文件、切换失败和非 Git 路径|占用锁重启保留，隔离差异可见，不覆盖原修改；失败仅回滚新建资源|T202–204|`BunnyTaskView`；多设备真实冲突处理未验|
 |15|C `spaces/:id/context`、`space-context`、`ledger-render`|外部改写、重启、过时分段、超长截断、整理、压缩增量、撤回、过期和中英文预算|12 位简报版本，过期写 409、只读会话 403；32000 截断标志；台账来源可追，七日、2500/500 token 边界|T28、102、147、163–164、179、187、192–197；workbench|`BunnySpaceView`；两端真人同时改同段和不同段、整理回读未验|
 |16|C/H `spaces/governance/preview` → `spaces/:id/govern`|归档、恢复、迁移、合并、拆分 × 暂存后/提交后；隔离子进程在生产事务回调内仅强制终止自己；另测异常注入|重开数据库、按原 operationId 重试；提交后去重，唯一会话关系、附件字节和归属保持，暂存表清空；旧版本 409|T146、165–175、180–181；D33、109–111；governance；`v3-governance.test.ts:218–256`|`BunnySpaceView`；未切断整机供电、未强杀完整 V2 进程验证 PID 锁|
