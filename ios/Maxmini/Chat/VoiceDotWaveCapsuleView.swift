@@ -12,6 +12,8 @@ final class VoiceSpectrumRecorder {
     static let columnCount = 48
 
     var isRecording = false
+    var isPreparing = false
+    var permissionDenied = false
     var transcript = ""
     var settledPrefix = ""
     var emergingTail = ""
@@ -28,6 +30,8 @@ final class VoiceSpectrumRecorder {
     private var timerTask: Task<Void, Never>?
     private var settleTask: Task<Void, Never>?
     private var phaseClock: Double = 0.0
+    private var sessionGeneration: UInt64 = 0
+    private var routeObserver: NSObjectProtocol?
 
     var formattedElapsed: String {
         let mins = elapsedSeconds / 60
@@ -58,9 +62,23 @@ final class VoiceSpectrumRecorder {
         errorMessage = nil
     }
 
+    private nonisolated static func requestSpeechAndMicPermissions() async -> (speech: SFSpeechRecognizerAuthorizationStatus, micGranted: Bool) {
+        let speechStatus: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation { cont in
+            SFSpeechRecognizer.requestAuthorization { status in
+                cont.resume(returning: status)
+            }
+        }
+        guard speechStatus == .authorized else {
+            return (speechStatus, false)
+        }
+        let micGranted = await AVAudioApplication.requestRecordPermission()
+        return (speechStatus, micGranted)
+    }
+
     func startRecording(isAuditMode: Bool) {
         stopRecording(keepTranscript: false)
         errorMessage = nil
+        permissionDenied = false
         transcript = ""
         settledPrefix = ""
         emergingTail = ""
@@ -72,26 +90,48 @@ final class VoiceSpectrumRecorder {
             return
         }
 
-        SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                guard authStatus == .authorized else {
-                    self.errorMessage = "请在系统设置中允许语音识别权限"
-                    self.isRecording = false
-                    return
-                }
-                self.beginAudioCapture()
+        sessionGeneration &+= 1
+        let gen = sessionGeneration
+        isPreparing = true
+
+        Task { @MainActor [weak self] in
+            let (speechStatus, micGranted) = await Self.requestSpeechAndMicPermissions()
+            guard let self, gen == self.sessionGeneration else { return }
+            self.isPreparing = false
+
+            guard speechStatus == .authorized else {
+                self.permissionDenied = true
+                self.errorMessage = "请在系统设置中允许语音识别权限"
+                self.isRecording = false
+                SunnyHaptics.gentleWarning()
+                return
             }
+            guard micGranted else {
+                self.permissionDenied = true
+                self.errorMessage = "请在系统设置中允许麦克风权限"
+                self.isRecording = false
+                SunnyHaptics.gentleWarning()
+                return
+            }
+            self.beginAudioCapture(generation: gen)
         }
     }
 
-    private func beginAudioCapture() {
+    private func beginAudioCapture(generation: UInt64) {
+        guard generation == sessionGeneration else { return }
+        SunnyHapticsEngine.shared.isVoiceRecordingActive = true
+
         let audioSession = AVAudioSession.sharedInstance()
         do {
-            try audioSession.setCategory(.record, mode: .measurement, options: [.duckOthers])
+            try audioSession.setCategory(
+                .playAndRecord,
+                mode: .measurement,
+                options: [.defaultToSpeaker, .allowBluetoothHFP, .duckOthers]
+            )
             try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
         } catch {
-            errorMessage = error.localizedDescription
+            SunnyHapticsEngine.shared.isVoiceRecordingActive = false
+            errorMessage = "音频会话启动失败：\(error.localizedDescription)"
             return
         }
 
@@ -100,15 +140,29 @@ final class VoiceSpectrumRecorder {
         request.shouldReportPartialResults = true
 
         let inputNode = engine.inputNode
-        let recordingFormat = inputNode.outputFormat(forBus: 0)
-        guard recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0 else {
+        let hwFormat = inputNode.inputFormat(forBus: 0)
+        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
+            SunnyHapticsEngine.shared.isVoiceRecordingActive = false
             errorMessage = "未检测到可用麦克风输入"
             return
         }
 
-        Self.installAudioTap(on: inputNode, format: recordingFormat, request: request) { [weak self] bands, rms in
+        Self.installAudioTap(on: inputNode, request: request) { [weak self] bands, rms in
             Task { @MainActor [weak self] in
-                self?.ingestSpectrum(bands, rms: rms)
+                guard let self, self.sessionGeneration == generation, self.isRecording else { return }
+                self.ingestSpectrum(bands, rms: rms)
+            }
+        }
+
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRecording else { return }
+                self.stopRecording(keepTranscript: true)
+                self.errorMessage = "音频设备已切换，已保留已识别内容"
             }
         }
 
@@ -117,7 +171,8 @@ final class VoiceSpectrumRecorder {
             try engine.start()
         } catch {
             inputNode.removeTap(onBus: 0)
-            errorMessage = error.localizedDescription
+            SunnyHapticsEngine.shared.isVoiceRecordingActive = false
+            errorMessage = "录音引擎启动失败：\(error.localizedDescription)"
             return
         }
 
@@ -129,7 +184,7 @@ final class VoiceSpectrumRecorder {
         if let recognizer = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) {
             recognitionTask = Self.startRecognitionTask(recognizer: recognizer, request: request) { [weak self] text, isFinal, errText in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.sessionGeneration == generation else { return }
                     if let text {
                         self.updateTranscript(text)
                     }
@@ -142,10 +197,17 @@ final class VoiceSpectrumRecorder {
     }
 
     func stopRecording(keepTranscript: Bool = true) {
+        sessionGeneration &+= 1
+        isPreparing = false
         timerTask?.cancel()
         timerTask = nil
         settleTask?.cancel()
         settleTask = nil
+
+        if let obs = routeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            routeObserver = nil
+        }
 
         if let engine = audioEngine {
             engine.stop()
@@ -156,21 +218,14 @@ final class VoiceSpectrumRecorder {
         recognitionRequest = nil
         recognitionTask?.cancel()
         recognitionTask = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-
         isRecording = false
         audioLevel = 0.0
-        spectrumBands = Array(repeating: 0.05, count: 24)
-        columnHeights = Array(repeating: 0.04, count: Self.columnCount)
-
-        if keepTranscript {
-            settledPrefix = transcript
-            emergingTail = ""
-        } else {
+        SunnyHapticsEngine.shared.isVoiceRecordingActive = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if !keepTranscript {
             transcript = ""
             settledPrefix = ""
             emergingTail = ""
-            elapsedSeconds = 0
         }
     }
 
@@ -256,15 +311,14 @@ final class VoiceSpectrumRecorder {
         }
     }
 
-    /// Installs the CoreAudio tap outside `@MainActor` isolation so Swift 6 never asserts main-queue on the audio thread.
     private nonisolated static func installAudioTap(
         on inputNode: AVAudioInputNode,
-        format: AVAudioFormat,
         request: SFSpeechAudioBufferRecognitionRequest,
         onSpectrum: @escaping @Sendable ([Double], Double) -> Void
     ) {
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+            guard buffer.frameLength > 0 else { return }
             request.append(buffer)
             let (bands, rms) = extractSpectrumBands(from: buffer)
             onSpectrum(bands, rms)
@@ -436,11 +490,24 @@ struct VoiceDotWaveCapsuleView: View {
 
                 HStack(alignment: .bottom) {
                     if let err = recorder.errorMessage {
-                        Text(err)
-                            .font(.caption2)
-                            .foregroundStyle(Theme.Status.failed)
-                            .lineLimit(1)
+                HStack(spacing: 8) {
+                    Text(err)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.Status.waiting)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    if recorder.permissionDenied, let url = URL(string: UIApplication.openSettingsURLString) {
+                        Button("前往设置") {
+                            UIApplication.shared.open(url)
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.16), in: Capsule())
                     }
+                }
+            }
                     Spacer()
                     Button {
                         handleStopTapped()

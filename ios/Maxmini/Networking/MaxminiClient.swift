@@ -8,10 +8,10 @@ enum MaxminiRouteKind: String, Sendable {
 
     var label: String {
         switch self {
-        case .disconnected: return "Offline (Preview Mode)"
-        case .lanDirect: return "LAN Direct"
-        case .primaryVPSRelay: return "VPS Relay (Plain · Verified)"
-        case .backupWorkersRelay: return "Backup Relay (Plain · Verified)"
+        case .disconnected: return "未连接宿主机"
+        case .lanDirect: return "局域网直连"
+        case .primaryVPSRelay: return "云端直通中继"
+        case .backupWorkersRelay: return "备用直通中继"
         }
     }
 }
@@ -572,11 +572,19 @@ actor MaxminiClient {
         return res.entries
     }
 
-    func sendMessage(sessionId: String, text: String, spaceId: String?) async throws -> (turnId: String, suggestedTitle: String?) {
+    func sendMessage(
+        sessionId: String,
+        text: String,
+        spaceId: String?,
+        effort: String? = "auto",
+        attachments: [MessageAttachmentDTO] = []
+    ) async throws -> (turnId: String, suggestedTitle: String?) {
         struct Payload: Encodable {
             let clientMsgId: String
             let text: String
             let spaceId: String?
+            let effort: String?
+            let attachments: [MessageAttachmentDTO]?
             let autoGenerateTitle: Bool
         }
         struct Resp: Decodable {
@@ -584,7 +592,14 @@ actor MaxminiClient {
             let suggestedTitle: String?
         }
         let body = try encoder.encode(
-            Payload(clientMsgId: "ios_\(UUID().uuidString)", text: text, spaceId: spaceId, autoGenerateTitle: true)
+            Payload(
+                clientMsgId: "ios_\(UUID().uuidString)",
+                text: text,
+                spaceId: spaceId,
+                effort: effort,
+                attachments: attachments.isEmpty ? nil : attachments,
+                autoGenerateTitle: true
+            )
         )
         let encodedId = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
         let r: Resp = try await request(method: "POST", path: "/api/v1/bunny/sessions/\(encodedId)/messages", body: body)
@@ -857,5 +872,85 @@ actor MaxminiClient {
         ])
         relayScreenContinuation?.finish()
         relayScreenContinuation = nil
+    }
+
+    // MARK: - V3 Real Harness Endpoints (Messages, Attachments, Magpie, Usage, Terminal, Space Context, QuickLook)
+
+    func fetchMessages(sessionId: String) async throws -> [SessionMessageDTO] {
+        struct Resp: Decodable { let messages: [SessionMessageDTO] }
+        let encodedId = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
+        let res: Resp = try await request(method: "GET", path: "/api/v1/bunny/sessions/\(encodedId)/messages")
+        return res.messages
+    }
+
+    func uploadAttachment(name: String, mimeType: String, data: Data) async throws -> MessageAttachmentDTO {
+        struct Payload: Encodable {
+            let name: String
+            let mimeType: String
+            let dataBase64: String
+        }
+        let body = try encoder.encode(
+            Payload(name: name, mimeType: mimeType, dataBase64: data.base64EncodedString())
+        )
+        return try await request(method: "POST", path: "/api/v1/bunny/attachments", body: body)
+    }
+
+    func fetchUsageSummary(sessionId: String?) async throws -> UsageSummaryDTO {
+        let q = (sessionId ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let path = q.isEmpty ? "/api/v1/usage/summary" : "/api/v1/usage/summary?sessionId=\(q)"
+        return try await request(method: "GET", path: path)
+    }
+
+    func fetchMagpieStatus() async throws -> MagpieBridgeStatusDTO {
+        try await request(method: "GET", path: "/api/v1/magpie/status")
+    }
+
+    func probeMagpie(autoBind: Bool = true, force: Bool = true) async throws -> MagpieProbeResponseDTO {
+        struct Payload: Encodable { let autoBind: Bool; let force: Bool }
+        let body = try encoder.encode(Payload(autoBind: autoBind, force: force))
+        return try await request(method: "POST", path: "/api/v1/magpie/probe", body: body)
+    }
+
+    func execHostTerminal(command: String, cwd: String? = nil) async throws -> HostTerminalExecResultDTO {
+        struct Payload: Encodable { let command: String; let cwd: String?; let timeoutMs: Int }
+        let body = try encoder.encode(Payload(command: command, cwd: cwd, timeoutMs: 15_000))
+        return try await request(method: "POST", path: "/api/v1/host/terminal/exec", body: body)
+    }
+
+    func stopAssignment(sessionId: String) async throws {
+        struct Resp: Decodable { let state: String? }
+        let encoded = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
+        let _: Resp = try await request(method: "POST", path: "/api/v1/bunny/assignments/\(encoded)/stop", body: Data("{}".utf8))
+    }
+
+    func fetchSpaceContext(spaceId: String) async throws -> SpaceContextDocumentDTO {
+        let encoded = spaceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? spaceId
+        return try await request(method: "GET", path: "/api/v1/bunny/spaces/\(encoded)/context")
+    }
+
+    func updateSpaceContext(spaceId: String, content: String, expectedRevision: Int) async throws -> SpaceContextDocumentDTO {
+        struct Payload: Encodable { let content: String; let expectedRevision: Int }
+        let encoded = spaceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? spaceId
+        let body = try encoder.encode(Payload(content: content, expectedRevision: expectedRevision))
+        return try await request(method: "PUT", path: "/api/v1/bunny/spaces/\(encoded)/context", body: body)
+    }
+
+    /// Downloads raw file bytes directly over LAN when available for native QuickLook preview.
+    func downloadDirectFileBytes(path: String) async throws -> Data {
+        guard let base = lanBaseURL else {
+            throw MaxminiClientError.notConnected
+        }
+        guard let url = URL(string: path, relativeTo: base) else {
+            throw MaxminiClientError.invalidResponse(400, "invalid_path")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 20
+        let (data, resp) = try await session.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            throw MaxminiClientError.invalidResponse(status, "file_download_failed")
+        }
+        return data
     }
 }

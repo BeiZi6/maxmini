@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	DesktopVersion = "0.2.6"
+	DesktopVersion = "0.3.0"
 	AppIdentifier  = "app.maxmini.desktop"
 )
 
@@ -69,8 +69,11 @@ type App struct {
 	lightMdTheme    *markdown.Theme
 	splitWidth      float32
 	activeTab       Tab
+	settingsOpen    bool
+	settingsSubTab  Tab
 	activeSpaceID   string
 	activeSessionID string
+	chatSessions    []hostclient.ChatSessionSummary
 	showSearchBox   bool
 	searchQuery     string
 	newSpaceDraft   string
@@ -172,7 +175,11 @@ func New(cfg Config) *App {
 		lightMdTheme:    lMd,
 		splitWidth:      324,
 		activeTab:        TabChat,
-		activeSessionID:  "mvs_sunny_root",
+		activeSessionID: "mvs_sunny_root",
+		settingsSubTab:  TabUtility,
+		chatSessions: []hostclient.ChatSessionSummary{
+			{SessionID: "mvs_sunny_root", Title: "Sunny", IsPrimary: true},
+		},
 		selectedEffort:   "auto",
 		usageWindow:      "today",
 		endedOpen:        map[string]bool{},
@@ -225,6 +232,12 @@ func (a *App) SetLightMode(light bool) {
 
 func (a *App) LightMode() bool { return a.lightMode }
 
+func (a *App) currentWindow() *mygo.Window {
+	a.winMu.Lock()
+	defer a.winMu.Unlock()
+	return a.win
+}
+
 func (a *App) StartBackgroundSync() {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.streamCancel = cancel
@@ -272,6 +285,9 @@ func (a *App) RefreshAll(ctx context.Context) {
 				if a.activeSpaceID == "" && len(a.workbench.InProgress) > 0 {
 					a.activeSpaceID = a.workbench.InProgress[0].SpaceID
 				}
+			if len(boot.Sessions) > 0 {
+				a.syncChatSessions(boot.Sessions)
+			}
 			}
 			if boot.UtilityModel != nil {
 				a.utilityCfg = *boot.UtilityModel
@@ -486,102 +502,85 @@ func (a *App) View(c *ui.Context) {
 }
 
 func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
-	ui.Row(c).FillWidth().Height(46).PaddingStart(18).PaddingEnd(0).AlignItems(ui.Center).DragWindow().Children(func() {
-		// Left: Single-line conversation title in Chat; concise eyebrow on subpages (eliminates duplicate H1)
-		if a.activeTab == TabChat {
-			viewTitle := "Sunny"
-			for _, sp := range a.workbench.InProgress {
-				if sp.SpaceID == a.activeSpaceID {
-					viewTitle = sp.Name
-					break
-				}
-			}
-			ui.Text(c, viewTitle).FontSize(13.5).FontWeight(600).TextColor(p.Foreground).MaxLines(1).Ellipsis("…").Shrink(1).MinWidth(0)
-		} else {
-			statusText := "Sunny · 本机宿主机"
-			if a.wsConnected || a.hostHealth.OK {
-				statusText = "Sunny · 已在线"
-			}
-			ui.Text(c, statusText).FontSize(12).FontWeight(500).TextColor(p.MutedFg).MaxLines(1).Shrink(1).MinWidth(0)
-		}
+	ui.Row(c).FillWidth().Height(46).PaddingStart(12).PaddingEnd(0).AlignItems(ui.Center).DragWindow().Children(func() {
+		a.ensurePrimarySessionTab()
 
-		ui.Spacer(c)
-
-		// Center-right: Alma segmented pill switcher with grayscale converted Sunny avatar icon
-		ui.Row(c).Padding(3).Radius(10).Background(p.RecessedWell).Border(1, p.Border).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
-			navItems := []struct {
-				key   string
-				label string
-				tab   Tab
-				icon  func(*ui.Painter, ui.Rect, ui.Color)
-			}{
-				{"nav-chat", "Sunny", TabChat, nil},
-				{"nav-pair", "配对", TabPairing, drawIconPairing},
-				{"nav-tools", "设置", TabUtility, drawIconSliders},
-				{"nav-upd", "更新", TabUpdate, drawIconUpdate},
-			}
-			for _, item := range navItems {
-				active := a.activeTab == item.tab
-				btn := ui.Box(c.Key(item.key)).Radius(8).Cursor(ui.CursorPointer)
+		// Left: Restrained Alma/browser-style multi-conversation tab bar + '+' new tab
+		ui.Row(c).Padding(3).Radius(10).Background(p.RecessedWell).Border(1, p.Border).Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+			for idx, sess := range a.chatSessions {
+				isSelected := !a.settingsOpen && a.activeTab == TabChat && a.activeSessionID == sess.SessionID
+				tabKey := "chat-tab-" + sess.SessionID
+				btn := ui.Row(c.Key(tabKey)).Height(30).PaddingX(9).Radius(8).Gap(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).Shrink(0)
 				tc := p.SecondaryFg
 				hovered := btn.Hovered()
-				if active {
+				if isSelected {
+					btn.Background(p.Card).Border(1, p.CardEdge)
 					tc = p.Foreground
 				} else if hovered {
-					btn.Background(p.HoverFill)
+					btn.Background(p.HoverFill).Border(1, ui.Transparent)
 					tc = p.Foreground
+				} else {
+					btn.Border(1, ui.Transparent)
 				}
-				applyTactileButtonPose(btn, false, 0.965)
+				applyTactileButtonPose(btn, false, 0.97)
+				sID := sess.SessionID
+				sSpace := sess.SpaceID
+				sTitle := sess.Title
+				if sTitle == "" {
+					if sess.IsPrimary {
+						sTitle = "Sunny"
+					} else {
+						sTitle = fmt.Sprintf("对话 %d", idx+1)
+					}
+				}
+				isPrimary := sess.IsPrimary
+				isBright := isSelected || hovered
 				if btn.Clicked() {
-					if item.tab == TabChat && a.activeTab != TabChat {
-						a.sunnyTabSpinCount++
-					}
-					a.activeTab = item.tab
-					a.usageOpen = false
-					if item.tab == TabPairing {
-						if a.pairingBundle.Code == "" {
-							go a.refreshPairingBundle()
-						}
-						go a.refreshPairedDevices()
-					}
+					a.selectChatSessionTab(sSpace, sID)
 				}
-				iconFn := item.icon
-				textCol := tc
-				tabKind := item.tab
-				label := item.label
-				isBright := active || hovered
-				renderContent := func() {
-					if tabKind == TabChat {
+				btn.Children(func() {
+					if isPrimary {
 						if navBM := a.ensureSunnyNavBitmap(a.lightMode, isBright); navBM != nil {
 							ui.Image(c, navBM).Size(15, 15)
 						} else {
-							ui.Box(c).Size(15, 15).Draw(func(pt *ui.Painter, r ui.Rect) { drawIconSunny(pt, r, textCol) })
+							ui.Box(c).Size(15, 15).Draw(func(pt *ui.Painter, r ui.Rect) { drawIconSunny(pt, r, tc) })
 						}
-					} else {
-						ui.Box(c).Size(14, 14).Draw(func(pt *ui.Painter, r ui.Rect) {
-							if iconFn != nil {
-								iconFn(pt, r, textCol)
-							}
-						})
 					}
-					ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(textCol).NoWrap()
-				}
-				btn.Children(func() {
-					if active {
-						ui.Row(c.Key("nav-active-pill")).PaddingX(9).PaddingY(5).Radius(8).Gap(6).AlignItems(ui.Center).
-							Background(p.Card).Border(1, p.CardEdge).
-							Transition(ui.ElementTransition{Match: navActivePillMatch{}, Animation: &MotionSnappySpring}).
-							Children(renderContent)
+					labelNode := ui.Text(c, sTitle).FontSize(12.5).FontWeight(500).TextColor(tc).MaxLines(1).Ellipsis("…")
+					if isPrimary {
+						labelNode.NoWrap()
 					} else {
-						ui.Row(c).PaddingX(9).PaddingY(5).Radius(8).Gap(6).AlignItems(ui.Center).
-							Border(1, ui.Transparent).
-							Children(renderContent)
+						labelNode.MaxWidth(120)
+					}
+					if !isPrimary && (isSelected || hovered) {
+						closeTab := ui.Box(c.Key("chat-tab-close-"+sID)).Size(16, 16).Radius(5).Center().Cursor(ui.CursorPointer).Tooltip("关闭此对话标签")
+						if closeTab.Hovered() {
+							closeTab.Background(p.HoverFill)
+						}
+						if closeTab.Clicked() {
+							a.CloseChatSession(sID)
+						}
+						closeTab.Draw(func(pt *ui.Painter, r ui.Rect) {
+							drawIconCloseSmall(pt, ui.Rect{X: r.X + 3, Y: r.Y + 3, W: 10, H: 10}, p.MutedFg)
+						})
 					}
 				})
 			}
+
+			addBtn := ui.Box(c.Key("btn-new-chat-tab")).Size(28, 28).Radius(7).Center().Cursor(ui.CursorPointer).Shrink(0).Tooltip("新建独立对话")
+			if addBtn.Hovered() {
+				addBtn.Background(p.HoverFill)
+			}
+			applyTactileButtonPose(addBtn, false, 0.94)
+			if addBtn.Clicked() {
+				a.CreateNewChatSession()
+			}
+			addBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
+				drawIconPlus(pt, ui.Rect{X: r.X + 7, Y: r.Y + 7, W: 14, H: 14}, p.SecondaryFg)
+			})
 		})
 
-		ui.Box(c).Width(8)
+		ui.Spacer(c)
 
 		// Compact T3 Code-style usage/quota micro-capsule
 		a.viewTopBarUsagePill(c, p)
@@ -604,30 +603,24 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 		ui.Box(c).Width(1).Height(14).Background(p.Border)
 		ui.Box(c).Width(2)
 
-		// Native Windows 11 crisp caption buttons (Close calls w.Close() -> OnClose -> w.destroy())
-		minBtn := ui.Box(c.Key("win-min")).Size(42, 46).Shrink(0).Center().Cursor(ui.CursorPointer).Tooltip("Minimize")
+		// Native Windows 11 crisp caption buttons
+		minBtn := ui.Box(c.Key("win-min")).Size(44, 46).Shrink(0).Center().Cursor(ui.CursorPointer).Tooltip("最小化")
 		if minBtn.Hovered() {
 			minBtn.Background(p.HoverFill)
 		}
 		if minBtn.Clicked() {
-			a.winMu.Lock()
-			w := a.win
-			a.winMu.Unlock()
-			if w != nil {
+			if w := a.currentWindow(); w != nil {
 				w.Minimize()
 			}
 		}
 		minBtn.Draw(func(pt *ui.Painter, r ui.Rect) { drawIconWinMin(pt, r, p.SecondaryFg) })
 
-		maxBtn := ui.Box(c.Key("win-max")).Size(42, 46).Shrink(0).Center().Cursor(ui.CursorPointer).Tooltip("Maximize / Restore")
+		maxBtn := ui.Box(c.Key("win-max")).Size(44, 46).Shrink(0).Center().Cursor(ui.CursorPointer).Tooltip("最大化 / 还原")
 		if maxBtn.Hovered() {
 			maxBtn.Background(p.HoverFill)
 		}
 		if maxBtn.Clicked() {
-			a.winMu.Lock()
-			w := a.win
-			a.winMu.Unlock()
-			if w != nil {
+			if w := a.currentWindow(); w != nil {
 				if w.IsMaximized() {
 					w.Unmaximize()
 				} else {
@@ -637,7 +630,7 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 		}
 		maxBtn.Draw(func(pt *ui.Painter, r ui.Rect) { drawIconWinMax(pt, r, p.SecondaryFg) })
 
-		closeBtn := ui.Box(c.Key("win-close")).Size(44, 46).Shrink(0).Center().Cursor(ui.CursorPointer).Tooltip("Close to system tray (releases D3D11 memory)")
+		closeBtn := ui.Box(c.Key("win-close")).Size(44, 46).Shrink(0).Center().Cursor(ui.CursorPointer).Tooltip("收起到系统托盘")
 		closeFg := p.SecondaryFg
 		if closeBtn.Hovered() {
 			closeBtn.Background(ui.Hex("#C42B1C"))
@@ -651,20 +644,78 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 }
 
 func (a *App) viewMainRightPane(c *ui.Context, p Palette) {
-	ui.Column(c.Key(fmt.Sprintf("right-pane-%d", a.activeTab))).FillWidth().Grow(1).Background(p.Background).
-		Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 5, Opacity: 0}, Animation: &MotionSettleSpring}).
+	if a.settingsOpen || a.activeTab != TabChat {
+		sub := a.currentSettingsSubTab()
+		ui.Column(c.Key(fmt.Sprintf("settings-pane-%d", sub))).FillWidth().Grow(1).Background(p.Background).
+			Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 5, Opacity: 0}, Animation: &MotionSettleSpring}).
+			Children(func() {
+				// Unified Settings Header: Back to conversation + 3 clean sub-tabs
+				ui.Row(c).FillWidth().PaddingX(24).PaddingY(12).BorderWidth(0, 0, 1, 0).BorderColor(p.Hairline).AlignItems(ui.Center).Gap(12).Children(func() {
+					backBtn := ui.Row(c.Key("btn-settings-back")).Height(30).PaddingX(10).Radius(8).Background(p.RecessedWell).Border(1, p.Border).AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
+					if backBtn.Hovered() {
+						backBtn.Background(p.HoverFill)
+					}
+					applyTactileButtonPose(backBtn, false, 0.96)
+					if backBtn.Clicked() {
+						a.CloseSettings()
+					}
+					backBtn.Children(func() {
+						ui.Box(c).Size(13, 13).Draw(func(pt *ui.Painter, r ui.Rect) { drawIconArrowLeft(pt, r, p.Foreground) })
+						ui.Text(c, "返回对话").FontSize(12).FontWeight(500).TextColor(p.Foreground).NoWrap()
+					})
+
+					ui.Row(c).Padding(3).Radius(9).Background(p.RecessedWell).Border(1, p.Border).Gap(2).AlignItems(ui.Center).Children(func() {
+						subItems := []struct {
+							key   string
+							label string
+							tab   Tab
+						}{
+							{"set-sub-general", "模型与常规", TabUtility},
+							{"set-sub-pairing", "设备配对", TabPairing},
+							{"set-sub-update", "软件更新", TabUpdate},
+						}
+						for _, item := range subItems {
+							active := sub == item.tab
+							sb := ui.Row(c.Key(item.key)).Height(26).PaddingX(12).Radius(7).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+							fg := p.SecondaryFg
+							if active {
+								sb.Background(p.Card).Border(1, p.CardEdge)
+								fg = p.Foreground
+							} else if sb.Hovered() {
+								sb.Background(p.HoverFill).Border(1, ui.Transparent)
+								fg = p.Foreground
+							} else {
+								sb.Border(1, ui.Transparent)
+							}
+							t := item.tab
+							if sb.Clicked() {
+								a.OpenSettings(t)
+							}
+							sb.Children(func() {
+								ui.Text(c, item.label).FontSize(12).FontWeight(500).TextColor(fg).NoWrap()
+							})
+						}
+					})
+					ui.Spacer(c)
+				})
+
+				switch sub {
+				case TabPairing:
+					a.viewPairingCenter(c, p)
+				case TabUpdate:
+					a.viewUpdateSettings(c, p)
+				default:
+					a.viewUtilityAndModules(c, p)
+				}
+			})
+		return
+	}
+
+	ui.Column(c.Key("right-pane-chat-"+a.activeSessionID)).FillWidth().Grow(1).Background(p.Background).
+		Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 4, Opacity: 0}, Animation: &MotionSettleSpring}).
 		Children(func() {
-		switch a.activeTab {
-		case TabChat:
 			a.viewChatPane(c, p)
-		case TabPairing:
-			a.viewPairingCenter(c, p)
-		case TabUtility:
-			a.viewUtilityAndModules(c, p)
-		case TabUpdate:
-			a.viewUpdateSettings(c, p)
-		}
-	})
+		})
 }
 
 func (a *App) applyEventFrame(frame hostclient.EventFrame) {
@@ -856,8 +907,164 @@ func (a *App) applyEventFrame(frame hostclient.EventFrame) {
 		if json.Unmarshal(frame.Payload, &p) == nil {
 			a.magpieStatus = p.Status
 		}
+	case "bunny.sessions.updated":
+		var p struct {
+			Sessions []hostclient.ChatSessionSummary `json:"sessions"`
+		}
+		if json.Unmarshal(frame.Payload, &p) == nil && len(p.Sessions) > 0 {
+			a.syncChatSessions(p.Sessions)
+		}
 	}
 }
+
+func (a *App) ensurePrimarySessionTab() {
+	for _, s := range a.chatSessions {
+		if s.IsPrimary || s.SessionID == "mvs_sunny_root" {
+			return
+		}
+	}
+	a.chatSessions = append([]hostclient.ChatSessionSummary{{SessionID: "mvs_sunny_root", Title: "Sunny", IsPrimary: true}}, a.chatSessions...)
+}
+
+func (a *App) syncChatSessions(incoming []hostclient.ChatSessionSummary) {
+	if len(incoming) == 0 {
+		a.ensurePrimarySessionTab()
+		return
+	}
+	a.chatSessions = append([]hostclient.ChatSessionSummary(nil), incoming...)
+	a.ensurePrimarySessionTab()
+}
+
+func (a *App) currentSettingsSubTab() Tab {
+	if a.activeTab != TabChat {
+		return a.activeTab
+	}
+	if a.settingsSubTab == TabPairing || a.settingsSubTab == TabUpdate || a.settingsSubTab == TabUtility {
+		return a.settingsSubTab
+	}
+	return TabUtility
+}
+
+func (a *App) OpenSettings(sub Tab) {
+	if sub == TabChat {
+		sub = TabUtility
+	}
+	a.settingsOpen = true
+	a.settingsSubTab = sub
+	a.activeTab = sub
+	a.usageOpen = false
+	if sub == TabPairing {
+		if a.pairingBundle.Code == "" {
+			go a.refreshPairingBundle()
+		}
+		go a.refreshPairedDevices()
+	}
+}
+
+func (a *App) CloseSettings() {
+	a.settingsOpen = false
+	a.activeTab = TabChat
+}
+
+func (a *App) selectChatSessionTab(spaceID, sessionID string) {
+	a.settingsOpen = false
+	a.usageOpen = false
+	if a.activeTab == TabChat && a.activeSessionID == sessionID && a.activeSpaceID == spaceID {
+		return
+	}
+	a.switchActiveSession(spaceID, sessionID)
+}
+
+func (a *App) openNamedSession(spaceID, sessionID, title string) {
+	if sessionID == "" {
+		sessionID = "mvs_sunny_root"
+	}
+	a.ensurePrimarySessionTab()
+	found := false
+	for _, s := range a.chatSessions {
+		if s.SessionID == sessionID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		if strings.TrimSpace(title) == "" {
+			title = "事项对话"
+		}
+		a.chatSessions = append(a.chatSessions, hostclient.ChatSessionSummary{
+			SessionID: sessionID,
+			Title:     title,
+			SpaceID:   spaceID,
+			IsPrimary: sessionID == "mvs_sunny_root",
+		})
+	}
+	a.selectChatSessionTab(spaceID, sessionID)
+}
+
+func (a *App) CreateNewChatSession() {
+	a.ensurePrimarySessionTab()
+	a.settingsOpen = false
+	a.activeTab = TabChat
+	localID := fmt.Sprintf("mvs_chat_%x", time.Now().UnixNano()&0xffffffff)
+	label := fmt.Sprintf("新对话 %d", len(a.chatSessions))
+	a.chatSessions = append(a.chatSessions, hostclient.ChatSessionSummary{
+		SessionID:   localID,
+		Title:       label,
+		IsPrimary:   false,
+		CreatedAtMs: time.Now().UnixMilli(),
+		UpdatedAtMs: time.Now().UnixMilli(),
+	})
+	a.activeSpaceID = ""
+	a.activeSessionID = localID
+	a.messages = nil
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if created, err := a.client.CreateSession(ctx, label, ""); err == nil && created.SessionID != "" {
+			a.runOnUI(func() {
+				for i := range a.chatSessions {
+					if a.chatSessions[i].SessionID == localID {
+						a.chatSessions[i] = created
+						break
+					}
+				}
+				if a.activeSessionID == localID {
+					a.activeSessionID = created.SessionID
+				}
+			})
+		}
+	}()
+}
+
+func (a *App) CloseChatSession(sessionID string) {
+	if sessionID == "" || sessionID == "mvs_sunny_root" {
+		return
+	}
+	kept := make([]hostclient.ChatSessionSummary, 0, len(a.chatSessions))
+	for _, s := range a.chatSessions {
+		if s.SessionID != sessionID || s.IsPrimary {
+			kept = append(kept, s)
+		}
+	}
+	a.chatSessions = kept
+	a.ensurePrimarySessionTab()
+	if a.activeSessionID == sessionID {
+		fallback := a.chatSessions[len(a.chatSessions)-1]
+		a.switchActiveSession(fallback.SpaceID, fallback.SessionID)
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = a.client.DeleteSession(ctx, sessionID)
+	}()
+}
+
+func (a *App) ChatSessions() []hostclient.ChatSessionSummary {
+	a.ensurePrimarySessionTab()
+	return append([]hostclient.ChatSessionSummary(nil), a.chatSessions...)
+}
+
+func (a *App) SettingsOpen() bool { return a.settingsOpen || a.activeTab != TabChat }
 
 func (a *App) switchActiveSession(spaceID, sessionID string) {
 	if sessionID == "" {
@@ -865,6 +1072,7 @@ func (a *App) switchActiveSession(spaceID, sessionID string) {
 	}
 	a.activeSpaceID = spaceID
 	a.activeSessionID = sessionID
+	a.settingsOpen = false
 	a.activeTab = TabChat
 	a.messages = nil
 	a.chatList.FollowEnd = true
@@ -887,7 +1095,13 @@ func (a *App) SeedWorkbenchForTest(wb hostclient.WorkbenchSnapshot, msgs []hostc
 
 func (a *App) RefreshFrame()            { a.runOnUI(func() {}) }
 func (a *App) ActiveTab() Tab           { return a.activeTab }
-func (a *App) SetActiveTab(t Tab)       { a.activeTab = t }
+func (a *App) SetActiveTab(t Tab) {
+	if t == TabChat {
+		a.CloseSettings()
+	} else {
+		a.OpenSettings(t)
+	}
+}
 func (a *App) Cursor() ViewCursor       { return a.cursor }
 func (a *App) PendingApprovalCount() int { return len(a.approvals) }
 

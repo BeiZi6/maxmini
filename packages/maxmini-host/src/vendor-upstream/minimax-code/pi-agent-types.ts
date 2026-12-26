@@ -11,6 +11,15 @@ export interface TextContent {
   text: string;
 }
 
+export interface ImageContent {
+  type: "image";
+  mimeType: string;
+  dataBase64: string;
+  name?: string;
+}
+
+export type UserContentBlock = TextContent | ImageContent;
+
 export interface ThinkingContent {
   type: "thinking";
   thinking: string;
@@ -39,7 +48,7 @@ export interface UsageMetrics {
 
 export interface UserMessage {
   role: "user";
-  content: string | TextContent[];
+  content: string | UserContentBlock[];
   timestamp: number;
 }
 

@@ -42,13 +42,13 @@ func (a *App) rebuildTrayMenu() {
 
 	m := mygo.NewMenu([]*mygo.MenuItem{
 		{
-			Label: "打开 Sunny 工作台",
+			Label: "打开 Sunny",
 			Click: func(*mygo.MenuItem, *mygo.Window) { _, _ = a.EnsureWindow() },
 		},
 		{
 			Label: "设备配对（二维码 / 6 位短码）",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
-				a.activeTab = TabPairing
+				a.OpenSettings(TabPairing)
 				_, _ = a.EnsureWindow()
 				go a.refreshPairingBundle()
 			},
@@ -82,7 +82,7 @@ func (a *App) rebuildTrayMenu() {
 		{
 			Label: "检查更新",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
-				a.activeTab = TabUpdate
+				a.OpenSettings(TabUpdate)
 				_, _ = a.EnsureWindow()
 				a.checkUpdatesAsync()
 			},

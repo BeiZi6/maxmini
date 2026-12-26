@@ -16,13 +16,19 @@ func (a *App) SeedShowcaseData() {
 
 	a.wsConnected = true
 	a.activeSessionID = "mvs_sunny_root"
+	a.chatSessions = []hostclient.ChatSessionSummary{
+		{SessionID: "mvs_sunny_root", Title: "Sunny", IsPrimary: true, MessageCount: 3, CreatedAtMs: now - 3600_000, UpdatedAtMs: now},
+		{SessionID: "mvs_chat_v3ios", Title: "iOS 26 灵动岛", SpaceID: "sp-sunny-v3", IsPrimary: false, MessageCount: 4, CreatedAtMs: now - 1800_000, UpdatedAtMs: now - 120_000},
+		{SessionID: "mvs_chat_perf", Title: "附件多模态链路", IsPrimary: false, MessageCount: 2, CreatedAtMs: now - 900_000, UpdatedAtMs: now - 60_000},
+	}
+	a.draftAttachments = []string{"architecture-v3.png", "host-trace.log"}
 	a.hostHealth = hostclient.HealthResponse{
 		OK:              true,
 		Service:         "maxmini-host",
 		StewardName:     "Sunny",
 		HostName:        "MSI",
 		LanAddress:      "192.168.1.24:18788",
-		HostVersion:     "0.2.6",
+		HostVersion:     "0.3.0",
 		ProtocolVersion: 2,
 		Channels:        []string{"ios_stream", "wechat"},
 	}

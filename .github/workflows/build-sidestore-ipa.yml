@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Optional iOS release tag (e.g. ios-v0.2.5) to publish a GitHub Release"
+        description: "Optional iOS release tag (e.g. ios-v0.3.0) to publish a GitHub Release"
         required: false
         default: ""
         type: string
@@ -53,11 +53,11 @@ jobs:
           rc=$?
           set -e
           if [ "$rc" -ne 1 ]; then
-            echo "Forbidden pattern check failed with grep exit code $rc (expected 1 = no matches, 0 = match found, 2 = error)"
+            echo "Forbidden pattern check failed with grep exit code $rc (expected 1 = no matches)"
             exit 1
           fi
 
-      - name: Select Latest Xcode (>= 26.0, Prefer Xcode 27)
+      - name: Select Latest Xcode (>= 26.0)
         run: |
           BEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
           sudo xcode-select -s "$BEST_XCODE"
@@ -71,7 +71,7 @@ jobs:
           .venv-assets/bin/python scripts/import-persona-assets.py --source assets/persona-source/avatar-source.jpg
           rm -rf .venv-assets
 
-      - name: Build Unsigned Release IPA (1-App-ID SideStore Edition)
+      - name: Build Unsigned Release IPA (2-App-ID SideStore Edition)
         if: hashFiles('ios/project.yml') != ''
         run: |
           brew list xcodegen &>/dev/null || brew install xcodegen
@@ -91,14 +91,36 @@ jobs:
           rm -rf build/Payload && mkdir -p build/Payload
           cp -R build/DerivedData/Build/Products/Release-iphoneos/Maxmini.app build/Payload/
           test -f build/Payload/Maxmini.app/default.metallib
-          if [ -f build/Payload/Maxmini.app/archived-expanded-entitlements.xcent ]; then
-            set +e
-            grep -q "aps-environment" build/Payload/Maxmini.app/archived-expanded-entitlements.xcent
-            ent_rc=$?
-            set -e
-            test "$ent_rc" -eq 1
-          fi
+          test -d build/Payload/Maxmini.app/PlugIns/SunnyWidgetsExtension.appex
+          APPEX_COUNT=$(find build/Payload/Maxmini.app/PlugIns -maxdepth 1 -name '*.appex' | wc -l | tr -d ' ')
+          test "$APPEX_COUNT" -eq 1
+          # Assert zero aps-environment paid entitlement in both main app and embedded WidgetExtension
+          for xcent in \
+            build/Payload/Maxmini.app/archived-expanded-entitlements.xcent \
+            build/Payload/Maxmini.app/PlugIns/SunnyWidgetsExtension.appex/archived-expanded-entitlements.xcent \
+            ios/Maxmini/MaxminiSideStore.entitlements \
+            ios/SunnyWidgets/SunnyWidgets.entitlements; do
+            if [ -f "$xcent" ]; then
+              set +e
+              grep -q "aps-environment" "$xcent"
+              ent_rc=$?
+              set -e
+              test "$ent_rc" -eq 1
+            fi
+          done
+          # Assert DisplayName=Sunny, version 0.3.0 (5), ATS enabled, and 0 UITests
+          DISPLAY_NAME=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" build/Payload/Maxmini.app/Info.plist)
+          test "$DISPLAY_NAME" = "Sunny"
+          SHORT_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" build/Payload/Maxmini.app/Info.plist)
+          test "$SHORT_VER" = "0.3.0"
+          ATS_ALLOW=$(/usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoads" build/Payload/Maxmini.app/Info.plist)
+          test "$ATS_ALLOW" = "true"
           (cd build && zip -qry ../Maxmini-SideStore.ipa Payload)
+          set +e
+          unzip -l Maxmini-SideStore.ipa | grep -qi "UITests"
+          ut_rc=$?
+          set -e
+          test "$ut_rc" -eq 1
           ls -lh Maxmini-SideStore.ipa
 
       - name: Upload Unsigned SideStore IPA Artifact
@@ -119,4 +141,6 @@ jobs:
           IPA_SIZE=$(stat -f%z Maxmini-SideStore.ipa)
           python3 scripts/update-sidestore-source.py --ipa-size "$IPA_SIZE" --tag "$RELEASE_TAG" --repo "${GITHUB_REPOSITORY}"
           gh release upload "$RELEASE_TAG" Maxmini-SideStore.ipa sidestore/sidestore-source.json --clobber || \
-          gh release create "$RELEASE_TAG" Maxmini-SideStore.ipa sidestore/sidestore-source.json --generate-notes
+          gh release create "$RELEASE_TAG" Maxmini-SideStore.ipa sidestore/sidestore-source.json \
+            --title "Sunny iOS $RELEASE_TAG (SideStore 2-App-ID)" \
+            --notes "Unsigned SideStore 2-App-ID .ipa with SunnyWidgetsExtension (Live Activity, Dynamic Island, Control Center, Widgets) and zero paid entitlements."

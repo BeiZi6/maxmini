@@ -1,9 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// UITextView subclass that intercepts paste commands so rich clipboard payloads
-/// (`public.html` / `public.rtf`) convert losslessly into clean GFM Markdown while
-/// plain Markdown text retains all newlines and syntax verbatim.
 final class MarkdownPasteUITextView: UITextView {
     var onMarkdownPaste: ((String) -> Void)?
 
@@ -17,11 +14,9 @@ final class MarkdownPasteUITextView: UITextView {
     }
 }
 
-/// Auto-growing (1...5 lines) transparent SwiftUI wrapper around `MarkdownPasteUITextView`.
-/// Uses iOS 26 `sizeThatFits(_:uiView:context:)` so the enclosing Liquid Glass composer pill
-/// expands smoothly with zero inner box or corner-radius conflict.
 struct MarkdownPasteTextView: UIViewRepresentable {
     @Binding var text: String
+    @Binding var isFocused: Bool
     let placeholder: String
     var minLines: Int = 1
     var maxLines: Int = 5
@@ -49,7 +44,6 @@ struct MarkdownPasteTextView: UIViewRepresentable {
         tv.isScrollEnabled = false
         tv.showsVerticalScrollIndicator = false
         tv.showsHorizontalScrollIndicator = false
-        tv.keyboardDismissMode = .interactive
         tv.returnKeyType = .default
         tv.accessibilityIdentifier = "chat.composer.input"
         tv.accessibilityLabel = placeholder
@@ -64,6 +58,12 @@ struct MarkdownPasteTextView: UIViewRepresentable {
             uiView.text = text
         }
         uiView.accessibilityLabel = placeholder
+
+        if !isFocused && uiView.isFirstResponder {
+            uiView.resignFirstResponder()
+        } else if isFocused && !uiView.isFirstResponder && uiView.window != nil {
+            uiView.becomeFirstResponder()
+        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: MarkdownPasteUITextView, context: Context) -> CGSize? {
@@ -92,12 +92,116 @@ struct MarkdownPasteTextView: UIViewRepresentable {
             self.parent = parent
         }
 
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !parent.isFocused {
+                parent.isFocused = true
+            }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if parent.isFocused {
+                parent.isFocused = false
+            }
+        }
+
         func textViewDidChange(_ textView: UITextView) {
             let updated = textView.text ?? ""
             if parent.text != updated {
                 parent.text = updated
             }
             parent.onTextChange?(updated)
+        }
+    }
+}
+
+struct ChatCanvasKeyboardDismissInstaller: UIViewRepresentable {
+    let onDismiss: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onDismiss: onDismiss)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        DispatchQueue.main.async {
+            context.coordinator.installIfNeeded(from: view)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onDismiss = onDismiss
+        DispatchQueue.main.async {
+            context.coordinator.installIfNeeded(from: uiView)
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onDismiss: () -> Void
+        private weak var attachedScrollView: UIScrollView?
+        private weak var tapRecognizer: UITapGestureRecognizer?
+
+        init(onDismiss: @escaping () -> Void) {
+            self.onDismiss = onDismiss
+        }
+
+        func installIfNeeded(from anchor: UIView) {
+            guard let target = findEnclosingScrollView(from: anchor) else { return }
+            if attachedScrollView === target, tapRecognizer != nil {
+                return
+            }
+            if let prev = attachedScrollView, let rec = tapRecognizer {
+                prev.removeGestureRecognizer(rec)
+            }
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleCanvasTap))
+            tap.cancelsTouchesInView = false
+            tap.delaysTouchesBegan = false
+            tap.requiresExclusiveTouchType = false
+            tap.delegate = self
+            target.addGestureRecognizer(tap)
+            attachedScrollView = target
+            tapRecognizer = tap
+        }
+
+        private func findEnclosingScrollView(from view: UIView) -> UIScrollView? {
+            var current: UIView? = view.superview
+            while let node = current {
+                if let sv = node as? UIScrollView {
+                    return sv
+                }
+                current = node.superview
+            }
+            return nil
+        }
+
+        @objc private func handleCanvasTap() {
+            onDismiss()
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            var node: UIView? = touch.view
+            while let v = node {
+                if v is UIControl || v is MarkdownPasteUITextView {
+                    return false
+                }
+                if let sv = v as? UIScrollView, sv !== attachedScrollView, sv.contentSize.width > sv.bounds.width + 4 {
+                    return false
+                }
+                let cls = NSStringFromClass(type(of: v))
+                if cls.contains("Selection") || cls.contains("Loupe") || cls.contains("Grabber") {
+                    return false
+                }
+                node = v.superview
+            }
+            return true
         }
     }
 }

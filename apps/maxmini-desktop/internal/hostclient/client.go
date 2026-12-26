@@ -3,7 +3,11 @@ package hostclient
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"mime"
+	"os"
+	"path/filepath"
 	"fmt"
 	"io"
 	"net/http"
@@ -250,3 +254,81 @@ func (c *Client) GetUsageSummary(ctx context.Context, sessionID string) (UsageSu
 	err := c.doJSON(ctx, http.MethodGet, p, nil, &out)
 	return out, err
 }
+
+func (c *Client) UploadAttachment(ctx context.Context, localPath string) (MessageAttachment, error) {
+	var out MessageAttachment
+	info, err := os.Stat(localPath)
+	if err != nil {
+		return out, err
+	}
+	const maxBytes = 20 << 20
+	if info.Size() > maxBytes {
+		return out, fmt.Errorf("文件超过 20 MB 上限")
+	}
+	bytesData, err := os.ReadFile(localPath)
+	if err != nil {
+		return out, err
+	}
+	name := filepath.Base(localPath)
+	mimeType := mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	if idx := strings.Index(mimeType, ";"); idx > 0 {
+		mimeType = strings.TrimSpace(mimeType[:idx])
+	}
+	payload := map[string]any{
+		"name":       name,
+		"mimeType":   mimeType,
+		"dataBase64": base64.StdEncoding.EncodeToString(bytesData),
+	}
+	err = c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/attachments", payload, &out)
+	return out, err
+}
+
+func (c *Client) SendMessageWithAttachments(ctx context.Context, sessionID, spaceID, clientMsgID, text, effort string, attachments []MessageAttachment) error {
+	if sessionID == "" {
+		sessionID = "mvs_sunny_root"
+	}
+	payload := map[string]any{
+		"clientMsgId": clientMsgID,
+		"text":        text,
+	}
+	if effort != "" {
+		payload["effort"] = effort
+	}
+	if spaceID != "" {
+		payload["spaceId"] = spaceID
+	}
+	if len(attachments) > 0 {
+		payload["attachments"] = attachments
+	}
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/sessions/"+url.PathEscape(sessionID)+"/messages", payload, nil)
+}
+
+func (c *Client) ListSessions(ctx context.Context) ([]ChatSessionSummary, string, error) {
+	var out struct {
+		Sessions      []ChatSessionSummary `json:"sessions"`
+		MainSessionID string               `json:"mainSessionId"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/bunny/sessions", nil, &out)
+	return out.Sessions, out.MainSessionID, err
+}
+
+func (c *Client) CreateSession(ctx context.Context, title, spaceID string) (ChatSessionSummary, error) {
+	var out ChatSessionSummary
+	body := map[string]any{}
+	if strings.TrimSpace(title) != "" {
+		body["title"] = strings.TrimSpace(title)
+	}
+	if strings.TrimSpace(spaceID) != "" {
+		body["spaceId"] = strings.TrimSpace(spaceID)
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/sessions", body, &out)
+	return out, err
+}
+
+func (c *Client) DeleteSession(ctx context.Context, sessionID string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/api/v1/bunny/sessions/"+url.PathEscape(sessionID), nil, nil)
+}
+

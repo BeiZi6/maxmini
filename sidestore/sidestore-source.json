@@ -7,26 +7,31 @@
       "name": "Sunny",
       "bundleIdentifier": "app.maxmini",
       "developerName": "Sunny",
-      "subtitle": "Sunny AI Steward & E2E Remote Desktop",
-      "localizedDescription": "Native iOS 26+ Liquid Glass client for Sunny agent orchestration, workbench tracking, native approvals, and low-latency E2E remote desktop.",
+      "subtitle": "Sunny 纯种 Agent Harness 与远程桌面",
+      "localizedDescription": "iOS 26 原生 Sunny 客户端：支持双星天文星盘配对、Apple 原生翻译（含思维链）、Decision Auto 思考强度、T3 额度统计、多模态附件、实时活动灵动岛、控制中心与低延迟远程桌面（2-App-ID 免费签名友好）。",
       "iconURL": "https://raw.githubusercontent.com/BeiZi6/maxmini/main/ios/Maxmini/Resources/AppIcon-1024.png",
-      "tintColor": "#38BDF8",
+      "tintColor": "#D8B98E",
       "versions": [
         {
-          "version": "0.1.0",
-          "date": "2026-12-25T12:00:00Z",
-          "localizedDescription": "M1 scaffold & initial SideStore 1-App-ID template (free personal Apple ID compatible).",
-          "downloadURL": "https://github.com/BeiZi6/maxmini/releases/download/v0.1.0/Maxmini-SideStore.ipa",
+          "version": "0.3.0",
+          "date": "2026-12-25T20:00:00Z",
+          "localizedDescription": "Sunny v0.3.0：灰度头像全套图标、72 刻度天文星盘开屏配对、极简设置与本机 Magpie 自动接入、Apple 原生正文+思维链翻译、键盘/语音 P0 根治、等高状态卡、点击原点跑马灯、CoreHaptics 2.0、T3 额度统计、Decision Auto 判档、显式添加附件以及 2-App-ID 灵动岛/控制中心/小组件生态包。",
+          "downloadURL": "https://github.com/BeiZi6/maxmini/releases/download/ios-v0.3.0/Maxmini-SideStore.ipa",
           "size": 0,
           "minOSVersion": "26.0"
         }
       ],
       "appPermissions": {
-        "entitlements": [],
+        "entitlements": [
+          "com.apple.security.application-groups"
+        ],
         "privacy": {
-          "NSCameraUsageDescription": "Sunny uses the camera to scan the pairing QR code shown on your computer.",
-          "NSMicrophoneUsageDescription": "Sunny listens so you can dictate voice instructions to Sunny or your computer.",
-          "NSLocalNetworkUsageDescription": "Sunny discovers and connects directly to your paired computer on your local network for lowest latency."
+          "NSCameraUsageDescription": "Sunny 使用相机扫描电脑端配对二维码或拍摄附件照片。",
+          "NSPhotoLibraryUsageDescription": "Sunny 访问相册以便选择图片作为附件发送给电脑端。",
+          "NSMicrophoneUsageDescription": "Sunny 使用麦克风接收你的语音指令并实时转写。",
+          "NSSpeechRecognitionUsageDescription": "Sunny 使用语音识别将口述内容转写为文本。",
+          "NSFaceIDUsageDescription": "Sunny 使用面容 ID 保护你的电脑远程桌面与高危操作审批。",
+          "NSLocalNetworkUsageDescription": "Sunny 在局域网内发现并低延迟直连你的电脑宿主机。"
         }
       }
     }

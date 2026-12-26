@@ -14,15 +14,15 @@ import (
 func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 	// Alma floating rounded sidebar card (Radius 12 + 1px CardEdge + soft shadow)
 	ui.Column(c.Key("sbCard")).Fill().Radius(12).Background(p.Card).Border(1, p.CardEdge).Shadow(0, 4, 16, -2, p.CardShadow).Clip().Children(func() {
-		// Top drag header inside floating sidebar card: Sunny workbench capsule
+		// Top drag header inside floating sidebar card: ultra-clean Avatar + Sunny + status dot
 		ui.Row(c).FillWidth().Height(42).PaddingX(12).AlignItems(ui.Center).Gap(8).DragWindow().Children(func() {
-			ui.Row(c).PaddingX(8).PaddingY(4).Radius(8).Background(p.RecessedWell).Border(1, p.Hairline).Gap(7).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
 				if bm := a.ensureAvatarBitmap(); bm != nil {
-					ui.Image(c, bm).Size(18, 18).Radius(9)
+					ui.Image(c, bm).Size(20, 20).Radius(10)
 				} else {
-					ui.Box(c).Size(18, 18).Radius(9).Background(p.Secondary)
+					ui.Box(c).Size(20, 20).Radius(10).Background(p.Secondary)
 				}
-				ui.Text(c, "Sunny 工作台").FontSize(12).FontWeight(600).TextColor(p.Foreground)
+				ui.Text(c, "Sunny").FontSize(13).FontWeight(600).TextColor(p.Foreground).NoWrap()
 				dot := p.Amber
 				if a.wsConnected || a.hostHealth.OK {
 					dot = p.Green
@@ -120,20 +120,43 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 			})
 		})
 
-		// Subtle bottom status strip inside the floating sidebar card (no debug/version clutter)
-		ui.Row(c).FillWidth().PaddingX(12).PaddingY(8).BorderWidth(1, 0, 0, 0).BorderColor(p.Hairline).AlignItems(ui.Center).Gap(6).Children(func() {
+		// Bottom-left footer: quiet host status + unified Settings entry (models/pairing/updates)
+		ui.Row(c).FillWidth().PaddingX(10).PaddingY(7).BorderWidth(1, 0, 0, 0).BorderColor(p.Hairline).AlignItems(ui.Center).Gap(6).Children(func() {
 			dot := p.MutedFg
-			label := "未连接宿主机"
+			label := "未连接"
 			if a.wsConnected || a.hostHealth.OK {
 				dot = p.Green
 				if a.hostHealth.HostName != "" {
 					label = "已连接 · " + a.hostHealth.HostName
 				} else {
-					label = "本机已连接"
+					label = "已连接"
 				}
 			}
 			ui.Box(c).Size(6, 6).Radius(3).Background(dot)
-			ui.Text(c, label).FontSize(11).TextColor(p.MutedFg)
+			ui.Text(c, label).FontSize(11).TextColor(p.MutedFg).MaxLines(1).Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Spacer(c)
+			settingsActive := a.settingsOpen || a.activeTab != TabChat
+			setBtn := ui.Row(c.Key("btn-sidebar-settings")).Height(26).PaddingX(8).Radius(7).AlignItems(ui.Center).Gap(5).Cursor(ui.CursorPointer).Shrink(0).Tooltip("打开统一设置（模型 / 配对 / 更新）")
+			setFg := p.SecondaryFg
+			if settingsActive {
+				setBtn.Background(p.Secondary).Border(1, p.Border)
+				setFg = p.Foreground
+			} else if setBtn.Hovered() {
+				setBtn.Background(p.HoverFill)
+				setFg = p.Foreground
+			}
+			applyTactileButtonPose(setBtn, false, 0.96)
+			if setBtn.Clicked() {
+				if settingsActive {
+					a.CloseSettings()
+				} else {
+					a.OpenSettings(a.currentSettingsSubTab())
+				}
+			}
+			setBtn.Children(func() {
+				ui.Box(c).Size(13, 13).Draw(func(pt *ui.Painter, r ui.Rect) { drawIconGear(pt, r, setFg) })
+				ui.Text(c, "设置").FontSize(11.5).FontWeight(500).TextColor(setFg).NoWrap()
+			})
 		})
 	})
 }
@@ -169,7 +192,7 @@ func (a *App) viewSpaceCardInProgress(c *ui.Context, p Palette, sp hostclient.Sp
 		}
 		hdr := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
 		if hdr.Clicked() {
-			a.switchActiveSession(sp.SpaceID, "mvs_sunny_root")
+			a.openNamedSession(sp.SpaceID, "mvs_sunny_root", "Sunny")
 		}
 		hdr.Children(func() {
 			ui.Text(c, fmt.Sprintf("%s · %d", sp.Name, sp.TotalTasks)).FontSize(13).FontWeight(600).TextColor(p.Foreground).Grow(1)
@@ -229,7 +252,7 @@ func (a *App) viewSpaceCardInProgress(c *ui.Context, p Palette, sp hostclient.Sp
 								erow.Background(p.HoverFill)
 							}
 							if erow.Clicked() {
-								a.switchActiveSession(sp.SpaceID, t.SessionID)
+								a.openNamedSession(sp.SpaceID, t.SessionID, t.Title)
 							}
 							erow.Children(func() {
 								ui.Box(c).Size(4, 4).Radius(2).Background(p.MutedFg)
@@ -302,7 +325,7 @@ func (a *App) viewSpaceCardCompact(c *ui.Context, p Palette, sp hostclient.Space
 		row.Background(p.CardHover)
 	}
 	if row.Clicked() {
-		a.switchActiveSession(sp.SpaceID, "bunny-main")
+		a.openNamedSession(sp.SpaceID, "mvs_sunny_root", "Sunny")
 	}
 	row.Children(func() {
 		label := sp.Name

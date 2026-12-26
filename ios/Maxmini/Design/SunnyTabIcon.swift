@@ -1,85 +1,62 @@
 import SwiftUI
 import UIKit
 
-/// Original minimalist Sunny vector emblem for the iOS 26 Liquid Glass TabBar:
-/// a crisp 4-point astroid star core nested inside a fine solar orbit halo with
-/// 8 calibrated sunray ticks and >= 1.6pt negative-space optical channels at 24pt.
-@MainActor
+/// Sunny Bottom TabBar Icon powered 100% by the Stage-1 grayscale converted portrait template
+/// (`SunnyTabIcon.imageset` in Assets.xcassets, `template-rendering-intent: template`).
+/// Uses subtle vertical elastic nod frames (ZERO rotation) on tab selection so the portrait stays upright.
 enum SunnyTabIcon {
-    static let tabBarImage: UIImage = renderTemplateIcon(pointSize: 24, rayRotation: 0, haloScale: 1.0, coreScale: 1.0)
+    static let tabBarImage: UIImage = renderTabIcon(scale: 1.0, yOffset: 0.0)
 
-    /// 16-frame pre-baked @3x template lookup table (< 32 KB total). Frame 15 settles at +45 deg,
-    /// which is geometrically identical to Frame 0 due to 8-ray rotational symmetry.
-    static let selectionFrames: [UIImage] = (0..<16).map { idx in
-        let t = Double(idx) / 15.0
-        let omega = 8.4
-        let decay = exp(-0.82 * omega * t)
-        let springVal = idx == 15 ? 1.0 : (1.0 - decay * (cos(omega * 0.57 * t) + 1.43 * sin(omega * 0.57 * t)))
-        let pulse = idx == 15 ? 0.0 : sin(t * .pi) * exp(-2.2 * t)
-        return renderTemplateIcon(
-            pointSize: 24,
-            rayRotation: CGFloat(springVal) * (.pi / 4.0),
-            haloScale: 1.0 + CGFloat(pulse * 0.075),
-            coreScale: 1.0 + CGFloat(pulse * 0.055)
-        )
+    /// 14-frame subtle spring nod sequence (scale + gentle vertical offset, zero rotation).
+    static let selectionFrames: [UIImage] = {
+        let count = 14
+        return (0..<count).map { i in
+            let u = Double(i) / Double(max(count - 1, 1))
+            let damped = exp(-5.0 * u) * sin(u * .pi * 2.0)
+            let scale = CGFloat(1.0 + 0.08 * damped)
+            let yOff = CGFloat(-0.9 * damped)
+            return renderTabIcon(scale: scale, yOffset: yOff)
+        }
+    }()
+
+    /// Template image for iOS 26 Dynamic Island compact/minimal states (18pt grayscale avatar).
+    static var islandTemplateImage: UIImage {
+        if let img = UIImage(named: "SunnyIslandIcon") {
+            return img.withRenderingMode(.alwaysTemplate)
+        }
+        return tabBarImage
     }
 
-    static func renderTemplateIcon(
-        pointSize: CGFloat = 24,
-        rayRotation: CGFloat = 0,
-        haloScale: CGFloat = 1.0,
-        coreScale: CGFloat = 1.0
-    ) -> UIImage {
+    /// Template image for Control Center & quick controls (24pt grayscale avatar).
+    static var controlTemplateImage: UIImage {
+        if let img = UIImage(named: "SunnyControlIcon") {
+            return img.withRenderingMode(.alwaysTemplate)
+        }
+        return tabBarImage
+    }
+
+    private static func renderTabIcon(scale: CGFloat, yOffset: CGFloat) -> UIImage {
+        let base = UIImage(named: "SunnyTabIcon")?.withRenderingMode(.alwaysTemplate)
+        let canvasSize = CGSize(width: 24, height: 24)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 3.0
         format.opaque = false
-        format.preferredRange = .standard
-
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: pointSize, height: pointSize), format: format)
-        let img = renderer.image { ctx in
+        let renderer = UIGraphicsImageRenderer(size: canvasSize, format: format)
+        let rendered = renderer.image { ctx in
             let cg = ctx.cgContext
-            let s = pointSize / 24.0
-            let cx = 12.0 * s
-            let cy = 12.0 * s
-
-            cg.setShouldAntialias(true)
-            cg.setAllowsAntialiasing(true)
-            cg.setFillColor(UIColor.black.cgColor)
-            cg.setStrokeColor(UIColor.black.cgColor)
-            cg.setLineCap(.round)
-            cg.setLineJoin(.round)
-
-            // 1. Crisp 4-point astroid star core (3.65pt radius -> >= 1.9pt clear channel to halo ring)
-            let starR = 3.65 * s * coreScale
-            let starCtrl = 0.60 * s * coreScale
-            let starPath = CGMutablePath()
-            starPath.move(to: CGPoint(x: cx, y: cy - starR))
-            starPath.addQuadCurve(to: CGPoint(x: cx + starR, y: cy), control: CGPoint(x: cx + starCtrl, y: cy - starCtrl))
-            starPath.addQuadCurve(to: CGPoint(x: cx, y: cy + starR), control: CGPoint(x: cx + starCtrl, y: cy + starCtrl))
-            starPath.addQuadCurve(to: CGPoint(x: cx - starR, y: cy), control: CGPoint(x: cx - starCtrl, y: cy + starCtrl))
-            starPath.addQuadCurve(to: CGPoint(x: cx, y: cy - starR), control: CGPoint(x: cx - starCtrl, y: cy - starCtrl))
-            starPath.closeSubpath()
-            cg.addPath(starPath)
-            cg.fillPath()
-
-            // 2. Solar orbit halo ring (6.60pt radius @ 1.45pt stroke -> crisp negative space)
-            let haloR = 6.60 * s * haloScale
-            cg.setLineWidth(1.45 * s)
-            cg.addEllipse(in: CGRect(x: cx - haloR, y: cy - haloR, width: haloR * 2, height: haloR * 2))
-            cg.strokePath()
-
-            // 3. 8 rotated sunray ticks (>= 1.6pt clear gap outside halo ring)
-            cg.setLineWidth(1.45 * s)
-            for i in 0..<8 {
-                let angle = CGFloat(i) * (.pi / 4.0) + rayRotation
-                let isCardinal = (i % 2 == 0)
-                let innerR = (isCardinal ? 8.95 : 9.25) * s * haloScale
-                let outerR = (isCardinal ? 11.25 : 10.75) * s
-                cg.move(to: CGPoint(x: cx + cos(angle) * innerR, y: cy + sin(angle) * innerR))
-                cg.addLine(to: CGPoint(x: cx + cos(angle) * outerR, y: cy + sin(angle) * outerR))
+            cg.saveGState()
+            cg.translateBy(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5 + yOffset)
+            cg.scaleBy(x: scale, y: scale)
+            let drawRect = CGRect(x: -12, y: -12, width: 24, height: 24)
+            if let base {
+                base.draw(in: drawRect)
+            } else {
+                // Fallback circle only if asset catalog is absent in an isolated preview
+                cg.setFillColor(UIColor.label.cgColor)
+                cg.fillEllipse(in: drawRect.insetBy(dx: 3, dy: 3))
             }
-            cg.strokePath()
+            cg.restoreGState()
         }
-        return img.withRenderingMode(.alwaysTemplate)
+        return rendered.withRenderingMode(.alwaysTemplate)
     }
 }

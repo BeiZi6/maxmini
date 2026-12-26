@@ -790,7 +790,7 @@ export class GenericMcpClient {
         {
           protocolVersion: "2024-11-05",
           capabilities: {},
-          clientInfo: { name: "maxmini-host", version: "0.2.6" },
+          clientInfo: { name: "maxmini-host", version: "0.3.0" },
         },
         timeoutMs,
         signal
@@ -805,7 +805,7 @@ export class GenericMcpClient {
       {
         protocolVersion: "2024-11-05",
         capabilities: {},
-        clientInfo: { name: "maxmini-host", version: "0.2.6" },
+        clientInfo: { name: "maxmini-host", version: "0.3.0" },
       },
       timeoutMs,
       signal

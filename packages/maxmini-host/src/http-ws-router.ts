@@ -26,7 +26,9 @@ import {
   type AskQuestionnaireReplyAnswer,
   type AssignmentState,
   type BunnyEventFrame,
+  type ChatSessionSummary,
   type HostTerminalExecResult,
+  type MessageAttachmentRecord,
   type PermissionDecision,
   type ReleaseTracksInfo,
   type ScreenInputAckFrame,
@@ -238,6 +240,7 @@ export class MaxminiHostServer {
         extensionRegistry: this.extensionRegistry,
         magpieBridge: this.magpieBridge,
         workspaceRoot: this.workspaceRoot,
+        attachmentsDir: path.join(this.dataDir ?? path.dirname(this.hostStore.dbPath), "attachments"),
         env: options.env,
         defaultMode: options.runtimeMode ?? "live",
         onMessageDelta: (sessionId, turnId, delta) => {
@@ -662,15 +665,60 @@ export class MaxminiHostServer {
     });
   }
 
-  private async readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) {
-      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  private async readJsonBody(req: http.IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<Record<string, unknown>> {
+    const raw = await this.readRawBody(req, maxBytes);
+    if (raw.length === 0) return {};
+    const text = raw.toString("utf8").trim();
+    if (!text) return {};
+    const parsed = JSON.parse(text) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  }
+
+  private readRawBody(req: http.IncomingMessage, maxBytes = 25 * 1024 * 1024): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      req.on("data", (chunk: Buffer | string) => {
+        const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+        total += buf.length;
+        if (total > maxBytes) {
+          req.destroy();
+          reject(new Error(`payload_too_large_max_${maxBytes}`));
+          return;
+        }
+        chunks.push(buf);
+      });
+      req.on("end", () => resolve(Buffer.concat(chunks)));
+      req.on("error", reject);
+    });
+  }
+
+  private listSessionSummaries(): ChatSessionSummary[] {
+    const primaryId = this.bridge.mainSessionId;
+    const stored = this.hostStore.listChatSessions();
+    const byId = new Map<string, ChatSessionSummary>();
+    const now = Date.now();
+    byId.set(primaryId, {
+      sessionId: primaryId,
+      title: "Sunny",
+      spaceId: null,
+      isPrimary: true,
+      messageCount: this.bridge.listMessages(primaryId).length,
+      createdAtMs: now,
+      updatedAtMs: now,
+    });
+    for (const s of stored) {
+      byId.set(s.sessionId, {
+        sessionId: s.sessionId,
+        title: s.isPrimary ? (s.title || "Sunny") : s.title,
+        spaceId: s.spaceId,
+        isPrimary: s.isPrimary || s.sessionId === primaryId,
+        messageCount: this.bridge.listMessages(s.sessionId).length,
+        createdAtMs: s.createdAtMs,
+        updatedAtMs: s.updatedAtMs,
+      });
     }
-    if (chunks.length === 0) return {};
-    const raw = Buffer.concat(chunks).toString("utf8").trim();
-    if (!raw) return {};
-    return JSON.parse(raw) as Record<string, unknown>;
+    return [...byId.values()].sort((a, b) => (a.isPrimary === b.isPrimary ? a.createdAtMs - b.createdAtMs : a.isPrimary ? -1 : 1));
   }
 
   private sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -961,6 +1009,9 @@ export class MaxminiHostServer {
             magpieProbe: "/api/v1/magpie/probe",
             usageSummary: "/api/v1/usage/summary",
             agentDecision: "/api/v1/agent/decision",
+            attachments: "/api/v1/bunny/attachments",
+            sessions: "/api/v1/bunny/sessions",
+            hostFile: "/api/v1/host/file",
             utilityConfig: "/api/v1/utility/config",
             utilityTest: "/api/v1/utility/test",
             utilityTitle: "/api/v1/utility/title",
@@ -1051,6 +1102,164 @@ export class MaxminiHostServer {
         return;
       }
 
+      // Safe file download for QuickLook / preview (scoped strictly to workspaceRoot or isolated attachmentsDir)
+      if (method === "GET" && pathname === "/api/v1/host/file") {
+        const rawPath = url.searchParams.get("path") ?? "";
+        if (!rawPath.trim()) {
+          this.sendJson(res, 400, { error: "path_required" });
+          return;
+        }
+        const wsRoot = path.resolve(this.workspaceRoot);
+        const attRoot = path.resolve(path.join(this.dataDir ?? path.dirname(this.hostStore.dbPath), "attachments"));
+        const candidate = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(wsRoot, rawPath);
+        const inWs = !path.relative(wsRoot, candidate).startsWith("..") && !path.isAbsolute(path.relative(wsRoot, candidate));
+        const inAtt = !path.relative(attRoot, candidate).startsWith("..") && !path.isAbsolute(path.relative(attRoot, candidate));
+        if (!inWs && !inAtt) {
+          this.sendJson(res, 403, { error: "path_outside_allowed_roots" });
+          return;
+        }
+        if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+          this.sendJson(res, 404, { error: "file_not_found" });
+          return;
+        }
+        const ext = path.extname(candidate).toLowerCase();
+        const mimeMap: Record<string, string> = {
+          ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif",
+          ".pdf": "application/pdf", ".md": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8",
+          ".json": "application/json; charset=utf-8", ".ts": "text/plain; charset=utf-8", ".swift": "text/plain; charset=utf-8",
+          ".go": "text/plain; charset=utf-8", ".py": "text/plain; charset=utf-8", ".zip": "application/zip",
+        };
+        const data = fs.readFileSync(candidate);
+        res.writeHead(200, {
+          "Content-Type": mimeMap[ext] ?? "application/octet-stream",
+          "Content-Length": String(data.length),
+          "Content-Disposition": `inline; filename="${path.basename(candidate).replace(/"/g, "")}"`,
+        });
+        res.end(data);
+        return;
+      }
+
+      // Real Attachment Upload & Retrieval (V3 · isolated <dataDir>/attachments/, max 20 MiB)
+      if (method === "POST" && pathname === "/api/v1/bunny/attachments") {
+        const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+        const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+        let rawName = "attachment.bin";
+        let mimeType = "application/octet-stream";
+        let fileBytes: Buffer;
+        if (contentType.includes("application/json")) {
+          const body = await this.readJsonBody(req, 30 * 1024 * 1024);
+          rawName = typeof body.name === "string" && body.name.trim() ? body.name.trim() : "attachment.bin";
+          mimeType = typeof body.mimeType === "string" && body.mimeType.trim() ? body.mimeType.trim() : "application/octet-stream";
+          const b64 = typeof body.dataBase64 === "string" ? body.dataBase64.replace(/^data:[^;]+;base64,/, "") : "";
+          if (!b64) {
+            this.sendJson(res, 400, { error: "dataBase64_required" });
+            return;
+          }
+          fileBytes = Buffer.from(b64, "base64");
+        } else {
+          const hdrName = req.headers["x-filename"];
+          rawName = typeof hdrName === "string" && hdrName.trim() ? decodeURIComponent(hdrName.trim()) : "attachment.bin";
+          mimeType = contentType.split(";")[0]?.trim() || "application/octet-stream";
+          fileBytes = await this.readRawBody(req, MAX_ATTACHMENT_BYTES + 1024);
+        }
+        if (fileBytes.length === 0) {
+          this.sendJson(res, 400, { error: "empty_attachment" });
+          return;
+        }
+        if (fileBytes.length > MAX_ATTACHMENT_BYTES) {
+          this.sendJson(res, 413, { error: "attachment_too_large", maxBytes: MAX_ATTACHMENT_BYTES });
+          return;
+        }
+        const baseName = path.basename(rawName).replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").slice(0, 120) || "attachment.bin";
+        const ext = path.extname(baseName).toLowerCase();
+        if (mimeType === "application/octet-stream") {
+          const inferred: Record<string, string> = {
+            ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".heic": "image/heic",
+            ".pdf": "application/pdf", ".md": "text/markdown", ".txt": "text/plain", ".json": "application/json",
+            ".ts": "text/typescript", ".swift": "text/x-swift", ".go": "text/x-go", ".py": "text/x-python", ".log": "text/plain", ".csv": "text/csv",
+          };
+          mimeType = inferred[ext] ?? mimeType;
+        }
+        const isImage = mimeType.startsWith("image/") || [".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic"].includes(ext);
+        const attachmentId = `att_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+        const attDir = path.join(this.dataDir ?? path.dirname(this.hostStore.dbPath), "attachments");
+        fs.mkdirSync(attDir, { recursive: true });
+        const localPath = path.join(attDir, `${attachmentId}-${baseName}`);
+        fs.writeFileSync(localPath, fileBytes);
+        const record: MessageAttachmentRecord = {
+          attachmentId,
+          name: baseName,
+          mimeType,
+          sizeBytes: fileBytes.length,
+          localPath,
+          isImage,
+          uploadedAtMs: Date.now(),
+        };
+        this.hostStore.saveAttachment(record);
+        this.sendJson(res, 201, record);
+        return;
+      }
+
+      const attGetMatch = /^\/api\/v1\/bunny\/attachments\/([^/]+)$/.exec(pathname);
+      if (method === "GET" && attGetMatch) {
+        const attId = decodeURIComponent(attGetMatch[1]!);
+        const rec = this.hostStore.getAttachment(attId);
+        if (!rec || !fs.existsSync(rec.localPath)) {
+          this.sendJson(res, 404, { error: "attachment_not_found" });
+          return;
+        }
+        const bytes = fs.readFileSync(rec.localPath);
+        res.writeHead(200, {
+          "Content-Type": rec.mimeType || "application/octet-stream",
+          "Content-Length": String(bytes.length),
+          "Content-Disposition": `inline; filename="${rec.name.replace(/"/g, "")}"`,
+        });
+        res.end(bytes);
+        return;
+      }
+
+      // Real Multi-Session Chat Tab Management (V3)
+      if (method === "GET" && pathname === "/api/v1/bunny/sessions") {
+        this.sendJson(res, 200, { sessions: this.listSessionSummaries(), mainSessionId: this.bridge.mainSessionId });
+        return;
+      }
+      if (method === "POST" && pathname === "/api/v1/bunny/sessions") {
+        const body = await this.readJsonBody(req);
+        const rawTitle = typeof body.title === "string" ? body.title.trim() : "";
+        const spaceId = typeof body.spaceId === "string" && body.spaceId.trim() ? body.spaceId.trim() : null;
+        const existing = this.listSessionSummaries();
+        const title = rawTitle || `新对话 ${existing.length}`;
+        const sessionId = typeof body.sessionId === "string" && body.sessionId.trim()
+          ? body.sessionId.trim()
+          : `mvs_chat_${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`;
+        const saved = this.hostStore.upsertChatSession({
+          sessionId,
+          title,
+          spaceId,
+          isPrimary: sessionId === this.bridge.mainSessionId,
+        });
+        const summary: ChatSessionSummary = {
+          ...saved,
+          messageCount: this.bridge.listMessages(sessionId).length,
+        };
+        this.publishEvent("bunny.sessions.updated", { sessions: this.listSessionSummaries() });
+        this.sendJson(res, 201, summary);
+        return;
+      }
+      const sessDelMatch = /^\/api\/v1\/bunny\/sessions\/([^/]+)$/.exec(pathname);
+      if (method === "DELETE" && sessDelMatch) {
+        const targetId = decodeURIComponent(sessDelMatch[1]!);
+        if (targetId === this.bridge.mainSessionId) {
+          this.sendJson(res, 400, { error: "cannot_delete_primary_session" });
+          return;
+        }
+        this.agentRuntime.abortSession(targetId);
+        const deleted = this.hostStore.deleteChatSession(targetId);
+        this.publishEvent("bunny.sessions.updated", { sessions: this.listSessionSummaries() });
+        this.sendJson(res, deleted ? 200 : 404, { deleted, sessionId: targetId });
+        return;
+      }
+
       if (method === "GET" && pathname === "/api/v1/bunny/bootstrap") {
         this.sendJson(res, 200, {
           stewardName: MAXMINI_STEWARD_NAME,
@@ -1059,6 +1268,7 @@ export class MaxminiHostServer {
           agentSetupPromptVersion: AGENT_SETUP_PROMPT_VERSION,
           dynamicModules: this.dynamicModules.listModules(),
           mainSessionId: this.bridge.mainSessionId,
+          sessions: this.listSessionSummaries(),
           permissionMode: this.bridge.permissionMode,
           activeModels: this.resolveActiveModels(),
           runtime: this.agentRuntime.getConfigView(),
@@ -1622,8 +1832,34 @@ export class MaxminiHostServer {
           const body = await this.readJsonBody(req);
           const clientMsgId = typeof body.clientMsgId === "string" ? body.clientMsgId : "";
           const text = typeof body.text === "string" ? body.text : "";
-          if (!clientMsgId || !text.trim()) {
-            this.sendJson(res, 400, { error: "clientMsgId_and_text_required" });
+          const rawAtts = Array.isArray(body.attachments) ? (body.attachments as Array<Record<string, unknown>>) : [];
+          const resolvedAttachments: MessageAttachmentRecord[] = [];
+          for (const raw of rawAtts) {
+            const attId = typeof raw.attachmentId === "string" ? raw.attachmentId.trim() : "";
+            if (attId) {
+              const found = this.hostStore.getAttachment(attId);
+              if (found) {
+                resolvedAttachments.push(found);
+                continue;
+              }
+            }
+            const name = typeof raw.name === "string" ? raw.name.trim() : "";
+            const localPath = typeof raw.localPath === "string" ? raw.localPath : (typeof raw.path === "string" ? raw.path : "");
+            if (name) {
+              const mimeType = typeof raw.mimeType === "string" && raw.mimeType ? raw.mimeType : "application/octet-stream";
+              resolvedAttachments.push({
+                attachmentId: attId || `att_inline_${crypto.randomUUID().slice(0, 8)}`,
+                name,
+                mimeType,
+                sizeBytes: typeof raw.sizeBytes === "number" ? raw.sizeBytes : 0,
+                localPath,
+                isImage: Boolean(raw.isImage) || mimeType.startsWith("image/"),
+                uploadedAtMs: Date.now(),
+              });
+            }
+          }
+          if (!clientMsgId || (!text.trim() && resolvedAttachments.length === 0)) {
+            this.sendJson(res, 400, { error: "clientMsgId_and_content_required" });
             return;
           }
           const cached = this.hostStore.getClientMessageIdempotency(clientMsgId);
@@ -1631,13 +1867,24 @@ export class MaxminiHostServer {
             this.sendJson(res, 200, { ...cached, deduplicated: true });
             return;
           }
+          if (sessionId !== this.bridge.mainSessionId) {
+            const existingSess = this.hostStore.listChatSessions().find((s) => s.sessionId === sessionId);
+            if (!existingSess) {
+              this.hostStore.upsertChatSession({
+                sessionId,
+                title: text.trim().slice(0, 24) || (resolvedAttachments[0]?.name ?? "新对话"),
+                spaceId: typeof body.spaceId === "string" ? body.spaceId : null,
+                isPrimary: false,
+              });
+            }
+          }
           const existingCount = this.bridge.listMessages(sessionId).length;
           const result = this.bridge.enqueueUserMessage({
             sessionId,
             clientMsgId,
             text,
             spaceId: typeof body.spaceId === "string" ? body.spaceId : undefined,
-            attachments: Array.isArray(body.attachments) ? (body.attachments as Array<{ name: string }>) : undefined,
+            attachments: resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
           });
           let suggestedTitle: string | null = null;
           if (
@@ -1668,7 +1915,8 @@ export class MaxminiHostServer {
             text,
             spaceId: typeof body.spaceId === "string" ? body.spaceId : undefined,
             effort: typeof body.effort === "string" ? (body.effort as ThinkingEffortPreference) : undefined,
-            attachmentCount: Array.isArray(body.attachments) ? body.attachments.length : 0,
+            attachmentCount: resolvedAttachments.length,
+            attachments: resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
           });
           const responsePayload = {
             accepted: true,

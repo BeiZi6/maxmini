@@ -18,7 +18,7 @@ import (
 )
 
 func main() {
-	version := flag.String("version", "0.2.6", "Host release semver")
+	version := flag.String("version", "0.3.0", "Host release semver")
 	minDesktop := flag.String("min-desktop-version", "", "Minimum compatible Sunny.exe version")
 	tag := flag.String("tag", "", "GitHub release tag (default host-v<version>)")
 	baseURL := flag.String("base-url", "https://github.com/BeiZi6/maxmini/releases/download", "Base download URL")

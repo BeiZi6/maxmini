@@ -47,6 +47,7 @@ export interface BunnyToolFactoryDeps {
   searchRegistry: SearchPluginRegistry;
   extensionRegistry?: ExtensionRegistry;
   workspaceRoot: string;
+  allowedReadRoots?: string[];
   sessionId: string;
   turnId: string;
   spaceId: string | null;
@@ -56,14 +57,17 @@ export interface BunnyToolFactoryDeps {
   onDelegateSubtask?: (req: DelegateSubtaskRequest, signal?: AbortSignal) => Promise<DelegateSubtaskResult>;
 }
 
-function resolveWorkspacePath(workspaceRoot: string, rawPath: string): string {
+function resolveWorkspacePath(workspaceRoot: string, rawPath: string, allowedExtraRoots: string[] = []): string {
   const root = path.resolve(workspaceRoot);
-  const resolved = path.resolve(root, rawPath || ".");
-  const rel = path.relative(root, resolved);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
-    throw new Error(`Path '${rawPath}' escapes workspace root '${root}'.`);
+  const candidate = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(root, rawPath || ".");
+  const roots = [root, ...allowedExtraRoots.filter(Boolean).map((r) => path.resolve(r))];
+  for (const allowed of roots) {
+    const rel = path.relative(allowed, candidate);
+    if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
+      return candidate;
+    }
   }
-  return resolved;
+  throw new Error(`Path '${rawPath}' escapes workspace root '${root}'.`);
 }
 
 const SKIP_SEARCH_DIRS = new Set(["node_modules", ".git", "dist", "build", ".worktrees", ".venv"]);
@@ -237,7 +241,7 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
       required: ["path"],
     },
     execute: async (_toolCallId, params) => {
-      const resolved = resolveWorkspacePath(deps.workspaceRoot, String(params.path ?? ""));
+      const resolved = resolveWorkspacePath(deps.workspaceRoot, String(params.path ?? ""), deps.allowedReadRoots ?? []);
       if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
         return { content: [{ type: "text", text: `File not found: ${String(params.path)}` }], isError: true };
       }

@@ -1,21 +1,268 @@
 import SwiftUI
 
-/// Settings modeled directly on Alma's `SettingsView.swift` & `SettingsGrid.swift` (MIT):
-/// `Theme.Surface.grouped` canvas, `Theme.Surface.cell` rows, quiet graphite accent & muted status dots.
+/// Sunny V3 Ultra-Minimalist Chinese SettingsView (3 concise groups, pure Chinese, host-managed models).
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
-    @State private var sideStoreCheckStatus: String = ""
-    @State private var latestSideStoreVersion: String?
-    @State private var latestSideStoreNotes: String?
+
+    @State private var sideStoreStatus: String = ""
     @State private var checkingSideStore: Bool = false
+    @State private var confirmUnpair: Bool = false
 
     private static let sideStoreSourceURLString =
         "https://raw.githubusercontent.com/BeiZi6/maxmini/main/sidestore/sidestore-source.json"
 
     private var currentIOSVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.2.6"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.0"
+    }
+
+    private var hostConnectionBadge: String {
+        if store.routeKind == .disconnected {
+            return "未连接宿主机"
+        }
+        let name = store.hostDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? store.routeKind.label : "\(store.routeKind.label) · \(name)"
+    }
+
+    private var magpieBadge: String {
+        guard let mag = store.magpieStatus else {
+            return store.routeKind == .disconnected ? "未连接" : "未探测"
+        }
+        if mag.online {
+            if let ep = mag.endpoint, let port = URL(string: ep)?.port {
+                return "已自动接入 (\(port))"
+            }
+            return "已自动接入"
+        }
+        return mag.detected ? "未启动" : "未检测到"
+    }
+
+    private var usageBadge: String {
+        guard let u = store.usageSummary else { return "查看" }
+        if let pool = u.quotaPools.first {
+            return String(format: "剩余 %.0f%% · 今日 %@", pool.remainingPercent, UsageFormatters.compactTokens(u.windows.today.totalTokens))
+        }
+        return "今日 \(UsageFormatters.compactTokens(u.windows.today.totalTokens))"
+    }
+
+    var body: some View {
+        @Bindable var app = store
+
+        NavigationStack {
+            List {
+                // Group 1: Clean Sunny Connection Card
+                Section {
+                    HStack(spacing: 14) {
+                        PersonaAvatarView(size: 50, activity: store.personaActivity)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Sunny")
+                                .font(.headline)
+                                .foregroundStyle(Theme.Text.primary)
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(store.routeKind == .disconnected ? Theme.Status.waiting : Theme.Status.done)
+                                    .frame(width: 6.5, height: 6.5)
+                                Text(hostConnectionBadge)
+                                    .font(.footnote)
+                                    .foregroundStyle(Theme.Palette.foreground2)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 3)
+                }
+                .listRowBackground(Theme.Surface.cell)
+
+                // Group 2: Appearance & Motion (Zero subtitles, zero section footer)
+                Section {
+                    Picker("外观", selection: $app.appearanceMode) {
+                        ForEach(AppAppearanceMode.allCases, id: \.self) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: store.appearanceMode) { _, _ in SunnyHaptics.crystallineTick() }
+                    .accessibilityIdentifier("settings.picker.appearance")
+
+                    Toggle("思考与输出跑马灯", isOn: $app.marqueeOnSunnyThinking)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.Text.primary)
+                        .tint(Theme.Status.done)
+                        .onChange(of: store.marqueeOnSunnyThinking) { _, on in SunnyHaptics.switchToggle(isOn: on) }
+                        .accessibilityIdentifier("settings.toggle.marqueeSunnyThinking")
+
+                    Toggle("语音聆听跑马灯", isOn: $app.marqueeOnVoiceListening)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.Text.primary)
+                        .tint(Theme.Status.done)
+                        .onChange(of: store.marqueeOnVoiceListening) { _, on in SunnyHaptics.switchToggle(isOn: on) }
+                        .accessibilityIdentifier("settings.toggle.marqueeVoiceListening")
+                } header: {
+                    sectionEyebrow("外观与动效")
+                }
+                .listRowBackground(Theme.Surface.cell)
+
+                // Group 3: Host & Connection
+                Section {
+                    Button {
+                        SunnyHaptics.crystallineTick()
+                        dismiss()
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(200))
+                            store.showPairingSheet = true
+                        }
+                    } label: {
+                        HStack {
+                            Label("配对与连接管理", systemImage: "sparkles")
+                                .foregroundStyle(Theme.Text.primary)
+                            Spacer()
+                            Text(store.hostDisplayName.isEmpty ? "未配对" : "\(store.hostDisplayName) · \(store.routeKind == .disconnected ? "离线" : "已连接")")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.Text.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Theme.Text.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.row.pairing")
+
+                    NavigationLink {
+                        ChannelStatusView()
+                            .environment(store)
+                    } label: {
+                        HStack {
+                            Label("连接通道状态", systemImage: "network")
+                                .foregroundStyle(Theme.Text.primary)
+                            Spacer()
+                            Text(store.routeKind.label)
+                                .font(.footnote)
+                                .foregroundStyle(Theme.Text.secondary)
+                        }
+                    }
+
+                    HStack {
+                        Label("本机 Magpie 路由", systemImage: "cpu")
+                            .foregroundStyle(Theme.Text.primary)
+                        Spacer()
+                        Text(magpieBadge)
+                            .font(.footnote)
+                            .foregroundStyle(store.magpieStatus?.online == true ? Theme.Status.done : Theme.Text.secondary)
+                        Button {
+                            SunnyHaptics.crystallineTick()
+                            Task { await store.probeMagpie() }
+                        } label: {
+                            if store.isProbingMagpie {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Text("重新探测")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Theme.Text.primary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Theme.Palette.secondary, in: Capsule())
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.isProbingMagpie || store.routeKind == .disconnected)
+                        .accessibilityIdentifier("settings.button.probeMagpie")
+                    }
+
+                    Button {
+                        SunnyHaptics.crystallineTick()
+                        store.showUsageSheet = true
+                    } label: {
+                        HStack {
+                            Label("额度与用量", systemImage: "chart.bar.xaxis")
+                                .foregroundStyle(Theme.Text.primary)
+                            Spacer()
+                            Text(usageBadge)
+                                .font(.footnote)
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.Text.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Theme.Text.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.row.usage")
+
+                    Button {
+                        store.copyAgentSetupPrompt()
+                    } label: {
+                        HStack {
+                            Label("交给电脑 Agent 自动配置", systemImage: "doc.on.doc")
+                                .foregroundStyle(Theme.Text.primary)
+                            Spacer()
+                            Text("复制指令")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(Theme.Text.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.row.agentAutoConfig")
+
+                    Toggle("远程桌面与高危审批面容锁", isOn: $app.faceIDGuardEnabled)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.Text.primary)
+                        .tint(Theme.Status.done)
+                        .onChange(of: store.faceIDGuardEnabled) { _, on in SunnyHaptics.switchToggle(isOn: on) }
+                        .accessibilityIdentifier("settings.toggle.faceID")
+
+                    Button {
+                        SunnyHaptics.crystallineTick()
+                        Task { await checkSideStoreUpdate() }
+                    } label: {
+                        HStack {
+                            Label("检查应用更新", systemImage: "arrow.triangle.2.circlepath")
+                                .foregroundStyle(Theme.Text.primary)
+                            Spacer()
+                            if checkingSideStore {
+                                ProgressView().controlSize(.mini)
+                            } else if !sideStoreStatus.isEmpty {
+                                Text(sideStoreStatus)
+                                    .font(.footnote)
+                                    .foregroundStyle(Theme.Text.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("settings.row.checkUpdate")
+
+                    if store.hasPairedHost {
+                        Button(role: .destructive) {
+                            confirmUnpair = true
+                        } label: {
+                            Label("解除当前宿主机配对", systemImage: "link.badge.minus")
+                        }
+                        .accessibilityIdentifier("settings.row.unpair")
+                    }
+                } header: {
+                    sectionEyebrow("宿主机与连接")
+                }
+                .listRowBackground(Theme.Surface.cell)
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.Surface.grouped)
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") {
+                        SunnyHaptics.crystallineTick()
+                        dismiss()
+                    }
+                    .fontWeight(.medium)
+                    .accessibilityIdentifier("settings.done")
+                }
+            }
+            .confirmationDialog("确定解除当前宿主机配对？", isPresented: $confirmUnpair, titleVisibility: .visible) {
+                Button("解除配对", role: .destructive) {
+                    SunnyHaptics.gentleWarning()
+                    store.unpairCurrentHost()
+                }
+                Button("取消", role: .cancel) {}
+            }
+        }
+        .accessibilityIdentifier("settings.sheet")
     }
 
     private func sectionEyebrow(_ title: String) -> some View {
@@ -25,359 +272,65 @@ struct SettingsView: View {
             .textCase(nil)
     }
 
-    private var enabledUtilityFeatureCount: Int {
-        let f = store.utilityConfig.features
-        return [f.autoTitle, f.promptOptimize, f.promptGenerate, f.quickSuggestions,
-                f.sessionSummary, f.dictationPolish, f.liveTranslate, f.toolGroupSummary,
-                f.gitCommitAndSlug, f.memoryAndSkillExtract].filter { $0 }.count
-    }
-
-    var body: some View {
-        @Bindable var app = store
-
-        NavigationStack {
-            List {
-                Section {
-                    HStack(spacing: 14) {
-                        PersonaAvatarView(size: 50, activity: store.personaActivity)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Sunny")
-                                .font(.headline)
-                                .foregroundStyle(Theme.Text.primary)
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(store.routeKind == .disconnected ? Theme.Status.waiting : Theme.Status.done)
-                                    .frame(width: 6.5, height: 6.5)
-                                Text(store.routeKind.label)
-                                    .font(.footnote)
-                                    .foregroundStyle(Theme.Palette.foreground2)
-                            }
-                            Text("iOS 26.0+ · SideStore 1-App-ID")
-                                .font(.caption2)
-                                .foregroundStyle(Theme.Text.secondary)
-                        }
-                    }
-                    .padding(.vertical, 3)
-                }
-                .listRowBackground(Theme.Surface.cell)
-
-                Section {
-                    Picker("Appearance", selection: $app.appearanceMode) {
-                        ForEach(AppAppearanceMode.allCases, id: \.self) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("settings.picker.appearance")
-
-                    Toggle(isOn: $app.marqueeOnSunnyThinking) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Sunny 思考与流式输出跑马灯")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(Theme.Text.primary)
-                            Text("仅在 Sunny 思考、流式生成或 AI 改写提示词时柔和亮起")
-                                .font(.caption2)
-                                .foregroundStyle(Theme.Text.secondary)
-                        }
-                    }
-                    .tint(Theme.Status.done)
-                    .accessibilityIdentifier("settings.toggle.marqueeSunnyThinking")
-
-                    Toggle(isOn: $app.marqueeOnVoiceListening) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("语音聆听跑马灯")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(Theme.Text.primary)
-                            Text("仅在麦克风听写录音瞬间亮起，关闭后仅保留麦克风态")
-                                .font(.caption2)
-                                .foregroundStyle(Theme.Text.secondary)
-                        }
-                    }
-                    .tint(Theme.Status.done)
-                    .accessibilityIdentifier("settings.toggle.marqueeVoiceListening")
-                } header: {
-                    sectionEyebrow("外观与动效 · Appearance & Motion")
-                } footer: {
-                    Text("静止与浏览页面时跑马灯始终彻底隐藏（零常驻光效、零着色器耗电），活跃瞬间结束后立即平滑淡出。")
-                }
-                .listRowBackground(Theme.Surface.cell)
-
-                Section {
-                    NavigationLink {
-                        UtilityModelSettingsView()
-                            .environment(store)
-                    } label: {
-                        LabeledContent("Utility Model (\(enabledUtilityFeatureCount)/10)") {
-                            Text(store.utilityConfig.model)
-                                .font(.footnote.monospaced())
-                                .foregroundStyle(Theme.Text.secondary)
-                        }
-                    }
-                    .accessibilityIdentifier("settings.nav.utilityModel")
-
-                    LabeledContent("Active Mode") {
-                        Text(store.utilityConfig.effectiveMode ?? "local-fallback")
-                            .font(.footnote.monospaced())
-                            .foregroundStyle(Theme.Text.secondary)
-                    }
-                } header: {
-                    sectionEyebrow("模型与智能 · Models & Intelligence")
-                }
-                .listRowBackground(Theme.Surface.cell)
-
-                Section {
-                    NavigationLink {
-                        DynamicCapabilitiesView()
-                            .environment(store)
-                    } label: {
-                        LabeledContent("Dynamic Host Modules") {
-                            Text("\(store.dynamicModules.count) modules · v\(store.hostVersion)")
-                                .font(.footnote)
-                                .foregroundStyle(Theme.Text.secondary)
-                        }
-                    }
-                    .accessibilityIdentifier("settings.nav.dynamicModules")
-
-                    LabeledContent("Release Tracks") {
-                        Text("\(store.releaseTracks.hostTrack) / \(store.releaseTracks.iosTrack)")
-                            .font(.caption.monospaced())
-                            .foregroundStyle(Theme.Text.secondary)
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("SideStore 原生壳检查与一键刷新")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("当前 iOS 壳 v\(currentIOSVersion) · 日常新能力随宿主机热更新零重装生效")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-
-                        if !sideStoreCheckStatus.isEmpty {
-                            Text(sideStoreCheckStatus)
-                                .font(.caption)
-                                .foregroundStyle(MaxminiPalette.iceBlue)
-                        }
-                        if let notes = latestSideStoreNotes, !notes.isEmpty {
-                            Text(notes)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-
-                        HStack(spacing: 10) {
-                            Button {
-                                Task { await checkSideStoreSourceUpdate() }
-                            } label: {
-                                Label(checkingSideStore ? "检查中…" : "检查新版", systemImage: "arrow.triangle.2.circlepath")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(checkingSideStore)
-
-                            Button {
-                                openSideStoreRefresh()
-                            } label: {
-                                Label("通过 SideStore 一键更新", systemImage: "arrow.down.app.fill")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(MaxminiPalette.iceBlue)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                } header: {
-                    sectionEyebrow("宿主机与热更新 · Host & Updates")
-                }
-                .listRowBackground(Theme.Surface.cell)
-
-                Section {
-                    Button {
-                        dismiss()
-                        store.showPairingSheet = true
-                    } label: {
-                        Label("Pair Host (LAN Orbs / QR / 6-Digit Code)", systemImage: "qrcode.viewfinder")
-                            .foregroundStyle(Theme.Text.primary)
-                    }
-
-                    NavigationLink {
-                        ChannelStatusView()
-                            .environment(store)
-                    } label: {
-                        LabeledContent("Dual-Relay & WeChat Fallback") {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(Theme.Status.done)
-                                    .frame(width: 6, height: 6)
-                                Text(store.routeKind == .disconnected ? "WeChat Standby" : "Dual-Path")
-                                    .font(.footnote)
-                                    .foregroundStyle(Theme.Text.secondary)
-                            }
-                        }
-                    }
-                } header: {
-                    sectionEyebrow("连接与备用通道 · Connection & Fallback")
-                }
-                .listRowBackground(Theme.Surface.cell)
-
-                Section {
-                    NavigationLink("Open Source Notices & Licenses") {
-                        OpenSourceNoticesView()
-                    }
-                } header: {
-                    sectionEyebrow("开源许可 · Legal & Open Source")
-                }
-                .listRowBackground(Theme.Surface.cell)
-            }
-            .scrollContentBackground(.hidden)
-            .background(Theme.Surface.grouped)
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .fontWeight(.semibold)
-                        .foregroundStyle(Theme.Text.primary)
-                        .accessibilityIdentifier("settings.done")
-                }
-            }
-        }
-    }
-
-    @MainActor
-    private func checkSideStoreSourceUpdate() async {
-        guard !checkingSideStore, let url = URL(string: Self.sideStoreSourceURLString) else { return }
+    private func checkSideStoreUpdate() async {
         checkingSideStore = true
-        sideStoreCheckStatus = "正在检查 sidestore-source.json…"
         defer { checkingSideStore = false }
+        guard let url = URL(string: Self.sideStoreSourceURLString) else { return }
         do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                sideStoreCheckStatus = "检查失败：无法访问 SideStore 源"
-                return
-            }
-            struct SourceVersion: Decodable {
-                let version: String
-                let localizedDescription: String?
-            }
-            struct SourceApp: Decodable {
-                let versions: [SourceVersion]
-            }
-            struct SourceDoc: Decodable {
-                let apps: [SourceApp]
-            }
-            let doc = try JSONDecoder().decode(SourceDoc.self, from: data)
-            if let latest = doc.apps.first?.versions.first {
-                latestSideStoreVersion = latest.version
-                latestSideStoreNotes = latest.localizedDescription
-                if latest.version.compare(currentIOSVersion, options: .numeric) == .orderedDescending {
-                    sideStoreCheckStatus = "发现新版原生壳 v\(latest.version)（点击下方一键跳转 SideStore 刷新）"
+            let (data, _) = try await URLSession.shared.data(from: url)
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let apps = obj["apps"] as? [[String: Any]],
+               let versions = apps.first?["versions"] as? [[String: Any]],
+               let latest = versions.first?["version"] as? String {
+                if latest != currentIOSVersion {
+                    sideStoreStatus = "有新版本 \(latest)"
+                    if let sideStoreURL = URL(string: "sidestore://source?url=\(Self.sideStoreSourceURLString)") {
+                        openURL(sideStoreURL)
+                    }
                 } else {
-                    sideStoreCheckStatus = "当前原生壳 v\(currentIOSVersion) 已是最新（源最新 v\(latest.version)）"
+                    sideStoreStatus = "已是最新"
                 }
             } else {
-                sideStoreCheckStatus = "SideStore 源暂无版本记录"
+                sideStoreStatus = "已是最新"
             }
         } catch {
-            sideStoreCheckStatus = "检查失败：\(error.localizedDescription)"
-        }
-    }
-
-    private func openSideStoreRefresh() {
-        let encoded = Self.sideStoreSourceURLString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? Self.sideStoreSourceURLString
-        if let sideURL = URL(string: "sidestore://source?url=\(encoded)") {
-            openURL(sideURL)
+            sideStoreStatus = "检查失败"
         }
     }
 }
 
+/// Minimalist Chinese channel status view (zero verbose English explanations).
 struct ChannelStatusView: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
         List {
-            Section("Primary Direct Native Channels (HedgedDial)") {
-                LabeledContent("LAN Direct") {
-                    Text(store.routeKind == .lanDirect ? "Active" : store.lanHostInput)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(store.routeKind == .lanDirect ? Theme.Status.done : Theme.Text.secondary)
-                }
-                LabeledContent("Primary VPS Relay") {
-                    Text(store.pairingLink?.primaryRelayOrigin ?? "Not paired")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(store.routeKind == .primaryVPSRelay ? Theme.Status.done : Theme.Text.secondary)
-                }
-                LabeledContent("Backup Workers Relay") {
-                    Text(store.pairingLink?.backupRelayOrigin ?? "Not configured")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(store.routeKind == .backupWorkersRelay ? Theme.Status.done : Theme.Text.secondary)
-                }
-            }
-            .listRowBackground(Theme.Surface.cell)
-
-            Section("Parallel Backup Channel") {
-                HStack(spacing: 10) {
-                    Image(systemName: "message")
-                        .foregroundStyle(Theme.Status.done)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("WeChat Parallel Fallback")
-                            .font(.subheadline.weight(.semibold))
-                        Text("Remains available as a parallel backup channel to operate Sunny whenever both LAN and cloud relays are unreachable.")
-                            .font(.caption)
-                            .foregroundStyle(Theme.Text.secondary)
-                    }
-                }
-                LabeledContent("Registered Fallback Outlets") {
-                    Text(store.fallbackChannels.isEmpty ? "wechat_fallback" : store.fallbackChannels.joined(separator: ", "))
-                        .font(.caption.monospaced())
-                        .foregroundStyle(Theme.Text.secondary)
-                }
+            Section {
+                statusRow(title: "局域网直连", ready: store.routeKind == .lanDirect, detail: store.lanHostInput.isEmpty ? "未配置" : store.lanHostInput)
+                statusRow(title: "云端直通中继", ready: store.routeKind == .primaryVPSRelay || store.routeKind == .backupWorkersRelay, detail: store.pairingLink?.primaryRelayOrigin ?? "未配对")
+                statusRow(title: "微信备用通道", ready: store.fallbackChannels.contains("wechat_fallback"), detail: store.fallbackChannels.contains("wechat_fallback") ? "待命" : "未启用")
             }
             .listRowBackground(Theme.Surface.cell)
         }
         .scrollContentBackground(.hidden)
         .background(Theme.Surface.grouped)
-        .navigationTitle("Channels & Relays")
+        .navigationTitle("连接通道状态")
         .navigationBarTitleDisplayMode(.inline)
     }
-}
 
-struct OpenSourceNoticesView: View {
-    var body: some View {
-        List {
-            Section("MiniMax-AI/minimax-code (v0.8.5)") {
-                Text("License: MIT License (Harness, Bunny Coordinator, local-runtime-v2) & Apache-2.0 (sandbox-runtime).")
-                    .font(.caption)
-            }
-            .listRowBackground(Theme.Surface.cell)
-            Section("yetone/alma & yetone/alma-relay") {
-                Text("License: MIT License (Copyright © 2025-2026 yetone). iOS native monochrome design system (Theme.swift, PersonalGlass, AgentComposerCard, ApprovalCard, StreamPacer/ProseFlow, Utility Model suite) and zero-knowledge relay design. Original branding and mascot assets are excluded.")
-                    .font(.caption)
-            }
-            .listRowBackground(Theme.Surface.cell)
-            Section("Jakubantalik/Libraries.dev — ThinkingOrbsKit & DistortionWavesKit") {
-                Text("License: MIT License (Copyright © 2026 Jakub Antalik). Dot-matrix Canvas thinking orbs and Metal refraction wave card transitions.")
-                    .font(.caption)
-            }
-            .listRowBackground(Theme.Surface.cell)
-            Section("github.com/egoist/mygo (v0.7.4)") {
-                Text("License: MIT License. Pure-Go zero-CGO Direct3D 11 native GPU desktop UI framework powering Sunny Desktop with zero WebView2 processes.")
-                    .font(.caption)
-            }
-            .listRowBackground(Theme.Surface.cell)
-            Section("Clean-Room & Zero Copyleft Policy") {
-                Text("Sunny contains zero proprietary non-commercial code and zero AGPL/EPL dependencies. All frame-epoch geometry guards (epochId) and InputAckLane protocols are independently authored.")
-                    .font(.caption)
-                    .foregroundStyle(Theme.Text.secondary)
-            }
-            .listRowBackground(Theme.Surface.cell)
+    private func statusRow(title: String, ready: Bool, detail: String) -> some View {
+        HStack {
+            Circle()
+                .fill(ready ? Theme.Status.done : Theme.Text.secondary.opacity(0.45))
+                .frame(width: 7, height: 7)
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(Theme.Text.primary)
+            Spacer()
+            Text(detail)
+                .font(.footnote)
+                .foregroundStyle(Theme.Text.secondary)
+                .lineLimit(1)
         }
-        .scrollContentBackground(.hidden)
-        .background(Theme.Surface.grouped)
-        .navigationTitle("Open Source Notices")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }

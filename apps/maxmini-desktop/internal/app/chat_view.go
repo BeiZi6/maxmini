@@ -3,10 +3,13 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/BeiZi6/maxmini/apps/maxmini-desktop/internal/hostclient"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -185,8 +188,21 @@ func (a *App) viewChatMessageRow(c *ui.Context, p Palette, msg hostclient.ChatMe
 				// Exact Alma ChatUserBg right-aligned pill bubble with full Markdown + native MD copy
 				ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Start).Gap(6).Children(func() {
 					a.viewCopyMarkdownButton(c, p, msg.ID, content)
-					ui.Column(c).MaxWidth(560).PaddingX(15).PaddingY(10).Radius(16).Background(p.ChatUserBg).Border(1, p.Hairline).Children(func() {
-						markdown.View(c, content, &a.userMdOpts)
+					ui.Column(c).MaxWidth(560).PaddingX(15).PaddingY(10).Radius(16).Background(p.ChatUserBg).Border(1, p.Hairline).Gap(6).Children(func() {
+						if len(msg.Attachments) > 0 {
+							ui.Row(c).Wrap().Gap(5).Children(func() {
+								for _, att := range msg.Attachments {
+									label := att.Name
+									if label == "" {
+										label = filepath.Base(att.LocalPath)
+									}
+									statusTag(c, label, p.Foreground, p.Secondary)
+								}
+							})
+						}
+						if strings.TrimSpace(content) != "" {
+							markdown.View(c, content, &a.userMdOpts)
+						}
 					})
 				})
 				return
@@ -475,10 +491,23 @@ func (a *App) viewComposerDock(c *ui.Context, p Palette) {
 		dock.Children(func() {
 			if len(a.draftAttachments) > 0 {
 				ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-					for _, att := range a.draftAttachments {
-						statusTag(c, att, p.Foreground, p.Secondary)
+					for idx, att := range a.draftAttachments {
+						attIdx := idx
+						attLabel := formatDraftAttachmentLabel(att)
+						ui.Row(c.Key(fmt.Sprintf("att-chip-%d", attIdx))).Height(26).PaddingX(8).Radius(8).Background(p.RecessedWell).Border(1, p.Border).AlignItems(ui.Center).Gap(6).Children(func() {
+							ui.Box(c).Size(12, 12).Draw(func(pt *ui.Painter, r ui.Rect) { drawIconFile(pt, r, p.SecondaryFg) })
+							ui.Text(c, attLabel).FontSize(11.5).TextColor(p.Foreground).MaxLines(1).Ellipsis("…").MaxWidth(180)
+							rmBtn := ui.Box(c.Key(fmt.Sprintf("att-rm-%d", attIdx))).Size(16, 16).Radius(5).Center().Cursor(ui.CursorPointer).Tooltip("移除此附件")
+							if rmBtn.Hovered() {
+								rmBtn.Background(p.HoverFill)
+							}
+							if rmBtn.Clicked() {
+								a.RemoveDraftAttachment(attIdx)
+							}
+							rmBtn.Draw(func(pt *ui.Painter, r ui.Rect) { drawIconCloseSmall(pt, ui.Rect{X: r.X + 3, Y: r.Y + 3, W: 10, H: 10}, p.MutedFg) })
+						})
 					}
-					if pillActionButton(c, "att-clear", "Clear", false, p, nil).Clicked() {
+					if pillActionButton(c, "att-clear", "清空", false, p, nil).Clicked() {
 						a.draftAttachments = nil
 					}
 				})
@@ -502,6 +531,19 @@ func (a *App) viewComposerDock(c *ui.Context, p Palette) {
 				})
 
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				// Explicit circular attachment picker button (native Windows file dialog)
+				attBtn := ui.Box(c.Key("btn-add-attachment")).Size(30, 30).Radius(15).Background(p.Secondary).Border(1, p.Hairline).Center().Cursor(ui.CursorPointer).Tooltip("添加图片或文件")
+				if attBtn.Hovered() {
+					attBtn.Background(p.CardHover)
+				}
+				applyTactileButtonPose(attBtn, false, 0.94)
+				if attBtn.Clicked() {
+					a.openAttachmentPicker()
+				}
+				attBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
+					drawIconPlus(pt, ui.Rect{X: r.X + 7, Y: r.Y + 7, W: 16, H: 16}, p.Foreground)
+				})
+
 				// Icon-only magic wand button (no "Optimize" text per user preference)
 				optDisabled := a.optimizing || strings.TrimSpace(a.draftText) == ""
 				optTip := "Optimize prompt"
@@ -593,7 +635,7 @@ func (a *App) viewComposerDock(c *ui.Context, p Palette) {
 				ui.Spacer(c)
 
 				// Alma circular send button using achromatic Primary / PrimaryFg
-				canSend := strings.TrimSpace(a.draftText) != ""
+				canSend := strings.TrimSpace(a.draftText) != "" || len(a.draftAttachments) > 0
 				sendBg := p.Secondary
 				sendFg := p.MutedFg
 				if canSend {
@@ -618,15 +660,84 @@ func (a *App) viewComposerDock(c *ui.Context, p Palette) {
 	})
 }
 
+func formatDraftAttachmentLabel(pathOrName string) string {
+	base := filepath.Base(pathOrName)
+	if info, err := os.Stat(pathOrName); err == nil && !info.IsDir() {
+		sz := info.Size()
+		switch {
+		case sz >= 1<<20:
+			return fmt.Sprintf("%s · %.1f MB", base, float64(sz)/(1<<20))
+		case sz >= 1024:
+			return fmt.Sprintf("%s · %d KB", base, (sz+512)/1024)
+		default:
+			return fmt.Sprintf("%s · %d B", base, sz)
+		}
+	}
+	return base
+}
+
+func (a *App) AddDraftAttachments(paths []string) {
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		dup := false
+		for _, ex := range a.draftAttachments {
+			if ex == p {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			a.draftAttachments = append(a.draftAttachments, p)
+		}
+	}
+}
+
+func (a *App) RemoveDraftAttachment(index int) {
+	if index < 0 || index >= len(a.draftAttachments) {
+		return
+	}
+	a.draftAttachments = append(a.draftAttachments[:index], a.draftAttachments[index+1:]...)
+}
+
+func (a *App) openAttachmentPicker() {
+	win := a.currentWindow()
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:      win,
+			Title:       "添加图片或文件",
+			ButtonLabel: "添加",
+			Multiple:    true,
+			Filters: []mygo.FileFilter{
+				{Name: "所有支持文件", Extensions: []string{"png", "jpg", "jpeg", "webp", "gif", "pdf", "md", "txt", "json", "ts", "tsx", "js", "go", "swift", "py", "log", "csv", "yaml", "yml", "xml", "zip"}},
+				{Name: "图片", Extensions: []string{"png", "jpg", "jpeg", "webp", "gif"}},
+				{Name: "文档与代码", Extensions: []string{"md", "txt", "pdf", "json", "ts", "go", "swift", "py", "log", "csv"}},
+			},
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		a.runOnUI(func() {
+			a.AddDraftAttachments(paths)
+		})
+	}()
+}
+
 func (a *App) sendCurrentDraft() {
 	text := strings.TrimSpace(a.draftText)
-	if text == "" {
+	if text == "" && len(a.draftAttachments) == 0 {
 		return
 	}
 	clientMsgID := fmt.Sprintf("desk-%d", time.Now().UnixNano())
 	sessionID := a.activeSessionID
 	spaceID := a.activeSpaceID
-	att := append([]string(nil), a.draftAttachments...)
+	rawPaths := append([]string(nil), a.draftAttachments...)
+	previewAtts := make(hostclient.AttachmentList, 0, len(rawPaths))
+	for _, p := range rawPaths {
+		previewAtts = append(previewAtts, hostclient.MessageAttachment{Name: filepath.Base(p), LocalPath: p})
+	}
 
 	a.draftText = ""
 	a.draftAttachments = nil
@@ -635,7 +746,7 @@ func (a *App) sendCurrentDraft() {
 		SessionID:   sessionID,
 		Role:        "user",
 		Text:        text,
-		Attachments: att,
+		Attachments: previewAtts,
 		CreatedAtMs: time.Now().UnixMilli(),
 	})
 	a.chatList.FollowEnd = true
@@ -646,9 +757,20 @@ func (a *App) sendCurrentDraft() {
 		effort = "auto"
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := a.client.SendMessageWithEffort(ctx, sessionID, spaceID, clientMsgID, text, effort, att); err != nil {
+		uploaded := make([]hostclient.MessageAttachment, 0, len(rawPaths))
+		for _, lp := range rawPaths {
+			if rec, err := a.client.UploadAttachment(ctx, lp); err == nil {
+				uploaded = append(uploaded, rec)
+			} else {
+				a.runOnUI(func() {
+					a.setToast("附件上传失败（" + filepath.Base(lp) + "）：" + err.Error())
+				})
+				return
+			}
+		}
+		if err := a.client.SendMessageWithAttachments(ctx, sessionID, spaceID, clientMsgID, text, effort, uploaded); err != nil {
 			a.runOnUI(func() {
 				a.setToast("发送失败：" + err.Error())
 			})

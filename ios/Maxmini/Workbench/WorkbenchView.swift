@@ -11,6 +11,7 @@ struct WorkbenchView: View {
     @State private var searchText = ""
     @State private var isSearching = false
     @State private var collapsedSpaces: Set<String> = []
+    @Namespace private var zoomNS
     @State private var selectedSpaceForEnded: SpaceWorkbenchCardDTO?
     @State private var selectedTaskForDetail: ActiveTaskNodeDTO?
     @State private var copiedPromptInline = false
@@ -47,7 +48,7 @@ struct WorkbenchView: View {
 
                     // Header row matching reference screenshot & Alma typography
                     HStack(spacing: 12) {
-                        Text("My items")
+                        Text("我的事项")
                             .font(.title2.weight(.bold))
                             .foregroundStyle(Theme.Text.primary)
 
@@ -115,7 +116,7 @@ struct WorkbenchView: View {
                     }
 
                     if !filteredInProgress.isEmpty {
-                        Text("In progress")
+                        Text("进行中")
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(Theme.Text.secondary)
                             .padding(.horizontal, Theme.Spacing.gutter + 2)
@@ -161,7 +162,7 @@ struct WorkbenchView: View {
                     }
 
                     if !filteredInactive.isEmpty {
-                        Text("No recent activity")
+                        Text("近期无活动")
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(Theme.Text.secondary)
                             .padding(.horizontal, Theme.Spacing.gutter + 2)
@@ -266,6 +267,7 @@ struct WorkbenchView: View {
                 }
             }
             .presentationDetents([.medium])
+            .navigationTransition(.zoom(sourceID: space.spaceId, in: zoomNS))
         }
         .sheet(item: $selectedTaskForDetail) { task in
             TaskSessionDetailSheet(task: task)

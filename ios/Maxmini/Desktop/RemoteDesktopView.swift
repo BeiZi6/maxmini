@@ -33,12 +33,40 @@ struct RemoteDesktopView: View {
     @State private var imeFocused = false
     @State private var imeComposing = false
     @State private var stickyMods: Set<String> = []
+    @State private var biometricUnlocked: Bool = false
 
     private var ctrl: ScreenSessionController { store.screenController }
 
     var body: some View {
         ZStack(alignment: .top) {
             Theme.Deck.base.ignoresSafeArea()
+            if store.faceIDGuardEnabled && !biometricUnlocked && !store.isUIAuditFixtureMode {
+                VStack(spacing: 14) {
+                    Spacer()
+                    Image(systemName: "faceid")
+                        .font(.system(size: 38, weight: .light))
+                        .foregroundStyle(Theme.Palette.primary)
+                    Text("远程桌面已开启面容锁保护")
+                        .font(.headline)
+                        .foregroundStyle(Theme.Text.primary)
+                    Button("验证面容 ID 解锁") {
+                        Task {
+                            let ok = await SunnyBiometricGuard.authenticate(reason: "验证面容 ID 以访问电脑远程桌面")
+                            if ok { biometricUnlocked = true }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.Palette.primary)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Theme.Deck.base)
+                .zIndex(50)
+                .task {
+                    let ok = await SunnyBiometricGuard.authenticate(reason: "验证面容 ID 以访问电脑远程桌面")
+                    if ok { biometricUnlocked = true }
+                }
+            }
 
             VStack(spacing: 10) {
                 topStatusChrome

@@ -13,7 +13,7 @@ import (
 func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *testing.T) {
 	a := New(Config{
 		HostOrigin:     "http://127.0.0.1:1",
-		DesktopVersion: "0.2.6",
+		DesktopVersion: "0.3.0",
 		AllowAutoStart: false,
 	})
 
@@ -108,9 +108,9 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 	a.handleSmartScrollDown()
 	tester.Frame()
 
-	for _, tabLabel := range []string{"配对", "设置", "更新", "Sunny"} {
+	for _, tabLabel := range []string{"设置", "设备配对", "软件更新", "模型与常规", "返回对话"} {
 		if err := tester.Click(tabLabel); err != nil {
-			t.Fatalf("Click tab %q: %v", tabLabel, err)
+			t.Fatalf("Click %q: %v", tabLabel, err)
 		}
 		tester.Frame()
 	}
@@ -158,7 +158,7 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 func TestFullMarkdownIconOnlyOptimizeAndDeviceRevocationUI(t *testing.T) {
 	a := New(Config{
 		HostOrigin:     "http://127.0.0.1:1",
-		DesktopVersion: "0.2.6",
+		DesktopVersion: "0.3.0",
 		AllowAutoStart: false,
 	})
 	richMd := "# Heading One\n\n- [x] Task done\n- [ ] Pending item\n\n| Col A | Col B |\n| --- | --- |\n| Relay | Active |\n\n> Quoted insight\n\n```go\nfmt.Println(\"sunny\")\n```\n\n$$\nE = mc^2\n$$\n\n[Sunny](https://example.com)"
@@ -195,9 +195,13 @@ func TestFullMarkdownIconOnlyOptimizeAndDeviceRevocationUI(t *testing.T) {
 		t.Fatalf("expected display math TeX block to render in Sunny message")
 	}
 
-	// Switch to Pairing Center and verify device whitelist & 移除 button
-	if err := tester.Click("配对"); err != nil {
-		t.Fatalf("Click 配对: %v", err)
+	// Open bottom-left unified Settings -> 设备配对 and verify device whitelist & 移除 button
+	if err := tester.Click("设置"); err != nil {
+		t.Fatalf("Click 设置: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("设备配对"); err != nil {
+		t.Fatalf("Click 设备配对: %v", err)
 	}
 	tester.Frame()
 	if _, ok := tester.Find("已授权设备"); !ok {
@@ -218,7 +222,7 @@ func TestFullMarkdownIconOnlyOptimizeAndDeviceRevocationUI(t *testing.T) {
 func TestSunnyBrandingInDesktopUI(t *testing.T) {
 	a := New(Config{
 		HostOrigin:     "http://127.0.0.1:1",
-		DesktopVersion: "0.2.6",
+		DesktopVersion: "0.3.0",
 		AllowAutoStart: false,
 	})
 	if got := a.mainWindowOptions().Title; got != "Sunny" {
@@ -228,8 +232,11 @@ func TestSunnyBrandingInDesktopUI(t *testing.T) {
 	tester := ui.NewTester(a.View, 1200, 800)
 	tester.Frame()
 
-	if _, ok := tester.Find("Sunny 工作台"); !ok {
-		t.Fatalf("expected sidebar header to display 'Sunny 工作台'")
+	if _, ok := tester.Find("Sunny"); !ok {
+		t.Fatalf("expected sidebar header to display clean 'Sunny'")
+	}
+	if _, ok := tester.Find("Sunny 工作台"); ok {
+		t.Fatalf("sidebar header must drop redundant '工作台' suffix")
 	}
 	if _, ok := tester.Find("Sunny v0.2.6"); ok {
 		t.Fatalf("version clutter must not appear in V3 sidebar footer")
@@ -242,7 +249,7 @@ func TestSunnyBrandingInDesktopUI(t *testing.T) {
 func TestChatComposerCtrlVDispatchesNativeMarkdownPaste(t *testing.T) {
 	a := New(Config{
 		HostOrigin:     "http://127.0.0.1:1",
-		DesktopVersion: "0.2.6",
+		DesktopVersion: "0.3.0",
 		AllowAutoStart: false,
 	})
 
@@ -321,7 +328,7 @@ func TestResolveDisplayLanLabelPrefersRealLanOverLoopbackAndWildcard(t *testing.
 func TestV3ZeroPresetUsagePopoverAndAutoEffortUI(t *testing.T) {
 	a := New(Config{
 		HostOrigin:     "http://127.0.0.1:1",
-		DesktopVersion: "0.2.6",
+		DesktopVersion: "0.3.0",
 		AllowAutoStart: false,
 	})
 	// 1. Fresh app must start 100% zero-preset clean with effort=auto
@@ -352,8 +359,12 @@ func TestV3ZeroPresetUsagePopoverAndAutoEffortUI(t *testing.T) {
 
 	// 3. Verify Update page has zero Layer 1 / Layer 2 technical clutter
 	a.SetUsagePopoverOpen(false)
-	if err := tester.Click("更新"); err != nil {
-		t.Fatalf("Click 更新: %v", err)
+	if err := tester.Click("设置"); err != nil {
+		t.Fatalf("Click 设置: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("软件更新"); err != nil {
+		t.Fatalf("Click 软件更新: %v", err)
 	}
 	tester.Frame()
 	if _, ok := tester.Find("软件更新"); !ok {
@@ -363,3 +374,55 @@ func TestV3ZeroPresetUsagePopoverAndAutoEffortUI(t *testing.T) {
 		t.Fatalf("Layer 1 technical blurb must be removed in V3")
 	}
 }
+
+func TestV3MultiChatTabsUnifiedSettingsAndDraftAttachments(t *testing.T) {
+	a := New(Config{
+		HostOrigin:     "http://127.0.0.1:1",
+		DesktopVersion: "0.3.0",
+		AllowAutoStart: false,
+	})
+	if len(a.ChatSessions()) != 1 || a.ChatSessions()[0].SessionID != "mvs_sunny_root" {
+		t.Fatalf("expected primary Sunny tab initially, got %+v", a.ChatSessions())
+	}
+	a.CreateNewChatSession()
+	if len(a.ChatSessions()) != 2 {
+		t.Fatalf("expected 2 chat tabs after create, got %d", len(a.ChatSessions()))
+	}
+	newID := a.ChatSessions()[1].SessionID
+	if a.activeSessionID != newID {
+		t.Fatalf("expected active session %q, got %q", newID, a.activeSessionID)
+	}
+	a.CloseChatSession("mvs_sunny_root")
+	if len(a.ChatSessions()) != 2 {
+		t.Fatalf("primary session should not close")
+	}
+	a.CloseChatSession(newID)
+	if len(a.ChatSessions()) != 1 || a.activeSessionID != "mvs_sunny_root" {
+		t.Fatalf("expected fallback to primary after close, got sessions=%d active=%s", len(a.ChatSessions()), a.activeSessionID)
+	}
+	a.OpenSettings(TabUtility)
+	if !a.SettingsOpen() || a.ActiveTab() != TabUtility {
+		t.Fatalf("expected settings open on TabUtility")
+	}
+	a.OpenSettings(TabPairing)
+	if !a.SettingsOpen() || a.ActiveTab() != TabPairing {
+		t.Fatalf("expected settings open on TabPairing")
+	}
+	a.OpenSettings(TabUpdate)
+	if !a.SettingsOpen() || a.ActiveTab() != TabUpdate {
+		t.Fatalf("expected settings open on TabUpdate")
+	}
+	a.selectChatSessionTab("", "mvs_sunny_root")
+	if a.SettingsOpen() || a.ActiveTab() != TabChat {
+		t.Fatalf("clicking a chat tab must return from settings to chat")
+	}
+	a.AddDraftAttachments([]string{"photo.png", "notes.md", "photo.png"})
+	if len(a.draftAttachments) != 2 {
+		t.Fatalf("expected 2 deduped draft attachments, got %d", len(a.draftAttachments))
+	}
+	a.RemoveDraftAttachment(0)
+	if len(a.draftAttachments) != 1 || a.draftAttachments[0] != "notes.md" {
+		t.Fatalf("expected notes.md remaining, got %+v", a.draftAttachments)
+	}
+}
+

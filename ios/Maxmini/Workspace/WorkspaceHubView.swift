@@ -14,10 +14,8 @@ struct WorkspaceHubView: View {
     @State private var slugResult: UtilitySlugResultDTO?
     @State private var bashCheckInput = ""
     @State private var extractResult: UtilityExtractResultDTO?
-    @State private var terminalOutput: [String] = [
-        "Sunny Host Terminal · Ready",
-        "Connect to your Windows 11 Sunny host to open a live PTY session."
-    ]
+    @State private var terminalOutput: [String] = []
+    @State private var isRunningTerminalCommand = false
     @State private var terminalCommandInput = ""
 
     var body: some View {
@@ -39,7 +37,7 @@ struct WorkspaceHubView: View {
                 }
             }
             .background(Theme.Surface.grouped.ignoresSafeArea())
-            .navigationTitle("Workspace")
+            .navigationTitle("空间")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -55,7 +53,7 @@ struct WorkspaceHubView: View {
     }
 
     private var workspaceSegmentControl: some View {
-        let items: [(Int, String)] = [(0, "Deliverables"), (1, "Files"), (2, "AI Tools"), (3, "Terminal")]
+        let items: [(Int, String)] = [(0, "交付物"), (1, "文件"), (2, "工具"), (3, "终端")]
         return HStack(spacing: 4) {
             ForEach(items, id: \.0) { idx, title in
                 let active = selectedSection == idx
@@ -100,48 +98,38 @@ struct WorkspaceHubView: View {
         List {
             if store.artifacts.isEmpty {
                 ContentUnavailableView(
-                    "No Deliverables Yet",
+                    "暂无交付物",
                     systemImage: "doc.richtext",
-                    description: Text("Files delivered by Sunny or background tasks appear here.")
+                    description: Text("Sunny 或后台子任务产出的文档、截图与代码包会显示在这里。")
                 )
                 .listRowBackground(Color.clear)
             } else {
-                Section("Recent Deliverables") {
+                Section("最近交付物") {
                     ForEach(store.artifacts) { art in
-                        HStack(spacing: 12) {
-                            Image(systemName: iconName(for: art.name))
-                                .font(.system(size: 16, weight: .regular))
-                                .foregroundStyle(Theme.Palette.control)
-                                .frame(width: 24)
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(art.name)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(Theme.Text.primary)
-                                    .lineLimit(2)
-                                    .truncationMode(.tail)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Text(art.path)
-                                    .font(.caption.monospaced())
+                        Button {
+                            SunnyHaptics.crystallineTick()
+                            Task { await store.openQuickLook(forArtifact: art) }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: art.mimeType.hasPrefix("image/") ? "photo" : "doc.text")
+                                    .foregroundStyle(Theme.Palette.primary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(art.name)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(Theme.Text.primary)
+                                        .lineLimit(1)
+                                    Text("\(art.path) · \(max(1, art.size / 1024)) KB")
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.Text.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Image(systemName: "eye")
+                                    .font(.caption)
                                     .foregroundStyle(Theme.Text.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
                             }
-                            .layoutPriority(1)
-
-                            Spacer(minLength: 8)
-
-                            VStack(alignment: .trailing, spacing: 2) {
-                                Text(formattedSize(art.size))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(Theme.Text.secondary)
-                                Text(art.role.lowercased())
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.Text.tertiary)
-                            }
-                            .fixedSize()
                         }
-                        .padding(.vertical, 3)
+                        .buttonStyle(.plain)
                         .listRowBackground(Theme.Surface.cell)
                     }
                 }

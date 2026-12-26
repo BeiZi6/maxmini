@@ -86,7 +86,7 @@ func TestLayer1HostHotUpdateSuccessTamperRejectAndAutoRollback(t *testing.T) {
 	factoryDir := filepath.Join(base, "factory")
 	_ = os.MkdirAll(factoryDir, 0o755)
 	factoryEntry := filepath.Join(factoryDir, "cli.js")
-	_ = os.WriteFile(factoryEntry, []byte(makeStubHostJS("0.2.6", false)), 0o644)
+	_ = os.WriteFile(factoryEntry, []byte(makeStubHostJS("0.3.0", false)), 0o644)
 
 	goodTgz, goodSha := buildStubHostTgz(t, makeStubHostJS("0.3.0", false))
 	badTgz, badSha := buildStubHostTgz(t, makeStubHostJS("0.3.1", true))
@@ -119,25 +119,25 @@ func TestLayer1HostHotUpdateSuccessTamperRejectAndAutoRollback(t *testing.T) {
 	if err := sup.Start(context.Background()); err != nil {
 		t.Fatalf("start factory host: %v", err)
 	}
-	if sup.ActiveVersion() != "0.2.6" {
+	if sup.ActiveVersion() != "0.3.0" {
 		t.Fatalf("expected initial version 0.2.6, got %s", sup.ActiveVersion())
 	}
 
 	updater := &HostUpdater{Supervisor: sup, PublicKey: pub, HealthTimeout: 3 * time.Second}
 
 	tamperedManifest := signManifest(t, priv, HostManifest{
-		Tag: "host-v0.3.0", Version: "0.3.0", MinDesktopVersion: "0.2.6",
+		Tag: "host-v0.3.0", Version: "0.3.0", MinDesktopVersion: "0.3.0",
 		Assets: HostManifestAssets{HostBundle: &AssetRef{Name: "good.tgz", URL: srv.URL + "/good.tgz", SizeBytes: int64(len(goodTgz)), SHA256: "0000000000000000000000000000000000000000000000000000000000000000"}},
 	})
 	if _, err := updater.ApplyHostBundle(context.Background(), tamperedManifest, nil); err == nil {
 		t.Fatalf("expected tampered SHA-256 to be rejected")
 	}
-	if sup.ActiveVersion() != "0.2.6" {
+	if sup.ActiveVersion() != "0.3.0" {
 		t.Fatalf("running host should remain at 0.2.6 after tamper rejection")
 	}
 
 	goodManifest := signManifest(t, priv, HostManifest{
-		Tag: "host-v0.3.0", Version: "0.3.0", MinDesktopVersion: "0.2.6",
+		Tag: "host-v0.3.0", Version: "0.3.0", MinDesktopVersion: "0.3.0",
 		Assets: HostManifestAssets{HostBundle: &AssetRef{Name: "good.tgz", URL: srv.URL + "/good.tgz", SizeBytes: int64(len(goodTgz)), SHA256: goodSha}},
 	})
 	res, err := updater.ApplyHostBundle(context.Background(), goodManifest, nil)
@@ -146,7 +146,7 @@ func TestLayer1HostHotUpdateSuccessTamperRejectAndAutoRollback(t *testing.T) {
 	}
 
 	badManifest := signManifest(t, priv, HostManifest{
-		Tag: "host-v0.3.1", Version: "0.3.1", MinDesktopVersion: "0.2.6",
+		Tag: "host-v0.3.1", Version: "0.3.1", MinDesktopVersion: "0.3.0",
 		Assets: HostManifestAssets{HostBundle: &AssetRef{Name: "bad.tgz", URL: srv.URL + "/bad.tgz", SizeBytes: int64(len(badTgz)), SHA256: badSha}},
 	})
 	rbRes, rbErr := updater.ApplyHostBundle(context.Background(), badManifest, nil)
@@ -198,7 +198,7 @@ func TestLayer2ShellSwapSunnyToSunnyCommitAndCrashWatchdogRollback(t *testing.T)
 	updater := &ShellUpdater{
 		ExeDir:          exeDir,
 		BaseDir:         baseDir,
-		CurrentVersion:  "0.2.6",
+		CurrentVersion:  "0.3.0",
 		WatchdogTimeout: 600 * time.Millisecond,
 		DryRunNoExec:    true,
 	}
@@ -282,7 +282,7 @@ func TestLayer2ShellSwapLegacyMaxminiToSunnyCrossNameUpgradeAndRollback(t *testi
 		DryRunNoExec:    true,
 	}
 	manifest := HostManifest{
-		Tag: "host-v0.2.6", Version: "0.2.6", MinDesktopVersion: "0.2.6",
+		Tag: "host-v0.2.6", Version: "0.3.0", MinDesktopVersion: "0.3.0",
 		Assets: HostManifestAssets{DesktopPortable: &AssetRef{Name: "Maxmini-Desktop-win-x64-portable-v0.2.6.zip", URL: srv.URL + "/portable.zip", SizeBytes: int64(len(zipBytes)), SHA256: zipSha}},
 	}
 

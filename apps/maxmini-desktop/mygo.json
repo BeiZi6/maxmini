@@ -2,7 +2,7 @@
   "name": "Sunny",
   "slug": "maxmini",
   "identifier": "app.maxmini.desktop",
-  "version": "0.2.6",
+  "version": "0.3.0",
   "copyright": "Copyright © 2026 Sunny Contributors",
   "publisher": "Sunny",
   "icon": "resources/icon.png",

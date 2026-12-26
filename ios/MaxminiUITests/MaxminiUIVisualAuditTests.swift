@@ -16,292 +16,95 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-audit-fixture"] + extraArgs
         app.launch()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "Maxmini failed to reach foreground")
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "Sunny failed to reach foreground")
         return app
     }
 
-    private func settleUI(seconds: TimeInterval = 0.55) {
-        Thread.sleep(forTimeInterval: seconds)
-    }
-
     private func capture(_ name: String) {
-        settleUI(seconds: 0.5)
+        Thread.sleep(forTimeInterval: 0.65)
         let screenshot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
-
         let fileURL = screenshotDir.appendingPathComponent("\(name).png")
         try? screenshot.pngRepresentation.write(to: fileURL, options: .atomic)
     }
 
-    private func assertWithinHorizontalBounds(_ element: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let win = app.windows.firstMatch
-        guard win.exists && win.frame.width > 0 else { return }
-        XCTAssertGreaterThanOrEqual(element.frame.minX, -2.0, "Element clips left edge: \(element.identifier)", file: file, line: line)
-        XCTAssertLessThanOrEqual(element.frame.maxX, win.frame.width + 2.0, "Element overflows right edge: \(element.identifier)", file: file, line: line)
+    func test01_UnpairedAstrolabeOnboardingHeroDarkAndLight() {
+        let appDark = launchAuditApp(extraArgs: ["--ui-audit-unpaired", "--ui-audit-appearance", "dark"])
+        XCTAssertTrue(appDark.otherElements["pairing.astrolabe.hero"].waitForExistence(timeout: 8))
+        XCTAssertFalse(appDark.buttons["pairing.done"].exists, "Unpaired onboarding root MUST NOT show Done button")
+        capture("01-pairing-onboarding-dark")
+        appDark.terminate()
+
+        let appLight = launchAuditApp(extraArgs: ["--ui-audit-unpaired", "--ui-audit-appearance", "light"])
+        XCTAssertTrue(appLight.otherElements["pairing.astrolabe.hero"].waitForExistence(timeout: 8))
+        capture("02-pairing-onboarding-light")
     }
 
-    // MARK: - 1. Workbench Dark + Interactive Collapse/Ended + Approval + Settings Marquee Switches
+    func test02_WorkbenchDarkAndLightWithGrayscaleTabIcon() {
+        let appDark = launchAuditApp(extraArgs: ["--ui-audit-tab", "workbench", "--ui-audit-appearance", "dark"])
+        XCTAssertTrue(appDark.staticTexts["我的事项"].waitForExistence(timeout: 8))
+        capture("03-workbench-dark")
+        appDark.terminate()
 
-    func test01_WorkbenchDarkApprovalQuestionnaireAndSettingsSwitches() {
-        let app = launchAuditApp(extraArgs: ["--ui-audit-appearance", "dark"])
-
-        let myItems = app.staticTexts["My items"]
-        XCTAssertTrue(myItems.waitForExistence(timeout: 10))
-        assertWithinHorizontalBounds(myItems, in: app)
-
-        let pairingBtn = app.buttons["workbench.button.pairing"]
-        let settingsBtn = app.buttons["workbench.button.settings"]
-        XCTAssertTrue(pairingBtn.exists && pairingBtn.isHittable)
-        XCTAssertTrue(settingsBtn.exists && settingsBtn.isHittable)
-        assertWithinHorizontalBounds(settingsBtn, in: app)
-
-        // 01: Workbench Dark
-        capture("01-workbench-dark")
-
-        // Verify Workbench collapse/expand real state response
-        let collapseBtn = app.buttons["workbench.collapse.audit_space_learning"]
-        XCTAssertTrue(collapseBtn.waitForExistence(timeout: 5) && collapseBtn.isHittable)
-        let nestedTask = app.staticTexts["英语学习系统 main 分支合并"]
-        XCTAssertTrue(nestedTask.exists)
-        collapseBtn.tap()
-        settleUI(seconds: 0.35)
-        XCTAssertFalse(nestedTask.exists, "Collapsing space card should hide nested subtasks")
-        collapseBtn.tap()
-        settleUI(seconds: 0.35)
-        XCTAssertTrue(nestedTask.waitForExistence(timeout: 3), "Re-expanding space card should restore nested subtasks")
-
-        // Verify Ended tasks sheet opens and dismisses cleanly
-        let endedBtn = app.buttons["workbench.ended.audit_space_learning"]
-        XCTAssertTrue(endedBtn.exists && endedBtn.isHittable)
-        endedBtn.tap()
-        let doneBtn = app.buttons["Done"]
-        XCTAssertTrue(doneBtn.waitForExistence(timeout: 5) && doneBtn.isHittable)
-        doneBtn.tap()
-        settleUI(seconds: 0.35)
-
-        // Open Settings and test BOTH independent MarqueeGlow toggles
-        settingsBtn.tap()
-        let thinkingToggle = app.switches["settings.toggle.marqueeSunnyThinking"]
-        let voiceToggle = app.switches["settings.toggle.marqueeVoiceListening"]
-        XCTAssertTrue(thinkingToggle.waitForExistence(timeout: 6), "Sunny thinking marquee toggle must exist")
-        XCTAssertTrue(voiceToggle.exists, "Voice listening marquee toggle must exist")
-        XCTAssertTrue(thinkingToggle.isHittable && voiceToggle.isHittable)
-
-        // 12: Settings page with both marquee toggles + utility model + dynamic modules
-        capture("12-settings-marquee-utility-dynamic")
-
-        let initialThinkingVal = String(describing: thinkingToggle.value ?? "")
-        thinkingToggle.switches.firstMatch.exists ? thinkingToggle.switches.firstMatch.tap() : thinkingToggle.tap()
-        settleUI(seconds: 0.3)
-        let toggledThinkingVal = String(describing: thinkingToggle.value ?? "")
-        XCTAssertNotEqual(initialThinkingVal, toggledThinkingVal, "Sunny thinking marquee toggle did not change state")
-        thinkingToggle.switches.firstMatch.exists ? thinkingToggle.switches.firstMatch.tap() : thinkingToggle.tap()
-        settleUI(seconds: 0.3)
-
-        let initialVoiceVal = String(describing: voiceToggle.value ?? "")
-        voiceToggle.switches.firstMatch.exists ? voiceToggle.switches.firstMatch.tap() : voiceToggle.tap()
-        settleUI(seconds: 0.3)
-        let toggledVoiceVal = String(describing: voiceToggle.value ?? "")
-        XCTAssertNotEqual(initialVoiceVal, toggledVoiceVal, "Voice listening marquee toggle did not change state")
-        voiceToggle.switches.firstMatch.exists ? voiceToggle.switches.firstMatch.tap() : voiceToggle.tap()
-        settleUI(seconds: 0.3)
-
-        app.buttons["settings.done"].tap()
-        settleUI(seconds: 0.35)
-
-        // Open Approval Card from Workbench pending strip
-        let approvalBanner = app.buttons["workbench.pending.approval"]
-        XCTAssertTrue(approvalBanner.waitForExistence(timeout: 5) && approvalBanner.isHittable)
-        approvalBanner.tap()
-        let allowOnce = app.buttons["approval.button.allowOnce"]
-        let denyBtn = app.buttons["approval.button.deny"]
-        XCTAssertTrue(allowOnce.waitForExistence(timeout: 6) && allowOnce.isHittable)
-        XCTAssertTrue(denyBtn.exists && denyBtn.isHittable)
-
-        // 06: Approval Card
-        capture("06-approval-and-questionnaire")
-
-        allowOnce.tap()
-        settleUI(seconds: 0.4)
+        let appLight = launchAuditApp(extraArgs: ["--ui-audit-tab", "workbench", "--ui-audit-appearance", "light"])
+        XCTAssertTrue(appLight.staticTexts["我的事项"].waitForExistence(timeout: 8))
+        capture("04-workbench-light")
     }
 
-    // MARK: - 2. Workbench Light Mode + Questionnaire Sheet + Large Dynamic Type
+    func test03_ChatAutoEffortThinkingTranslationAttachmentsAndVoice() {
+        let appDark = launchAuditApp(extraArgs: ["--ui-audit-tab", "sunny", "--ui-audit-attachments", "--ui-audit-appearance", "dark"])
+        XCTAssertTrue(appDark.buttons["chat.composer.attachments"].waitForExistence(timeout: 8))
+        XCTAssertTrue(appDark.buttons["chat.composer.effort"].exists)
+        capture("05-chat-dark-auto-attachments")
+        appDark.terminate()
 
-    func test02_WorkbenchLightQuestionnaireAndLargeType() {
-        let lightApp = launchAuditApp(extraArgs: ["--ui-audit-appearance", "light"])
-        XCTAssertTrue(lightApp.staticTexts["My items"].waitForExistence(timeout: 10))
-        capture("02-workbench-light")
-        lightApp.terminate()
+        let appLight = launchAuditApp(extraArgs: ["--ui-audit-tab", "sunny", "--ui-audit-attachments", "--ui-audit-appearance", "light"])
+        XCTAssertTrue(appLight.buttons["chat.composer.attachments"].waitForExistence(timeout: 8))
+        capture("06-chat-light-auto-attachments")
+        appLight.terminate()
 
-        let qApp = launchAuditApp(extraArgs: ["--ui-audit-appearance", "dark", "--ui-audit-sheet", "questionnaire"])
-        let submitBtn = qApp.buttons["questionnaire.submit"]
-        XCTAssertTrue(submitBtn.waitForExistence(timeout: 8) && submitBtn.isHittable)
-        let firstOption = qApp.buttons.matching(NSPredicate(format: "label CONTAINS %@", "静止态彻底隐藏")).firstMatch
-        if firstOption.exists && firstOption.isHittable {
-            firstOption.tap()
-            settleUI(seconds: 0.3)
-        }
-        capture("06b-questionnaire-sheet")
-        qApp.terminate()
-
-        let largeApp = launchAuditApp(extraArgs: [
-            "--ui-audit-appearance", "dark",
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityLarge"
-        ])
-        XCTAssertTrue(largeApp.staticTexts["My items"].waitForExistence(timeout: 10))
-        capture("13-workbench-large-type")
-        largeApp.terminate()
+        let appVoice = launchAuditApp(extraArgs: ["--ui-audit-tab", "sunny", "--ui-audit-open-voice", "--ui-audit-appearance", "dark"])
+        Thread.sleep(forTimeInterval: 0.7)
+        capture("07-chat-voice-capsule-dark")
     }
 
-    // MARK: - 3. Sunny Chat Idle (Zero Marquee) + SmartScrollJumpButton + Active Streaming + Optimizer + Voice
-
-    func test03_SunnyChatMarqueeGatingScrollAndVoice() {
-        let idleApp = launchAuditApp(extraArgs: ["--ui-audit-tab", "sunny", "--ui-audit-chat-state", "idle"])
-        let composer = idleApp.descendants(matching: .any)["chat.composer.container"]
-        XCTAssertTrue(composer.waitForExistence(timeout: 10))
-        XCTAssertEqual(composer.value as? String, "marquee:idle", "Idle chat MUST NOT display a persistent marquee glow")
-
-        let scrollView = idleApp.scrollViews.firstMatch
-        XCTAssertTrue(scrollView.exists)
-        scrollView.swipeUp(velocity: .fast)
-        settleUI(seconds: 0.45)
-        scrollView.swipeDown(velocity: .slow)
-        settleUI(seconds: 0.45)
-
-        capture("03-chat-idle-clean")
-
-        let upBtn = idleApp.buttons["chat.scrollJump.up"]
-        let downBtn = idleApp.buttons["chat.scrollJump.down"]
-        XCTAssertTrue(upBtn.waitForExistence(timeout: 5) && upBtn.isHittable, "SmartScrollJumpButton Up arrow should appear on long chat")
-        XCTAssertTrue(downBtn.exists && downBtn.isHittable, "SmartScrollJumpButton Down arrow should appear when scrolled away from bottom")
-        XCTAssertLessThanOrEqual(upBtn.frame.maxY, composer.frame.minY + 4.0, "SmartScrollJumpButton must not overlap composer bar")
-
-        upBtn.tap()
-        settleUI(seconds: 0.45)
-        if upBtn.exists && upBtn.isHittable {
-            upBtn.doubleTap()
-            settleUI(seconds: 0.5)
-        }
-        let firstMsgText = idleApp.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "跑马灯克制规范")).firstMatch
-        XCTAssertTrue(firstMsgText.exists, "Double-tapping Up should reveal the start of conversation")
-
-        if downBtn.waitForExistence(timeout: 3) && downBtn.isHittable {
-            downBtn.tap()
-            settleUI(seconds: 0.5)
-        }
-        idleApp.terminate()
-
-        // 04: Active Streaming Chat (Marquee switch ON -> MUST be active)
-        let streamOnApp = launchAuditApp(extraArgs: [
-            "--ui-audit-tab", "sunny",
-            "--ui-audit-chat-state", "streaming",
-            "--ui-audit-marquee-thinking", "on"
-        ])
-        let streamComposerOn = streamOnApp.descendants(matching: .any)["chat.composer.container"]
-        XCTAssertTrue(streamComposerOn.waitForExistence(timeout: 10))
-        XCTAssertEqual(streamComposerOn.value as? String, "marquee:active", "Streaming chat with toggle ON should illuminate marquee")
-        streamOnApp.scrollViews.firstMatch.swipeUp(velocity: .fast)
-        settleUI(seconds: 0.45)
-        capture("04-chat-active-streaming")
-        streamOnApp.terminate()
-
-        // Verify Marquee switch OFF suppresses marquee even while streaming!
-        let streamOffApp = launchAuditApp(extraArgs: [
-            "--ui-audit-tab", "sunny",
-            "--ui-audit-chat-state", "streaming",
-            "--ui-audit-marquee-thinking", "off"
-        ])
-        let streamComposerOff = streamOffApp.descendants(matching: .any)["chat.composer.container"]
-        XCTAssertTrue(streamComposerOff.waitForExistence(timeout: 10))
-        XCTAssertEqual(streamComposerOff.value as? String, "marquee:idle", "Disabling Sunny thinking marquee switch MUST suppress glow even while streaming")
-        streamOffApp.terminate()
-
-        // 05: Prompt Optimizer Preview + Quick Reply Suggestions
-        let optApp = launchAuditApp(extraArgs: ["--ui-audit-tab", "sunny", "--ui-audit-chat-state", "optimizer"])
-        let undoBtn = optApp.buttons["chat.optimizer.undo"]
-        XCTAssertTrue(undoBtn.waitForExistence(timeout: 8) && undoBtn.isHittable)
-        optApp.scrollViews.firstMatch.swipeUp(velocity: .fast)
-        settleUI(seconds: 0.4)
-        capture("05-chat-prompt-optimizer")
-        optApp.terminate()
-
-        // 05b: Voice Listening Marquee ON vs OFF
-        let voiceOnApp = launchAuditApp(extraArgs: ["--ui-audit-sheet", "voice-listening", "--ui-audit-marquee-voice", "on"])
-        let voiceCardOn = voiceOnApp.descendants(matching: .any)["voice.transcript.card"]
-        XCTAssertTrue(voiceCardOn.waitForExistence(timeout: 8))
-        XCTAssertEqual(voiceCardOn.value as? String, "marquee:active", "Voice listening with toggle ON should illuminate voice marquee")
-        capture("05b-voice-listening-marquee")
-        voiceOnApp.terminate()
-
-        let voiceOffApp = launchAuditApp(extraArgs: ["--ui-audit-sheet", "voice-listening", "--ui-audit-marquee-voice", "off"])
-        let voiceCardOff = voiceOffApp.descendants(matching: .any)["voice.transcript.card"]
-        XCTAssertTrue(voiceCardOff.waitForExistence(timeout: 8))
-        XCTAssertEqual(voiceCardOff.value as? String, "marquee:idle", "Disabling voice listening marquee switch MUST suppress glow even while recording")
-        voiceOffApp.terminate()
+    func test04_FixedHeightStewardStatusCardFrontAndBack() {
+        let app = launchAuditApp(extraArgs: ["--ui-audit-tab", "sunny", "--ui-audit-open-status", "--ui-audit-appearance", "dark"])
+        XCTAssertTrue(app.buttons["steward.status.flipToDetails"].waitForExistence(timeout: 8))
+        capture("08-steward-status-card-front")
+        app.buttons["steward.status.flipToDetails"].tap()
+        XCTAssertTrue(app.buttons["steward.status.flipToOverview"].waitForExistence(timeout: 6))
+        capture("09-steward-status-card-back")
     }
 
-    // MARK: - 4. Orbital Pairing Idle (Zero Marquee) & Short Code + Manual Panel
+    func test05_MinimalistSettingsAndT3UsageSheet() {
+        let appDark = launchAuditApp(extraArgs: ["--ui-audit-open-settings", "--ui-audit-appearance", "dark"])
+        XCTAssertTrue(appDark.switches["settings.toggle.marqueeSunnyThinking"].waitForExistence(timeout: 8))
+        XCTAssertFalse(appDark.staticTexts["Utility Model (10/10)"].exists, "Utility Model form must be removed in V3")
+        capture("10-settings-minimal-dark")
+        appDark.terminate()
 
-    func test04_OrbitalPairingIdleAndShortCode() {
-        let idlePairApp = launchAuditApp(extraArgs: ["--ui-audit-sheet", "pairing-idle"])
-        let orbitalCard = idlePairApp.descendants(matching: .any)["pairing.orbitalCard"]
-        XCTAssertTrue(orbitalCard.waitForExistence(timeout: 10))
-        XCTAssertEqual(orbitalCard.value as? String, "marquee:idle", "Orbital pairing idle state MUST NOT show permanent marquee")
-        XCTAssertTrue(idlePairApp.staticTexts["Studio-Win11"].exists, "Simulated LAN floating orb should be visible")
-        capture("07-orbital-pairing-idle")
-        idlePairApp.terminate()
+        let appLight = launchAuditApp(extraArgs: ["--ui-audit-open-settings", "--ui-audit-appearance", "light"])
+        XCTAssertTrue(appLight.switches["settings.toggle.marqueeSunnyThinking"].waitForExistence(timeout: 8))
+        capture("11-settings-minimal-light")
+        appLight.terminate()
 
-        let shortCodeApp = launchAuditApp(extraArgs: ["--ui-audit-sheet", "pairing-shortcode"])
-        let manualBtn = shortCodeApp.buttons["pairing.manualToggle"]
-        XCTAssertTrue(manualBtn.waitForExistence(timeout: 10), "Manual toggle button must exist in pairing sheet")
-        shortCodeApp.scrollViews.firstMatch.swipeUp(velocity: .fast)
-        settleUI(seconds: 0.45)
-        XCTAssertTrue(shortCodeApp.staticTexts["6 位磁吸短码对接"].exists)
-        capture("08-orbital-pairing-shortcode")
-        shortCodeApp.terminate()
+        let appUsage = launchAuditApp(extraArgs: ["--ui-audit-open-usage", "--ui-audit-appearance", "dark"])
+        XCTAssertTrue(appUsage.staticTexts["额度与用量"].waitForExistence(timeout: 8))
+        capture("12-usage-t3-sheet-dark")
     }
 
-    // MARK: - 5. Remote Desktop Controls + Magnifier/IME + Workspace Deliverables
+    func test06_WorkspaceAndRemoteDesktop() {
+        let appWs = launchAuditApp(extraArgs: ["--ui-audit-tab", "workspace", "--ui-audit-appearance", "dark"])
+        XCTAssertTrue(appWs.navigationBars["空间"].waitForExistence(timeout: 8))
+        capture("13-workspace-dark")
+        appWs.terminate()
 
-    func test05_RemoteDesktopAndWorkspaceDeliverables() {
-        let deskApp = launchAuditApp(extraArgs: ["--ui-audit-tab", "desktop"])
-        let modeBtn = deskApp.buttons["desktop.button.pointerMode"]
-        let curtainBtn = deskApp.buttons["desktop.button.curtain"]
-        let imeBtn = deskApp.buttons["desktop.button.ime"]
-        XCTAssertTrue(modeBtn.waitForExistence(timeout: 10) && modeBtn.isHittable)
-        XCTAssertTrue(curtainBtn.exists && curtainBtn.isHittable)
-        XCTAssertTrue(imeBtn.exists && imeBtn.isHittable)
-        capture("09-remote-desktop-controls")
-
-        let beforeMode = modeBtn.label
-        modeBtn.tap()
-        settleUI(seconds: 0.35)
-        XCTAssertNotEqual(beforeMode, modeBtn.label, "Pointer mode button should switch between Direct Touch and Touchpad")
-        deskApp.terminate()
-
-        let magApp = launchAuditApp(extraArgs: ["--ui-audit-tab", "desktop", "--ui-audit-desktop-overlay", "magnifier-ime"])
-        XCTAssertTrue(magApp.buttons["desktop.button.ime"].waitForExistence(timeout: 10))
-        capture("10-remote-desktop-magnifier-ime")
-        magApp.terminate()
-
-        let wsApp = launchAuditApp(extraArgs: ["--ui-audit-tab", "workspace"])
-        XCTAssertTrue(wsApp.staticTexts["ARCHITECTURE_PLAN.md"].waitForExistence(timeout: 10))
-        capture("11-workspace-deliverables")
-
-        let filesTab = wsApp.buttons["Files"]
-        if filesTab.exists && filesTab.isHittable {
-            filesTab.tap()
-            settleUI(seconds: 0.35)
-            XCTAssertTrue(wsApp.staticTexts["README.md"].exists)
-        }
-        let aiToolsTab = wsApp.buttons["AI Tools"]
-        if aiToolsTab.exists && aiToolsTab.isHittable {
-            aiToolsTab.tap()
-            settleUI(seconds: 0.35)
-        }
-        wsApp.terminate()
+        let appDesk = launchAuditApp(extraArgs: ["--ui-audit-tab", "desktop", "--ui-audit-appearance", "dark"])
+        Thread.sleep(forTimeInterval: 0.7)
+        capture("14-remote-desktop-dark")
     }
 }

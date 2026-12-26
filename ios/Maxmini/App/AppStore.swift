@@ -17,9 +17,9 @@ enum AppAppearanceMode: String, CaseIterable, Sendable {
 
     var label: String {
         switch self {
-        case .dark: return "Dark"
-        case .light: return "Light"
-        case .system: return "System"
+        case .dark: return "深色"
+        case .light: return "浅色"
+        case .system: return "跟随系统"
         }
     }
 
@@ -38,23 +38,36 @@ final class AppStore {
     static let marqueeSunnyThinkingKey = "maxmini.effects.marqueeSunnyThinking"
     static let marqueeVoiceListeningKey = "maxmini.effects.marqueeVoiceListening"
     static let appearanceModeKey = "maxmini.appearance.mode"
+    static let faceIDGuardKey = "maxmini.security.faceIDGuard"
+    static let verifiedLanHostKey = "maxmini.verifiedLanHostURL"
+    static let pairingURIKey = "maxmini.pairingURI"
 
     let client = MaxminiClient()
+    let screenController = ScreenSessionController()
 
     var selectedTab: AppTab = .workbench
     var routeKind: MaxminiRouteKind = .disconnected
-    var hostDisplayName: String = "Windows 11 Host"
+    var hostDisplayName: String = ""
     var pairingLink: MaxminiPairingLink?
-    var lanHostInput: String = "http://127.0.0.1:18788"
+    var savedVerifiedLanHostURL: String = ""
+    var lanHostInput: String = ""
 
-    var mainSessionId: String = "bunny_main_session"
+    var mainSessionId: String = "mvs_sunny_root"
     var activeSpaceId: String? = nil
-    var conversationTitle: String = "Sunny Workbench"
-    var activeModels: [String] = ["gemini-4-neon", "gemini-4-carbon"]
-    var fallbackChannels: [String] = ["wechat_fallback"]
+    var conversationTitle: String = "Sunny"
+    var activeModels: [String] = []
+    var fallbackChannels: [String] = []
     var personaActivity: PersonaActivityState = .idle
 
-    // Independent persisted MarqueeGlow switches & appearance mode
+    // V3 Host-hosted runtime, Magpie bridge, Decision auto-effort, and T3 Usage summary
+    var runtimeConfig: RuntimeConfigViewDTO? = nil
+    var decisionConfig: DecisionModelConfigDTO? = nil
+    var magpieStatus: MagpieBridgeStatusDTO? = nil
+    var isProbingMagpie: Bool = false
+    var usageSummary: UsageSummaryDTO? = nil
+    var selectedEffort: ThinkingEffortPreference = .auto
+
+    // Independent persisted MarqueeGlow toggles, appearance mode & optional Face ID lock
     var marqueeOnSunnyThinking: Bool = AppStore.readBoolDefault(AppStore.marqueeSunnyThinkingKey, defaultValue: true) {
         didSet {
             UserDefaults.standard.set(marqueeOnSunnyThinking, forKey: AppStore.marqueeSunnyThinkingKey)
@@ -63,6 +76,11 @@ final class AppStore {
     var marqueeOnVoiceListening: Bool = AppStore.readBoolDefault(AppStore.marqueeVoiceListeningKey, defaultValue: true) {
         didSet {
             UserDefaults.standard.set(marqueeOnVoiceListening, forKey: AppStore.marqueeVoiceListeningKey)
+        }
+    }
+    var faceIDGuardEnabled: Bool = AppStore.readBoolDefault(AppStore.faceIDGuardKey, defaultValue: false) {
+        didSet {
+            UserDefaults.standard.set(faceIDGuardEnabled, forKey: AppStore.faceIDGuardKey)
         }
     }
     var appearanceMode: AppAppearanceMode = AppAppearanceMode(
@@ -77,83 +95,81 @@ final class AppStore {
         appearanceMode.colorScheme
     }
 
+    /// True ONLY when user has paired a real host (QR / 6-digit code / verified LAN orb handshake).
+    var hasPairedHost: Bool {
+        pairingLink != nil || !savedVerifiedLanHostURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// True strictly during transient active Sunny thinking or assistant streaming output.
     var isSunnyActivelyThinkingOrStreaming: Bool {
         personaActivity == .thinking || personaActivity == .executing || messages.contains(where: { $0.isStreaming })
     }
 
-    var workbench: WorkbenchSnapshotDTO = AppStore.previewWorkbench
-    var workingState: [WorkingStateItemDTO] = AppStore.previewWorkingState
+    /// Zero-preset clean production state (UIAuditFixture populates only when --ui-audit-fixture is passed).
+    var workbench: WorkbenchSnapshotDTO = .empty
+    var workingState: [WorkingStateItemDTO] = []
     var pendingPermissions: [PendingPermissionDTO] = []
     var pendingQuestionnaires: [PendingQuestionnaireDTO] = []
-    var artifacts: [ArtifactRecordDTO] = AppStore.previewArtifacts
+    var artifacts: [ArtifactRecordDTO] = []
     var hostFiles: [HostFileEntryDTO] = []
+    var currentHostDir: String = ""
     var terminalSessions: [TerminalSessionDTO] = []
-    var utilityConfig: UtilityModelConfigDTO = .defaultLocal
-    var hostVersion: String = "0.2.5"
-    var hostProtocolVersion: Int = MaxminiProtocolConstants.clientProtocolVersion
-    var hostMinClientProtocolVersion: Int = 1
-    var hostCapabilities: [String] = []
-    var releaseTracks: ReleaseTracksDTO = ReleaseTracksDTO()
-    var compatibilityStatus: HostCompatibilityStatus = .unknown
-    var dynamicModules: [DynamicModuleDTO] = AppStore.previewDynamicModules
-    var agentSetupPromptText: String = AgentSetupPromptTemplate.canonicalPrompt
-    var hasCompletedOnboarding: Bool = UserDefaults.standard.bool(forKey: "maxmini.hasCompletedOnboarding") {
-        didSet {
-            UserDefaults.standard.set(hasCompletedOnboarding, forKey: "maxmini.hasCompletedOnboarding")
-        }
-    }
-
-    var messages: [ChatMessageItem] = AppStore.previewMessages
-    var liveTranslateEnabled: Bool = false
-    var liveTranslateTargetLang: String = "zh-CN"
-
+    var messages: [ChatMessageItem] = []
     var screenStatus: ScreenStatusDTO = ScreenStatusDTO(
         type: "status",
         epochId: 1,
-        target: .init(kind: "display", appName: "Windows 11 Desktop", title: "Primary Display"),
+        target: .init(kind: "display", id: 0, appName: "桌面", title: "主显示器"),
         sourceSize: .init(w: 1920, h: 1080, scale: 1.0),
         secureDesktop: false,
         cursorHiddenInStream: true,
         codecs: ["video/H265", "video/H264", "image/jpeg"]
     )
-    let screenController = ScreenSessionController()
-    var pendingDesktopTargetHint: String?
+    var lastInputAck: ScreenInputAckDTO? = nil
     var showScreenPIP: Bool = false
-    var lastInputAck: ScreenInputAckDTO?
-
-    func openRemoteDesktop(targetHint: String? = nil) {
-        pendingDesktopTargetHint = targetHint
-        showScreenPIP = false
-        selectedTab = .desktop
-        if !screenController.isConnected && routeKind != .disconnected && !isUIAuditFixtureMode {
-            screenController.connect(store: self)
-        } else if let targetHint {
-            screenController.selectWindowMatching(hint: targetHint)
-            pendingDesktopTargetHint = nil
-        }
-    }
-    var lastErrorBanner: String?
-
-    var showStewardStatusCard: Bool = false
-    var showSettingsSheet: Bool = false
-    var showPairingSheet: Bool = false
-    var showVoiceInputSheet: Bool = false
-    var activeApprovalSheet: PendingPermissionDTO?
-    var activeQuestionnaireSheet: PendingQuestionnaireDTO?
-
-    // UI Audit Fixture-only state (strictly inactive in normal production launches)
-    var isUIAuditFixtureMode: Bool = false
-    var auditSimulatedLanHosts: [DiscoveredLanHost] = []
-    var auditInitialShortCode: String = ""
-    var auditExpandManualPairing: Bool = false
-    var auditPromptOptimizerPreview: Bool = false
-    var auditVoiceListeningActive: Bool = false
-    var auditDesktopMagnifierDemo: Bool = false
+    var pendingDesktopTargetHint: String? = nil
+    var activeApprovalSheet: PendingPermissionDTO? = nil
+    var activeQuestionnaireSheet: PendingQuestionnaireDTO? = nil
     var auditDesktopIMEDemo: Bool = false
+    var auditDesktopMagnifierDemo: Bool = false
+    var releaseTracks: ReleaseTracksDTO = ReleaseTracksDTO(
+        hostTrack: "host-v*",
+        iosTrack: "ios-v*",
+        hostVersion: "0.3.0",
+        iosMinVersion: "0.3.0",
+        decoupledUpdates: true
+    )
 
-    private var cursorSeq: Int = 0
-    private var eventsTask: Task<Void, Never>?
+    var utilityConfig: UtilityModelConfigViewDTO = UtilityModelConfigViewDTO.defaultFallback
+    var dynamicModules: [DynamicModuleSchemaDTO] = []
+    var hostVersion: String = "0.3.0"
+    var hostProtocolVersion: Int = 2
+    var hostMinClientProtocolVersion: Int = 1
+    var hostCapabilities: [String] = []
+    var compatibilityStatus: HostCompatibilityStatus = .unknown
+    var agentSetupPromptText: String = AgentSetupPromptTemplate.fallbackPrompt
+    var hasCompletedOnboarding: Bool = false
+
+    // Global modal / sheet / deep-link / QuickLook states
+    var showPairingSheet = false
+    var showSettingsSheet = false
+    var showStewardStatusCard = false
+    var showUsageSheet = false
+    var pendingVoiceAutoLaunch = false
+    var quickLookPreviewURL: URL? = nil
+    var auditShowPendingAttachments = false
+    var showVoiceInputSheet = false
+    var auditOpenVoiceCapsule = false
+    var auditVoiceListeningActive = false
+    var auditStatusCardShowBack = false
+    var auditShowUnpairedOnboarding = false
+    var isConnecting = false
+    var isSyncing = false
+    var toastMessage: String?
+    var isUIAuditFixtureMode = false
+
+    private var lastSeq: Int64 = 0
+    private var eventStreamTask: Task<Void, Never>?
+    private var pendingEffortByTurn: [String: (mode: String, resolved: String, reason: String, latencyMs: Int)] = [:]
 
     private static func readBoolDefault(_ key: String, defaultValue: Bool) -> Bool {
         if UserDefaults.standard.object(forKey: key) == nil {
@@ -163,245 +179,520 @@ final class AppStore {
     }
 
     init() {
-        loadSavedConnection()
-        if ProcessInfo.processInfo.arguments.contains("--ui-audit-fixture") {
-            UIAuditFixture.apply(to: self, arguments: ProcessInfo.processInfo.arguments)
+        let args = ProcessInfo.processInfo.arguments
+        screenController.attach(store: self)
+        if args.contains("--ui-audit-fixture") {
+            UIAuditFixture.apply(to: self, arguments: args)
+            return
+        }
+
+        if let savedURI = UserDefaults.standard.string(forKey: Self.pairingURIKey),
+           let parsed = MaxminiPairingLink.parse(savedURI) {
+            self.pairingLink = parsed
+            self.hostDisplayName = parsed.hostName ?? parsed.hostDeviceId
+            if let lan = parsed.lanAddress, !lan.isEmpty {
+                self.lanHostInput = lan.hasPrefix("http") ? lan : "http://\(lan)"
+            }
+            self.hasCompletedOnboarding = true
+        }
+
+        if let verifiedLan = UserDefaults.standard.string(forKey: Self.verifiedLanHostKey),
+           !verifiedLan.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.savedVerifiedLanHostURL = verifiedLan
+            if self.lanHostInput.isEmpty {
+                self.lanHostInput = verifiedLan
+            }
+            self.hasCompletedOnboarding = true
+        }
+
+        SunnyNotificationManager.shared.configure(store: self)
+        observeIntentNotifications()
+    }
+
+    private func observeIntentNotifications() {
+        NotificationCenter.default.addObserver(
+            forName: .sunnyQuickActionRequested,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let action = note.object as? String ?? ""
+            Task { @MainActor in
+                self?.handleQuickAction(action)
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: .sunnyAskPromptRequested,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let prompt = note.object as? String ?? ""
+            Task { @MainActor in
+                guard let self, !prompt.isEmpty else { return }
+                self.selectedTab = .sunny
+                await self.sendMessageToSunny(prompt, spaceId: self.activeSpaceId)
+            }
         }
     }
 
-    private func loadSavedConnection() {
-        if let raw = UserDefaults.standard.string(forKey: "maxmini.lanHostURL"), !raw.isEmpty {
-            lanHostInput = raw
+    func consumeAnyPendingIntentAction() {
+        guard let action = SharedWidgetStore.consumePendingAction() else { return }
+        handleQuickAction(action)
+    }
+
+    func handleQuickAction(_ action: String) {
+        switch action {
+        case "voice":
+            selectedTab = .sunny
+            pendingVoiceAutoLaunch = true
+        case "desktop":
+            selectedTab = .desktop
+        case "workbench":
+            selectedTab = .workbench
+        default:
+            break
         }
-        if let rawLink = UserDefaults.standard.string(forKey: "maxmini.pairingLink"),
-           let parsed = MaxminiPairingLink.parse(rawLink) {
-            pairingLink = parsed
+    }
+
+    func showToast(_ message: String) {
+        toastMessage = message
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.4))
+            if self.toastMessage == message {
+                self.toastMessage = nil
+            }
         }
     }
 
     func handleIncomingURL(_ url: URL) {
         if let parsed = MaxminiPairingLink.parse(url.absoluteString) {
             applyPairingLink(parsed, rawURI: url.absoluteString)
-            showPairingSheet = true
+            return
         }
+        guard url.scheme?.lowercased() == "maxmini" else { return }
+        let host = (url.host ?? "").lowercased()
+        let pathId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        switch host {
+        case "voice":
+            handleQuickAction("voice")
+        case "desktop":
+            handleQuickAction("desktop")
+        case "workbench":
+            selectedTab = .workbench
+        case "space":
+            if !pathId.isEmpty {
+                selectedTab = .sunny
+                Task { await switchSession(spaceId: pathId, sessionId: mainSessionId) }
+            }
+        case "session":
+            if !pathId.isEmpty {
+                selectedTab = .sunny
+                Task { await switchSession(spaceId: activeSpaceId, sessionId: pathId) }
+            }
+        case "artifact":
+            if let art = artifacts.first(where: { $0.id == pathId }) {
+                selectedTab = .workspace
+                Task { await openQuickLook(forArtifact: art) }
+            }
+        default:
+            break
+        }
+    }
+
+    func handleSpotlightActivity(_ userActivity: NSUserActivity) {
+        guard let idStr = userActivity.userInfo?["kCSSearchableItemActivityIdentifier"] as? String,
+              let url = URL(string: idStr) else { return }
+        handleIncomingURL(url)
     }
 
     func applyPairingLink(_ link: MaxminiPairingLink, rawURI: String) {
         pairingLink = link
-        if let lan = link.lanBaseURL?.absoluteString {
-            lanHostInput = lan
-            UserDefaults.standard.set(lan, forKey: "maxmini.lanHostURL")
+        UserDefaults.standard.set(rawURI, forKey: Self.pairingURIKey)
+        if let lan = link.lanAddress, !lan.isEmpty {
+            let normalized = lan.hasPrefix("http") ? lan : "http://\(lan)"
+            lanHostInput = normalized
+            savedVerifiedLanHostURL = normalized
+            UserDefaults.standard.set(normalized, forKey: Self.verifiedLanHostKey)
         }
-        UserDefaults.standard.set(rawURI, forKey: "maxmini.pairingLink")
+        hostDisplayName = link.hostName ?? link.hostDeviceId
+        hasCompletedOnboarding = true
+        showPairingSheet = false
         Task { await connectAndSync() }
+    }
+
+    func unpairCurrentHost() {
+        eventStreamTask?.cancel()
+        eventStreamTask = nil
+        Task { await client.disconnectRelay() }
+        pairingLink = nil
+        savedVerifiedLanHostURL = ""
+        lanHostInput = ""
+        hostDisplayName = ""
+        routeKind = .disconnected
+        activeModels = []
+        fallbackChannels = []
+        runtimeConfig = nil
+        decisionConfig = nil
+        magpieStatus = nil
+        usageSummary = nil
+        workbench = .empty
+        workingState = []
+        pendingPermissions = []
+        pendingQuestionnaires = []
+        artifacts = []
+        hostFiles = []
+        messages = []
+        conversationTitle = "Sunny"
+        hasCompletedOnboarding = false
+        showSettingsSheet = false
+        showPairingSheet = false
+        UserDefaults.standard.removeObject(forKey: Self.pairingURIKey)
+        UserDefaults.standard.removeObject(forKey: Self.verifiedLanHostKey)
+        SharedWidgetStore.clear()
+        SunnySpotlightIndexer.clearAll()
+        SunnyNotificationManager.shared.reconcileOrphanActivities(hasActiveWork: false)
     }
 
     func copyAgentSetupPrompt() {
         UIPasteboard.general.string = agentSetupPromptText
+        SunnyHaptics.messageLaunch()
+        showToast("已复制配置指令，贴给电脑端 Agent 即可自动配好")
     }
 
+    @discardableResult
     func applyPairingLinkAndWait(_ link: MaxminiPairingLink, rawURI: String) async -> Bool {
         pairingLink = link
-        if let lan = link.lanBaseURL?.absoluteString {
-            lanHostInput = lan
-            UserDefaults.standard.set(lan, forKey: "maxmini.lanHostURL")
+        UserDefaults.standard.set(rawURI, forKey: Self.pairingURIKey)
+        if let lan = link.lanAddress, !lan.isEmpty {
+            let normalized = lan.hasPrefix("http") ? lan : "http://\(lan)"
+            lanHostInput = normalized
+            savedVerifiedLanHostURL = normalized
+            UserDefaults.standard.set(normalized, forKey: Self.verifiedLanHostKey)
         }
-        UserDefaults.standard.set(rawURI, forKey: "maxmini.pairingLink")
+        hostDisplayName = link.hostName ?? link.hostDeviceId
+        hasCompletedOnboarding = true
         await connectAndSync()
         return routeKind != .disconnected
     }
 
+    @discardableResult
     func connectDiscoveredLanHost(_ host: DiscoveredLanHost) async -> Bool {
         guard let url = host.baseURL else { return false }
-        lanHostInput = url.absoluteString
+        let normalized = url.absoluteString
+        lanHostInput = normalized
         hostDisplayName = host.name
-        UserDefaults.standard.set(url.absoluteString, forKey: "maxmini.lanHostURL")
-        await connectAndSync()
-        return routeKind != .disconnected
+        let ok = await connectAndSync(verifyLanURL: url)
+        if ok {
+            savedVerifiedLanHostURL = normalized
+            UserDefaults.standard.set(normalized, forKey: Self.verifiedLanHostKey)
+            hasCompletedOnboarding = true
+            SunnyNotificationManager.shared.requestAuthorizationIfNeeded()
+        }
+        return ok
     }
 
     func redeemShortCodeAndConnect(code: String, hostBaseURL: URL) async -> (ok: Bool, hostLabel: String, errorMessage: String?) {
         do {
-            let redeemed = try await client.redeemShortCode(code, at: hostBaseURL)
-            let link = MaxminiPairingLink(
-                primaryRelayOrigin: redeemed.primaryRelayOrigin,
-                backupRelayOrigin: redeemed.backupRelayOrigin,
-                hostDeviceId: redeemed.hostDeviceId,
-                pairingSecretB64Url: redeemed.pairingSecretB64Url,
-                lanAddress: redeemed.lanAddress ?? hostBaseURL.absoluteString
-            )
-            hostDisplayName = redeemed.hostName
-            let ok = await applyPairingLinkAndWait(link, rawURI: redeemed.pairingUri)
-            return (ok, redeemed.hostName, ok ? nil : "Short code redeemed, but host handshake did not complete.")
+            let redeemed = try await client.redeemShortCode(code: code, baseURL: hostBaseURL)
+            if let parsed = MaxminiPairingLink.parse(redeemed.pairingUri) {
+                let connected = await applyPairingLinkAndWait(parsed, rawURI: redeemed.pairingUri)
+                let label = redeemed.hostName.isEmpty ? redeemed.hostDeviceId : redeemed.hostName
+                return (connected, label, connected ? nil : "宿主机已完成短码兑换，但当前网络暂不可达")
+            }
+            return (false, redeemed.hostName, "配对链接解析失败")
         } catch {
             return (false, "", error.localizedDescription)
         }
     }
 
-    func refreshDynamicModules() async {
-        guard routeKind != .disconnected else { return }
-        if let res = try? await client.listDynamicModules() {
-            dynamicModules = res.modules
-            hostVersion = res.hostVersion
-            hostProtocolVersion = res.protocolVersion
-            hostMinClientProtocolVersion = res.minClientProtocolVersion
-            compatibilityStatus = HostCompatibilityStatus.evaluate(
-                hostProtocol: res.protocolVersion,
-                minClientProtocol: res.minClientProtocolVersion,
-                hostVersion: res.hostVersion
-            )
-        }
-    }
-
-    func updateDynamicField(moduleId: String, key: String, value: DynamicValueDTO) async {
-        // Optimistic local update for responsive UI (including offline preview)
-        if let mIdx = dynamicModules.firstIndex(where: { $0.moduleId == moduleId }),
-           let fIdx = dynamicModules[mIdx].fields.firstIndex(where: { $0.key == key }) {
-            dynamicModules[mIdx].fields[fIdx].value = value
-        }
-        guard routeKind != .disconnected else { return }
-        do {
-            let updated = try await client.updateDynamicModule(moduleId: moduleId, values: [key: value])
-            if let mIdx = dynamicModules.firstIndex(where: { $0.moduleId == moduleId }) {
-                dynamicModules[mIdx] = updated
-            }
-        } catch {
-            lastErrorBanner = error.localizedDescription
-        }
-    }
-
-    func runDynamicAction(_ actionId: String) async -> DynamicActionResultDTO {
-        guard routeKind != .disconnected else {
-            return DynamicActionResultDTO(
-                ok: true,
-                actionId: actionId,
-                moduleId: "preview",
-                message: "Offline preview mode: pair your host to run '\(actionId)' live.",
-                executedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
-            )
-        }
-        do {
-            return try await client.executeDynamicAction(actionId: actionId)
-        } catch {
-            return DynamicActionResultDTO(
-                ok: false,
-                actionId: actionId,
-                moduleId: "unknown",
-                message: error.localizedDescription,
-                executedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
-            )
-        }
-    }
-
     func connectPlainRelay(relayOrigin: String, hostDeviceId: String, secretOrToken: String) async -> (ok: Bool, errorMessage: String?) {
-        let normalizedOrigin = MaxminiPairingLink.normalizeRelayOrigin(relayOrigin)
-        let cleanHostId = hostDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanSecret = secretOrToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedOrigin.isEmpty, !cleanHostId.isEmpty, !cleanSecret.isEmpty else {
-            return (false, "请填写完整的中继地址、宿主机 ID 与配对密钥/令牌。")
+        let trimmedOrigin = relayOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedHost = hostDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSecret = secretOrToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedOrigin.isEmpty, !trimmedHost.isEmpty, !trimmedSecret.isEmpty else {
+            return (false, "请完整填写中继地址、宿主机设备 ID 和配对密钥")
         }
-        let link = MaxminiPairingLink(
-            primaryRelayOrigin: normalizedOrigin,
-            backupRelayOrigin: pairingLink?.backupRelayOrigin,
-            hostDeviceId: cleanHostId,
-            pairingSecretB64Url: cleanSecret,
-            lanAddress: pairingLink?.lanAddress ?? (lanHostInput.isEmpty ? nil : lanHostInput),
-            tailscaleAddress: pairingLink?.tailscaleAddress,
-            shortCode: pairingLink?.shortCode
-        )
-        pairingLink = link
-        UserDefaults.standard.set(link.toConnectURI(), forKey: "maxmini.pairingLink")
-        await connectAndSync()
-        if routeKind != .disconnected {
-            return (true, nil)
+        var comps = URLComponents()
+        comps.scheme = "maxmini"
+        comps.host = "connect"
+        comps.queryItems = [
+            URLQueryItem(name: "u", value: trimmedOrigin),
+            URLQueryItem(name: "id", value: trimmedHost),
+            URLQueryItem(name: "k", value: trimmedSecret),
+        ]
+        guard let uri = comps.url?.absoluteString, let link = MaxminiPairingLink.parse(uri) else {
+            return (false, "中继地址格式无效，请使用 http://IP:端口 或 https://域名")
         }
-        return (false, lastErrorBanner ?? "无法连通裸 IP 中继或设备校验未通过。")
+        let ok = await applyPairingLinkAndWait(link, rawURI: uri)
+        if !ok {
+            let authErr = await client.latestAuthError()
+            return (false, authErr ?? "无法连接到直通中继，请确认宿主机已启动")
+        }
+        return (true, nil)
     }
 
-    func connectAndSync() async {
-        personaActivity = .thinking
-        lastErrorBanner = nil
-        UserDefaults.standard.set(lanHostInput, forKey: "maxmini.lanHostURL")
-        let url = URL(string: lanHostInput.trimmingCharacters(in: .whitespacesAndNewlines))
-        let deviceName = UIDevice.current.name
-        await client.configure(lanURL: url, pairing: pairingLink, clientName: deviceName)
+    @discardableResult
+    func connectAndSync(verifyLanURL: URL? = nil) async -> Bool {
+        guard !isUIAuditFixtureMode else { return true }
+        let candidateLan = verifyLanURL ?? URL(string: lanHostInput.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard candidateLan != nil || pairingLink != nil else {
+            routeKind = .disconnected
+            return false
+        }
+
+        isConnecting = true
+        defer { isConnecting = false }
+
+        await client.configure(lanURL: candidateLan, pairing: pairingLink)
         let route = await client.probeAndConnect()
         routeKind = route
 
         guard route != .disconnected else {
-            if let authErr = await client.latestAuthError() {
-                lastErrorBanner = authErr
-                personaActivity = .attention
-            } else {
-                personaActivity = .idle
+            if let authErr = await client.latestAuthError(), !authErr.isEmpty {
+                showToast("设备授权已失效：\(authErr)")
             }
-            return
+            return false
         }
+
+        isSyncing = true
+        defer { isSyncing = false }
 
         do {
             let boot = try await client.bootstrap()
-            mainSessionId = boot.mainSessionId
+            if !boot.hostName.isEmpty {
+                hostDisplayName = boot.hostName
+            }
+            if route == .lanDirect, let verified = candidateLan {
+                savedVerifiedLanHostURL = verified.absoluteString
+                UserDefaults.standard.set(verified.absoluteString, forKey: Self.verifiedLanHostKey)
+            }
+            mainSessionId = boot.mainSessionId.isEmpty ? "mvs_sunny_root" : boot.mainSessionId
             activeModels = boot.activeModels
+            runtimeConfig = boot.runtime
+            decisionConfig = boot.decision
+            magpieStatus = boot.magpie
+            usageSummary = boot.usageSummary
+            if let effRaw = boot.runtime?.effort, let parsedEff = ThinkingEffortPreference(rawValue: effRaw) {
+                selectedEffort = parsedEff
+            }
             workbench = boot.workbench
             pendingPermissions = boot.pendingPermissions
             pendingQuestionnaires = boot.pendingQuestionnaires
-            cursorSeq = boot.cursorSeq
-            if let hn = boot.hostName, !hn.isEmpty {
-                hostDisplayName = hn
-            }
-            hostVersion = boot.hostVersion
-            hostProtocolVersion = boot.protocolVersion
-            hostMinClientProtocolVersion = boot.minClientProtocolVersion
-            hostCapabilities = boot.capabilities
-            releaseTracks = boot.releaseTracks
+            lastSeq = boot.cursorSeq
+
+            if let ver = boot.hostVersion { hostVersion = ver }
+            if let pv = boot.protocolVersion { hostProtocolVersion = pv }
+            if let minPv = boot.minClientProtocolVersion { hostMinClientProtocolVersion = minPv }
+            if let caps = boot.capabilities { hostCapabilities = caps }
+            if let mods = boot.dynamicModules { dynamicModules = mods }
+            if let uCfg = boot.utilityModel { utilityConfig = uCfg }
             compatibilityStatus = HostCompatibilityStatus.evaluate(
-                hostProtocol: boot.protocolVersion,
-                minClientProtocol: boot.minClientProtocolVersion,
-                hostVersion: boot.hostVersion
+                hostProtocol: hostProtocolVersion,
+                minClientProtocol: hostMinClientProtocolVersion,
+                hostVersion: hostVersion
             )
-            if !boot.dynamicModules.isEmpty {
-                dynamicModules = boot.dynamicModules
+
+            async let wsTask = client.workingState()
+            async let artTask = client.artifacts()
+            async let filesTask = client.hostFiles(dir: currentHostDir)
+            async let promptTask = client.fetchAgentSetupPrompt()
+            async let msgsTask = client.fetchMessages(sessionId: mainSessionId)
+
+            if let ws = try? await wsTask { workingState = ws }
+            if let art = try? await artTask { artifacts = art }
+            if let files = try? await filesTask { hostFiles = files.entries }
+            if let prompt = try? await promptTask, !prompt.promptText.isEmpty {
+                agentSetupPromptText = prompt.promptText
             }
-            if let util = boot.utilityModel {
-                utilityConfig = util
+            if let fetchedMsgs = try? await msgsTask {
+                messages = fetchedMsgs.map { dto in
+                    ChatMessageItem(
+                        id: dto.id,
+                        turnId: dto.turnId,
+                        role: dto.role,
+                        stewardName: dto.stewardName ?? "Sunny",
+                        markdown: dto.markdown ?? dto.text ?? "",
+                        isStreaming: false,
+                        thinkingSummary: nil,
+                        toolGroupLabel: nil,
+                        translatedMarkdown: nil,
+                        attachments: dto.attachments ?? [],
+                        suggestions: [],
+                        createdAtMs: dto.createdAtMs ?? Int64(Date().timeIntervalSince1970 * 1000)
+                    )
+                }
             }
-            if let promptResp = try? await client.fetchAgentSetupPrompt(), !promptResp.promptText.isEmpty {
-                agentSetupPromptText = promptResp.promptText
-            }
-            if let routes = try? await client.hostRoutes() {
-                fallbackChannels = routes.fallbackChannels
-            }
-            if let ws = try? await client.workingState() {
-                workingState = ws
-            }
-            if let arts = try? await client.listArtifacts() {
-                artifacts = arts
-            }
-            if let files = try? await client.listHostFiles() {
-                hostFiles = files.entries
-            }
-            personaActivity = pendingPermissions.isEmpty && pendingQuestionnaires.isEmpty ? .idle : .awaiting
-            startEventLoop()
+
+            syncEcosystemSnapshots()
+            startEventStream(route: route)
+            SunnyNotificationManager.shared.requestAuthorizationIfNeeded()
+            return true
         } catch {
-            lastErrorBanner = error.localizedDescription
-            personaActivity = .attention
+            routeKind = .disconnected
+            showToast("宿主机同步失败：\(error.localizedDescription)")
+            return false
         }
     }
 
-    private func startEventLoop() {
-        eventsTask?.cancel()
-        let currentRoute = routeKind
-        eventsTask = Task { [weak self] in
+    func switchSession(spaceId: String?, sessionId: String) async {
+        activeSpaceId = spaceId
+        mainSessionId = sessionId.isEmpty ? "mvs_sunny_root" : sessionId
+        if let sp = workbench.inProgressSpaces.first(where: { $0.spaceId == spaceId }) {
+            conversationTitle = sp.name
+        } else if let sp = workbench.inactiveSpaces.first(where: { $0.spaceId == spaceId }) {
+            conversationTitle = sp.name
+        } else {
+            conversationTitle = "Sunny"
+        }
+        guard routeKind != .disconnected, !isUIAuditFixtureMode else { return }
+        if let fetched = try? await client.fetchMessages(sessionId: mainSessionId) {
+            messages = fetched.map { dto in
+                ChatMessageItem(
+                    id: dto.id,
+                    turnId: dto.turnId,
+                    role: dto.role,
+                    stewardName: dto.stewardName ?? "Sunny",
+                    markdown: dto.markdown ?? dto.text ?? "",
+                    isStreaming: false,
+                    thinkingSummary: nil,
+                    toolGroupLabel: nil,
+                    translatedMarkdown: nil,
+                    attachments: dto.attachments ?? [],
+                    suggestions: [],
+                    createdAtMs: dto.createdAtMs ?? Int64(Date().timeIntervalSince1970 * 1000)
+                )
+            }
+        }
+        await refreshUsageSummary()
+    }
+
+    func probeMagpie() async {
+        guard routeKind != .disconnected else {
+            showToast("请先连接宿主机")
+            return
+        }
+        isProbingMagpie = true
+        defer { isProbingMagpie = false }
+        do {
+            let res = try await client.probeMagpie(autoBind: true, force: true)
+            magpieStatus = res.status
+            if let rt = res.runtime { runtimeConfig = rt }
+            if let dec = res.decision { decisionConfig = dec }
+            if res.status.online {
+                SunnyHaptics.messageLaunch()
+                showToast("已自动接入本机 Magpie (\(res.status.endpoint ?? "3425"))")
+                await refreshUsageSummary()
+            } else {
+                SunnyHaptics.gentleWarning()
+                showToast("未检测到在线的本机 Magpie")
+            }
+        } catch {
+            SunnyHaptics.gentleWarning()
+            showToast("探测失败：\(error.localizedDescription)")
+        }
+    }
+
+    func refreshUsageSummary() async {
+        guard routeKind != .disconnected, !isUIAuditFixtureMode else { return }
+        if let summary = try? await client.fetchUsageSummary(sessionId: mainSessionId) {
+            usageSummary = summary
+            syncEcosystemSnapshots()
+        }
+    }
+
+    func stopAssignment(_ sessionId: String) async {
+        guard routeKind != .disconnected else { return }
+        do {
+            try await client.stopAssignment(sessionId: sessionId)
+            SunnyHaptics.crystallineTick()
+            if let wb = try? await client.workbench() {
+                workbench = wb
+                syncEcosystemSnapshots()
+            }
+            showToast("已停止子任务")
+        } catch {
+            showToast("停止失败：\(error.localizedDescription)")
+        }
+    }
+
+    func openQuickLook(forArtifact artifact: ArtifactRecordDTO) async {
+        if isUIAuditFixtureMode {
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(artifact.name)
+            try? Data("# \(artifact.name)\n\nSunny V3 交付物预览。".utf8).write(to: tmp)
+            quickLookPreviewURL = tmp
+            return
+        }
+        guard routeKind != .disconnected else {
+            showToast("请先连接宿主机以预览文件")
+            return
+        }
+        let encoded = artifact.path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? artifact.path
+        if let bytes = try? await client.downloadDirectFileBytes(path: "/api/v1/host/file?path=\(encoded)") {
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(artifact.name)
+            try? bytes.write(to: tmp)
+            quickLookPreviewURL = tmp
+        } else {
+            showToast("暂无法获取该文件预览（需局域网直连）")
+        }
+    }
+
+    func openQuickLook(forAttachment attachment: MessageAttachmentDTO) async {
+        if isUIAuditFixtureMode {
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(attachment.name)
+            try? Data("Sunny 附件预览：\(attachment.name)".utf8).write(to: tmp)
+            quickLookPreviewURL = tmp
+            return
+        }
+        guard routeKind != .disconnected else {
+            showToast("请先连接宿主机以预览附件")
+            return
+        }
+        let encoded = attachment.attachmentId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? attachment.attachmentId
+        if let bytes = try? await client.downloadDirectFileBytes(path: "/api/v1/bunny/attachments/\(encoded)") {
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(attachment.name)
+            try? bytes.write(to: tmp)
+            quickLookPreviewURL = tmp
+        } else {
+            showToast("暂无法加载附件预览")
+        }
+    }
+
+    private func syncEcosystemSnapshots() {
+        let topSpace = workbench.inProgressSpaces.first
+        let runningTotal = workbench.inProgressSpaces.reduce(0) { $0 + $1.runningCount }
+        let awaitingTotal = pendingPermissions.count + pendingQuestionnaires.count
+        let snap = SunnyWidgetSnapshot(
+            hostName: hostDisplayName,
+            isConnected: routeKind != .disconnected,
+            topItemName: topSpace?.name ?? conversationTitle,
+            latestSummary: topSpace?.latestProgress ?? (routeKind == .disconnected ? "轻点连接宿主机" : "Sunny 已在线待命"),
+            runningTaskCount: runningTotal,
+            awaitingCount: awaitingTotal,
+            quotaRemainingPercent: usageSummary?.quotaPools.first?.remainingPercent,
+            todayTokensLabel: usageSummary.map { "今日 \(UsageFormatters.compactTokens($0.windows.today.totalTokens))" },
+            deepLinkURL: topSpace != nil ? "maxmini://space/\(topSpace!.spaceId)" : "maxmini://workbench",
+            updatedAt: .now
+        )
+        SharedWidgetStore.save(snap)
+        SunnySpotlightIndexer.index(workbench: workbench, artifacts: artifacts)
+        if !isSunnyActivelyThinkingOrStreaming && runningTotal == 0 && awaitingTotal == 0 {
+            SunnyNotificationManager.shared.reconcileOrphanActivities(hasActiveWork: false)
+        }
+    }
+
+    private func startEventStream(route: MaxminiRouteKind) {
+        eventStreamTask?.cancel()
+        eventStreamTask = Task { [weak self] in
             guard let self else { return }
-            if currentRoute == .primaryVPSRelay || currentRoute == .backupWorkersRelay {
-                let stream = await self.client.openRelayEventsStream(afterSeq: self.cursorSeq)
-                for await raw in stream {
-                    guard !Task.isCancelled else { break }
-                    await self.processEventFrame(raw)
+            if route == .primaryVPSRelay || route == .backupWorkersRelay {
+                let stream = await self.client.subscribeRelayEvents(afterSeq: self.lastSeq)
+                for await frameData in stream {
+                    if Task.isCancelled { break }
+                    await self.handleEventPayloadData(frameData)
                 }
                 return
             }
-            guard let ws = await self.client.openEventsWebSocket(afterSeq: self.cursorSeq) else { return }
+
+            guard let ws = await self.client.openEventsWebSocket(afterSeq: self.lastSeq) else { return }
             while !Task.isCancelled {
                 do {
                     let msg = try await ws.receive()
@@ -411,113 +702,393 @@ final class AppStore {
                     case .data(let d): raw = d
                     @unknown default: continue
                     }
-                    await self.processEventFrame(raw)
+                    await self.handleEventPayloadData(raw)
                 } catch {
+                    try? await Task.sleep(for: .seconds(2))
                     break
                 }
             }
-            ws.cancel(with: .normalClosure, reason: nil)
         }
     }
 
-    private func processEventFrame(_ data: Data) async {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = obj["type"] as? String else { return }
-        if let seq = obj["seq"] as? Int {
-            cursorSeq = max(cursorSeq, seq)
-        }
-        let payload = obj["payload"] as? [String: Any] ?? [:]
+    private func handleEventPayloadData(_ raw: Data) async {
+        guard let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+              let typeStr = obj["type"] as? String else { return }
+        if let seq = obj["seq"] as? Int64 {
+            lastSeq = max(lastSeq, seq)
+        } else if let seqInt = obj["seq"] as? Int {
+            lastSeq = max(lastSeq, Int64(seqInt))
+        
+    func openRemoteDesktop(targetHint: String? = nil) {
+        pendingDesktopTargetHint = targetHint
+        selectedTab = .desktop
+    }
 
-        // Forward-compatible event dispatch: unknown future WS event types are silently ignored
-        // so upgrading maxmini-host never crashes or disconnects older iOS builds.
-        switch BunnyEventKind(rawValue: type) {
+    func refreshDynamicModules() async {
+        guard routeKind != .disconnected else { return }
+        if let mods = try? await client.fetchDynamicModules() {
+            dynamicModules = mods
+        }
+    }
+
+    func updateDynamicField(moduleId: String, key: String, value: DynamicValueDTO) async {
+        guard routeKind != .disconnected else { return }
+        if let updated = try? await client.patchDynamicModule(moduleId: moduleId, values: [key: value]),
+           let idx = dynamicModules.firstIndex(where: { $0.moduleId == moduleId }) {
+            dynamicModules[idx] = updated
+        }
+    }
+
+    func runDynamicAction(_ actionId: String) async -> DynamicActionResultDTO {
+        guard routeKind != .disconnected else {
+            return DynamicActionResultDTO(ok: false, actionId: actionId, moduleId: "", message: "宿主机未连接", executedAtMs: Int64(Date().timeIntervalSince1970 * 1000))
+        }
+        return (try? await client.executeDynamicAction(actionId: actionId))
+            ?? DynamicActionResultDTO(ok: false, actionId: actionId, moduleId: "", message: "执行失败", executedAtMs: Int64(Date().timeIntervalSince1970 * 1000))
+    }
+}
+
+        let payload = obj["payload"] as? [String: Any] ?? [:]
+        let event = BunnyEventKind(rawValue: typeStr)
+
+        switch event {
         case .threadTitleUpdated:
-            if let t = payload["title"] as? String, !t.isEmpty {
-                conversationTitle = t
+            if let newTitle = payload["title"] as? String, !newTitle.isEmpty {
+                conversationTitle = newTitle
             }
+
+        case .effortDecided:
+            let turnId = payload["turnId"] as? String ?? ""
+            let mode = payload["mode"] as? String ?? "auto"
+            let resolved = payload["resolvedEffort"] as? String ?? ""
+            let reason = payload["reason"] as? String ?? ""
+            let latencyMs = payload["latencyMs"] as? Int ?? 0
+            if !turnId.isEmpty {
+                pendingEffortByTurn[turnId] = (mode, resolved, reason, latencyMs)
+            }
+            if let idx = messages.lastIndex(where: { $0.role == "assistant" && ($0.turnId == turnId || $0.isStreaming) }) {
+                messages[idx].effortMode = mode
+                messages[idx].effortResolved = resolved
+                messages[idx].effortReason = reason
+                messages[idx].effortLatencyMs = latencyMs
+            }
+            let badge = effortBadgeText(mode: mode, resolved: resolved)
+            SunnyNotificationManager.shared.startOrUpdateLiveActivity(
+                spaceId: activeSpaceId,
+                sessionId: mainSessionId,
+                itemName: conversationTitle,
+                phase: .thinking,
+                statusTitle: "正在思考",
+                latestSummary: reason.isEmpty ? "已自适应选定推理深度" : reason,
+                effortBadge: badge
+            )
+
+        case .thinkingDelta:
+            let sessionId = payload["sessionId"] as? String ?? ""
+            guard sessionId.isEmpty || sessionId == mainSessionId else { return }
+            let turnId = payload["turnId"] as? String ?? ""
+            let delta = payload["delta"] as? String ?? (payload["deltaText"] as? String ?? "")
+            guard !delta.isEmpty else { return }
+            personaActivity = .thinking
+            let idx = ensureStreamingAssistantIndex(turnId: turnId)
+            messages[idx].thinkingText = (messages[idx].thinkingText ?? "") + delta
+            messages[idx].isStreaming = true
+            let latestLine = messages[idx].thinkingText?.split(separator: "\n").last.map(String.init) ?? delta
+            SunnyNotificationManager.shared.startOrUpdateLiveActivity(
+                spaceId: activeSpaceId,
+                sessionId: mainSessionId,
+                itemName: conversationTitle,
+                phase: .thinking,
+                statusTitle: "正在思考",
+                latestSummary: latestLine,
+                effortBadge: effortBadgeText(mode: messages[idx].effortMode, resolved: messages[idx].effortResolved)
+            )
+
+        case .toolProgress:
+            let sessionId = payload["sessionId"] as? String ?? ""
+            guard sessionId.isEmpty || sessionId == mainSessionId else { return }
+            let turnId = payload["turnId"] as? String ?? ""
+            let summary = payload["summary"] as? String ?? (payload["toolName"] as? String ?? "正在调用工具")
+            personaActivity = .executing
+            let idx = ensureStreamingAssistantIndex(turnId: turnId)
+            messages[idx].toolGroupLabel = summary
+            messages[idx].isStreaming = true
+            SunnyNotificationManager.shared.startOrUpdateLiveActivity(
+                spaceId: activeSpaceId,
+                sessionId: mainSessionId,
+                itemName: conversationTitle,
+                phase: .executingTool,
+                statusTitle: "正在执行工具",
+                latestSummary: summary,
+                effortBadge: effortBadgeText(mode: messages[idx].effortMode, resolved: messages[idx].effortResolved)
+            )
+
+        case .messageDelta:
+            let sessionId = payload["sessionId"] as? String ?? ""
+            guard sessionId.isEmpty || sessionId == mainSessionId else { return }
+            let turnId = payload["turnId"] as? String ?? ""
+            let delta = payload["deltaText"] as? String ?? ""
+            guard !delta.isEmpty else { return }
+            personaActivity = .thinking
+            let idx = ensureStreamingAssistantIndex(turnId: turnId)
+            messages[idx].markdown += delta
+            messages[idx].isStreaming = true
+            let snippet = messages[idx].markdown.split(separator: "\n").last.map(String.init) ?? delta
+            SunnyNotificationManager.shared.startOrUpdateLiveActivity(
+                spaceId: activeSpaceId,
+                sessionId: mainSessionId,
+                itemName: conversationTitle,
+                phase: .thinking,
+                statusTitle: "正在回复",
+                latestSummary: snippet,
+                effortBadge: effortBadgeText(mode: messages[idx].effortMode, resolved: messages[idx].effortResolved)
+            )
+
         case .messageCommitted:
-            if let md = payload["markdown"] as? String {
-                let id = "sunny_\(cursorSeq)"
-                var item = ChatMessageItem(
-                    id: id,
+            let sessionId = payload["sessionId"] as? String ?? ""
+            guard sessionId.isEmpty || sessionId == mainSessionId else { return }
+            let turnId = payload["turnId"] as? String ?? ""
+            let md = payload["markdown"] as? String ?? ""
+            let finalSummary: String
+            if let idx = messages.lastIndex(where: { $0.role == "assistant" && ($0.turnId == turnId || $0.isStreaming) }) {
+                if !md.isEmpty { messages[idx].markdown = md }
+                messages[idx].isStreaming = false
+                finalSummary = messages[idx].markdown.split(separator: "\n").first.map(String.init) ?? "回复已完成"
+            } else if !md.isEmpty {
+                let pendingEff = pendingEffortByTurn.removeValue(forKey: turnId)
+                let item = ChatMessageItem(
+                    id: payload["segmentId"] as? String ?? UUID().uuidString,
+                    turnId: turnId.isEmpty ? nil : turnId,
                     role: "assistant",
                     stewardName: "Sunny",
                     markdown: md,
-                    isStreaming: true,
+                    isStreaming: false,
                     thinkingSummary: nil,
+                    effortMode: pendingEff?.mode,
+                    effortResolved: pendingEff?.resolved,
+                    effortReason: pendingEff?.reason,
+                    effortLatencyMs: pendingEff?.latencyMs,
                     toolGroupLabel: nil,
                     translatedMarkdown: nil,
+                    attachments: [],
                     suggestions: [],
                     createdAtMs: Int64(Date().timeIntervalSince1970 * 1000)
                 )
-                if utilityConfig.features.quickSuggestions,
-                   let sug = try? await client.generateSuggestions(assistantMessage: md) {
-                    item.suggestions = sug.suggestions
-                }
                 messages.append(item)
-                personaActivity = .idle
+                finalSummary = md.split(separator: "\n").first.map(String.init) ?? "回复已完成"
+            } else {
+                finalSummary = "已完成"
             }
+            personaActivity = .idle
+            SunnyNotificationManager.shared.finishLiveActivity(summary: finalSummary)
+            SunnyNotificationManager.shared.postTaskCompletedNotification(
+                sessionId: mainSessionId,
+                spaceId: activeSpaceId,
+                itemName: conversationTitle,
+                summary: finalSummary
+            )
+            Task { await refreshUsageSummary() }
+
         case .workbenchSpaceUpdated, .workbenchTaskUpdated:
             if let wb = try? await client.workbench() {
                 workbench = wb
+                syncEcosystemSnapshots()
             }
+
+        case .deliverablesAttached:
+            if let art = try? await client.artifacts() {
+                artifacts = art
+                syncEcosystemSnapshots()
+            }
+
+        case .permissionAsk:
+            if let data = try? JSONSerialization.data(withJSONObject: payload),
+               let req = try? JSONDecoder().decode(PendingPermissionDTO.self, from: data),
+               !pendingPermissions.contains(where: { $0.requestId == req.requestId }) {
+                pendingPermissions.append(req)
+                personaActivity = .awaiting
+                SunnyHaptics.gentleWarning()
+                SunnyNotificationManager.shared.postApprovalNotification(req, itemName: conversationTitle)
+                SunnyNotificationManager.shared.startOrUpdateLiveActivity(
+                    spaceId: req.spaceId ?? activeSpaceId,
+                    sessionId: req.sessionId.isEmpty ? mainSessionId : req.sessionId,
+                    itemName: conversationTitle,
+                    phase: .awaitingApproval,
+                    statusTitle: "等待你的审批",
+                    latestSummary: "\(req.toolName)：\(req.summary)",
+                    forceImmediate: true
+                )
+            }
+
+        case .permissionResolved:
+            if let ids = payload["requestIds"] as? [String] {
+                let idSet = Set(ids)
+                pendingPermissions.removeAll { idSet.contains($0.requestId) }
+            } else if let resolvedIds = payload["resolvedIds"] as? [String] {
+                let idSet = Set(resolvedIds)
+                pendingPermissions.removeAll { idSet.contains($0.requestId) }
+            }
+            if pendingPermissions.isEmpty && personaActivity == .awaiting {
+                personaActivity = .idle
+            }
+
+        case .questionnaireAsk:
+            if let data = try? JSONSerialization.data(withJSONObject: payload),
+               let q = try? JSONDecoder().decode(PendingQuestionnaireDTO.self, from: data),
+               !pendingQuestionnaires.contains(where: { $0.requestId == q.requestId }) {
+                pendingQuestionnaires.append(q)
+                personaActivity = .awaiting
+                SunnyHaptics.gentleWarning()
+                SunnyNotificationManager.shared.postAttentionNotification(
+                    sessionId: q.sessionId,
+                    spaceId: q.spaceId,
+                    title: "Sunny 需要你的决策",
+                    body: q.title
+                )
+            }
+
+        case .questionnaireState:
+            if let reqId = payload["requestId"] as? String {
+                pendingQuestionnaires.removeAll { $0.requestId == reqId }
+            }
+
+        case .usageUpdated:
+            Task { await refreshUsageSummary() }
+
+        case .magpieStatus:
+            if let statusObj = payload["status"],
+               let data = try? JSONSerialization.data(withJSONObject: statusObj),
+               let st = try? JSONDecoder().decode(MagpieBridgeStatusDTO.self, from: data) {
+                magpieStatus = st
+            }
+
         case .typing:
-            let active = (payload["active"] as? Bool) ?? false
+            let active = payload["active"] as? Bool ?? false
             personaActivity = active ? .thinking : .idle
+
         case .utilityConfigUpdated:
             if let cfg = try? await client.getUtilityConfig() {
                 utilityConfig = cfg
             }
+
         case .dynamicModulesUpdated:
-            await refreshDynamicModules()
-        case .messageDelta, .deliverablesAttached, .permissionAsk, .permissionResolved, .questionnaireAsk, .questionnaireState, .seqExpired:
-            break
-        case .unknown:
-            // Silently ignore future host event frames without disconnecting WebSocket
+            if let mods = try? await client.fetchDynamicModules() {
+                dynamicModules = mods
+            }
+
+        case .seqExpired:
+            await connectAndSync()
+
+        case .sessionsUpdated, .unknown:
             break
         }
     }
 
-    func sendMessageToSunny(_ text: String, spaceId: String? = nil) async {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        messages.append(
-            ChatMessageItem(
-                id: "user_\(UUID().uuidString)",
-                role: "user",
-                stewardName: "You",
-                markdown: trimmed,
-                isStreaming: false,
-                thinkingSummary: nil,
-                toolGroupLabel: nil,
-                translatedMarkdown: nil,
-                suggestions: [],
-                createdAtMs: now
-            )
+    private func ensureStreamingAssistantIndex(turnId: String) -> Int {
+        if let idx = messages.lastIndex(where: { $0.role == "assistant" && ($0.isStreaming || (!turnId.isEmpty && $0.turnId == turnId)) }) {
+            if !turnId.isEmpty && messages[idx].turnId == nil {
+                messages[idx].turnId = turnId
+            }
+            return idx
+        }
+        let pendingEff = pendingEffortByTurn.removeValue(forKey: turnId)
+        let msg = ChatMessageItem(
+            id: turnId.isEmpty ? "stream-\(UUID().uuidString.prefix(8))" : "stream-\(turnId)",
+            turnId: turnId.isEmpty ? nil : turnId,
+            role: "assistant",
+            stewardName: "Sunny",
+            markdown: "",
+            isStreaming: true,
+            thinkingSummary: nil,
+            effortMode: pendingEff?.mode,
+            effortResolved: pendingEff?.resolved,
+            effortReason: pendingEff?.reason,
+            effortLatencyMs: pendingEff?.latencyMs,
+            toolGroupLabel: nil,
+            translatedMarkdown: nil,
+            attachments: [],
+            suggestions: [],
+            createdAtMs: Int64(Date().timeIntervalSince1970 * 1000)
         )
+        messages.append(msg)
+        return messages.count - 1
+    }
+
+    private func effortBadgeText(mode: String?, resolved: String?) -> String? {
+        guard let resolved, !resolved.isEmpty else { return nil }
+        let label = ThinkingEffortPreference.chineseLabel(forResolved: resolved)
+        if mode == "auto" {
+            return "Auto · \(label)"
+        }
+        return label
+    }
+
+    func sendMessageToSunny(
+        _ text: String,
+        spaceId: String? = nil,
+        pendingAttachments: [PendingAttachmentDraft] = []
+    ) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !pendingAttachments.isEmpty else { return }
+
+        guard routeKind != .disconnected else {
+            SunnyHaptics.gentleWarning()
+            showToast("宿主机未连接，请先在设置中配对或重连")
+            return
+        }
+
+        var uploaded: [MessageAttachmentDTO] = []
+        if !pendingAttachments.isEmpty {
+            if isUIAuditFixtureMode {
+                uploaded = pendingAttachments.map {
+                    MessageAttachmentDTO(name: $0.name, mimeType: $0.mimeType, sizeBytes: $0.data.count, isImage: $0.isImage)
+                }
+            } else {
+                for draft in pendingAttachments {
+                    do {
+                        let rec = try await client.uploadAttachment(
+                            name: draft.name,
+                            mimeType: draft.mimeType,
+                            data: draft.data
+                        )
+                        uploaded.append(rec)
+                    } catch {
+                        SunnyHaptics.gentleWarning()
+                        showToast("附件上传失败（\(draft.name)）：\(error.localizedDescription)")
+                        return
+                    }
+                }
+            }
+        }
+
+        let userMsg = ChatMessageItem(
+            id: UUID().uuidString,
+            role: "user",
+            stewardName: "你",
+            markdown: trimmed,
+            isStreaming: false,
+            thinkingSummary: nil,
+            toolGroupLabel: nil,
+            translatedMarkdown: nil,
+            attachments: uploaded,
+            suggestions: [],
+            createdAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+        )
+        messages.append(userMsg)
         personaActivity = .thinking
 
-        if routeKind == .disconnected {
-            if messages.count <= 2 && utilityConfig.features.autoTitle {
-                conversationTitle = String(trimmed.prefix(36))
-            }
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            messages.append(
-                ChatMessageItem(
-                    id: "preview_\(UUID().uuidString)",
-                    role: "assistant",
-                    stewardName: "Sunny",
-                    markdown: "Received in offline preview mode: **\(trimmed)**\n\nPair your Windows 11 Sunny host via LAN or dual-relay (Settings -> Pairing) to execute live tasks directly on Sunny.",
-                    isStreaming: true,
-                    thinkingSummary: "Evaluated message intent and checked active transport routes.",
-                    toolGroupLabel: "Checked local host route status",
-                    translatedMarkdown: nil,
-                    suggestions: ["Open Pairing Settings", "Configure Utility Model"],
-                    createdAtMs: Int64(Date().timeIntervalSince1970 * 1000)
-                )
-            )
+        SunnyNotificationManager.shared.startOrUpdateLiveActivity(
+            spaceId: spaceId ?? activeSpaceId,
+            sessionId: mainSessionId,
+            itemName: conversationTitle,
+            phase: .thinking,
+            statusTitle: "正在思考",
+            latestSummary: trimmed.isEmpty ? "正在分析发送的 \(uploaded.count) 个附件…" : trimmed,
+            effortBadge: selectedEffort == .auto ? "Auto" : selectedEffort.shortBadge,
+            forceImmediate: true
+        )
+
+        if isUIAuditFixtureMode {
             personaActivity = .idle
             return
         }
@@ -526,219 +1097,54 @@ final class AppStore {
             let res = try await client.sendMessage(
                 sessionId: mainSessionId,
                 text: trimmed,
-                spaceId: spaceId ?? activeSpaceId
+                spaceId: spaceId ?? activeSpaceId,
+                effort: selectedEffort.rawValue,
+                attachments: uploaded
             )
             if let suggested = res.suggestedTitle, !suggested.isEmpty {
                 conversationTitle = suggested
             }
+            if !res.turnId.isEmpty {
+                _ = ensureStreamingAssistantIndex(turnId: res.turnId)
+            }
         } catch {
-            lastErrorBanner = error.localizedDescription
-            personaActivity = .attention
+            personaActivity = .idle
+            SunnyHaptics.gentleWarning()
+            SunnyNotificationManager.shared.reconcileOrphanActivities(hasActiveWork: false)
+            showToast("发送失败：\(error.localizedDescription)")
         }
     }
 
     func regenerateConversationTitle() async {
-        guard utilityConfig.features.autoTitle else { return }
-        let pairs = messages.prefix(6).map { (role: $0.role, content: $0.markdown) }
-        guard !pairs.isEmpty else { return }
-        if routeKind == .disconnected {
-            conversationTitle = String(pairs.first(where: { $0.role == "user" })?.content.prefix(32) ?? "Sunny Session")
-            return
-        }
-        do {
-            let res = try await client.generateTitle(sessionId: mainSessionId, messages: pairs)
+        guard routeKind != .disconnected, !messages.isEmpty else { return }
+        let payloadMsgs = messages.suffix(6).map { (role: $0.role, content: $0.markdown) }
+        if let res = try? await client.utilityGenerateTitle(sessionId: mainSessionId, spaceId: activeSpaceId, messages: payloadMsgs) {
             conversationTitle = res.title
-        } catch {
-            lastErrorBanner = error.localizedDescription
-        }
-    }
-
-    func translateMessage(at index: Int) async {
-        guard messages.indices.contains(index), utilityConfig.features.liveTranslate else { return }
-        let md = messages[index].markdown
-        if routeKind == .disconnected {
-            messages[index].translatedMarkdown = "[\(liveTranslateTargetLang) · offline] \(md)"
-            return
-        }
-        do {
-            let res = try await client.liveTranslate(blocks: [md], targetLanguage: liveTranslateTargetLang)
-            messages[index].translatedMarkdown = res.translations.first ?? nil
-        } catch {
-            lastErrorBanner = error.localizedDescription
+            SunnyHaptics.crystallineTick()
         }
     }
 
     func decidePermission(_ req: PendingPermissionDTO, decision: String) async {
+        if faceIDGuardEnabled && decision != "deny" && req.riskLevel.lowercased() == "high" {
+            let passed = await SunnyBiometricGuard.authenticate(reason: "验证面容 ID 以批准电脑端高危操作：\(req.toolName)")
+            guard passed else {
+                SunnyHaptics.gentleWarning()
+                showToast("面容验证未通过，已取消放行")
+                return
+            }
+        }
         pendingPermissions.removeAll { $0.requestId == req.requestId }
-        if routeKind != .disconnected {
+        if routeKind != .disconnected && !isUIAuditFixtureMode {
             try? await client.replyPermission(requestId: req.requestId, decision: decision)
         }
-        personaActivity = pendingPermissions.isEmpty && pendingQuestionnaires.isEmpty ? .idle : .awaiting
+        SunnyHaptics.messageLaunch()
     }
 
     func submitQuestionnaire(_ q: PendingQuestionnaireDTO, answers: [QuestionnaireReplyAnswerDTO]) async {
         pendingQuestionnaires.removeAll { $0.requestId == q.requestId }
-        if routeKind != .disconnected {
+        if routeKind != .disconnected && !isUIAuditFixtureMode {
             try? await client.replyQuestionnaire(requestId: q.requestId, answers: answers)
         }
-        personaActivity = pendingPermissions.isEmpty && pendingQuestionnaires.isEmpty ? .idle : .awaiting
+        SunnyHaptics.messageLaunch()
     }
-
-    static let previewWorkbench = WorkbenchSnapshotDTO(
-        inProgressSpaces: [
-            SpaceWorkbenchCardDTO(
-                spaceId: "space_maxmini_ios",
-                name: "Bunny 与远程桌面 iOS 应用",
-                goal: "融合 MiniMax Code Harness、Sunny 管家、Alma 工具模型与低延迟远程桌面。",
-                uiColor: "#38BDF8",
-                latestProgress: "M2 推进中：工具模型全链路已落地，iOS 26 Liquid Glass 与工作台层级卡片就绪。",
-                suggestedNextSteps: "核验 GitHub Actions macos-26 IPA 构建; 联调工具模型提示词优化",
-                totalTaskCount: 5,
-                runningCount: 2,
-                awaitingCount: 0,
-                endedCount: 3,
-                activeTasks: [
-                    ActiveTaskNodeDTO(
-                        sessionId: "task_util_suite",
-                        assignerSessionId: "bunny_main_session",
-                        title: "Alma 工具模型全链路补齐",
-                        state: "running",
-                        orbState: .working,
-                        model: "gemini-4-neon",
-                        workspaceDir: "D:/Projects/maxmini",
-                        latestDeliverableName: "ALMA_UTILITY_MODELS_INVENTORY.md",
-                        updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
-                    ),
-                    ActiveTaskNodeDTO(
-                        sessionId: "task_ios_m2",
-                        assignerSessionId: "bunny_main_session",
-                        title: "iOS 26.0+ Sunny 原生端与 SideStore CI",
-                        state: "running",
-                        orbState: .composing,
-                        model: "gemini-4-neon",
-                        workspaceDir: "D:/Projects/maxmini/ios",
-                        latestDeliverableName: "Sunny-SideStore.ipa",
-                        updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000) - 60_000
-                    )
-                ],
-                lastActivityAtMs: Int64(Date().timeIntervalSince1970 * 1000)
-            )
-        ],
-        inactiveSpaces: [
-            SpaceCompactItemDTO(
-                spaceId: "space_wechat_delay",
-                name: "Sunny 微信消息延迟优化",
-                uiColor: nil,
-                latestProgress: "send_to_user 流式直推与 main_turn_ended 去重已并入底座。",
-                totalTaskCount: 1,
-                endedCount: 1,
-                lastActivityAtMs: Int64(Date().timeIntervalSince1970 * 1000) - 180_000
-            ),
-            SpaceCompactItemDTO(
-                spaceId: "space_relay_vps",
-                name: "东京 VPS 与 Workers 双中继部署",
-                uiColor: nil,
-                latestProgress: "零知识双中继健康检查与 E2E 握手全部绿灯。",
-                totalTaskCount: 2,
-                endedCount: 2,
-                lastActivityAtMs: Int64(Date().timeIntervalSince1970 * 1000) - 3_600_000
-            )
-        ],
-        asOfSeq: 1
-    )
-
-    static let previewWorkingState: [WorkingStateItemDTO] = [
-        WorkingStateItemDTO(
-            id: "ws_1",
-            kind: "constraint",
-            content: "双端统一使用 Sunny 品牌与银发蓝瞳主头像。",
-            status: "active",
-            createdAtMs: 0,
-            updatedAtMs: 0
-        ),
-        WorkingStateItemDTO(
-            id: "ws_2",
-            kind: "constraint",
-            content: "原生直连 Sunny 为主通道，同时保留微信并行备用通道。",
-            status: "active",
-            createdAtMs: 0,
-            updatedAtMs: 0
-        )
-    ]
-
-    static let previewArtifacts: [ArtifactRecordDTO] = [
-        ArtifactRecordDTO(
-            id: "art_1",
-            spaceId: "space_maxmini_ios",
-            sessionId: "task_util_suite",
-            turnId: "turn_1",
-            name: "ALMA_UTILITY_MODELS_INVENTORY.md",
-            path: "docs/ALMA_UTILITY_MODELS_INVENTORY.md",
-            role: "deliverable",
-            mimeType: "text/markdown",
-            size: 4820,
-            deliveredAtMs: Int64(Date().timeIntervalSince1970 * 1000)
-        )
-    ]
-
-    static let previewMessages: [ChatMessageItem] = [
-        ChatMessageItem(
-            id: "welcome_sunny",
-            role: "assistant",
-            stewardName: "Sunny",
-            markdown: "你好，我是 **Sunny**。你现在可以通过局域网或双中继在 Sunny 原生端直接操作我，无需依赖微信（微信作为并行备用通道随时待命）。\n\n输入框已接入 **Prompt 一键优化/生成**、**自动标题**、**语音听写润色** 与 **实时翻译** 等全套工具模型能力。",
-            isStreaming: false,
-            thinkingSummary: "Connected to Sunny workbench context & utility model registry.",
-            toolGroupLabel: "Synced 2 active tasks & utility model config",
-            translatedMarkdown: nil,
-            suggestions: ["查看当前进行中事项", "配置独立工具模型"],
-            createdAtMs: Int64(Date().timeIntervalSince1970 * 1000)
-        )
-    ]
-
-    static let previewDynamicModules: [DynamicModuleDTO] = [
-        DynamicModuleDTO(
-            moduleId: "host-ops-doctor",
-            title: "Host Diagnostics & Maintenance",
-            subtitle: "Run live host health checks, toggle LAN discovery, and mint pairing short codes.",
-            category: "Operations",
-            icon: "stethoscope",
-            version: "1.0.0",
-            fields: [
-                DynamicFieldDTO(key: "autoReconnectRelay", label: "Auto-Reconnect Dual Relays", kind: .boolean, value: .bool(true)),
-                DynamicFieldDTO(key: "lanDiscoveryBroadcast", label: "LAN Orb Discovery", kind: .boolean, value: .bool(true)),
-                DynamicFieldDTO(
-                    key: "logLevel",
-                    label: "Host Diagnostic Verbosity",
-                    kind: .enumField,
-                    value: .string("info"),
-                    options: [
-                        DynamicFieldOptionDTO(value: "warn", label: "Minimal (Warn)"),
-                        DynamicFieldOptionDTO(value: "info", label: "Standard (Info)"),
-                        DynamicFieldOptionDTO(value: "debug", label: "Verbose (Debug)")
-                    ]
-                )
-            ],
-            actions: [
-                DynamicActionDTO(actionId: "run-host-doctor", label: "Run Host Self-Check", icon: "checkmark.shield", style: .primary),
-                DynamicActionDTO(actionId: "mint-pairing-code", label: "Mint 6-Digit Pairing Code", icon: "sparkles", style: .secondary)
-            ]
-        ),
-        DynamicModuleDTO(
-            moduleId: "sunny-quick-automation",
-            title: "Sunny Shortcuts & Guardrails",
-            subtitle: "Server-driven host controls rendered automatically without updating iOS.",
-            category: "Automation",
-            icon: "wand.and.stars",
-            version: "1.0.0",
-            fields: [
-                DynamicFieldDTO(key: "autoTitleNewThreads", label: "Auto-Title New Threads", kind: .boolean, value: .bool(true)),
-                DynamicFieldDTO(key: "streamWeChatParallel", label: "WeChat Parallel Fallback Delivery", kind: .boolean, value: .bool(true)),
-                DynamicFieldDTO(key: "defaultWorkspaceSubdir", label: "Default Workspace Subfolder", kind: .string, value: .string("."), placeholder: ".")
-            ],
-            actions: [
-                DynamicActionDTO(actionId: "preview-agent-setup-prompt", label: "Check Agent Setup Prompt Version", icon: "doc.text.magnifyingglass", style: .secondary)
-            ]
-        )
-    ]
 }

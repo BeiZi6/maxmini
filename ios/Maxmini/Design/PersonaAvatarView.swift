@@ -23,13 +23,13 @@ enum PersonaActivityState: String, Sendable, CaseIterable {
 
     var localizedLabel: String {
         switch self {
-        case .idle: return "Sunny Ready"
-        case .listening: return "Listening…"
-        case .thinking: return "Sunny Thinking…"
-        case .executing: return "Running Tasks…"
-        case .awaiting: return "Awaiting Your Input"
-        case .completed: return "Completed"
-        case .attention: return "Needs Attention"
+        case .idle: return "Sunny 已就绪"
+        case .listening: return "正在聆听…"
+        case .thinking: return "Sunny 思考中…"
+        case .executing: return "正在推进任务…"
+        case .awaiting: return "等待你的确认"
+        case .completed: return "已完成"
+        case .attention: return "需要关注"
         }
     }
 }

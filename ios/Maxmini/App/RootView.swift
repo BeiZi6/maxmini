@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 
 struct RootView: View {
@@ -11,7 +12,7 @@ struct RootView: View {
 
         ZStack(alignment: .bottomTrailing) {
             TabView(selection: $app.selectedTab) {
-                Tab("My items", systemImage: "square.stack.3d.up", value: AppTab.workbench) {
+                Tab("工作台", systemImage: "square.stack.3d.up", value: AppTab.workbench) {
                     WorkbenchView()
                 }
                 Tab(value: AppTab.sunny) {
@@ -24,123 +25,78 @@ struct RootView: View {
                             .renderingMode(.template)
                     }
                 }
-                Tab("Workspace", systemImage: "folder", value: AppTab.workspace) {
+                Tab("空间", systemImage: "folder", value: AppTab.workspace) {
                     WorkspaceHubView()
                 }
-                Tab("Desktop", systemImage: "macwindow", value: AppTab.desktop) {
+                Tab("桌面", systemImage: "macwindow", value: AppTab.desktop) {
                     RemoteDesktopView()
                 }
             }
             .tint(Theme.Palette.primary)
             .onChange(of: store.selectedTab) { _, newTab in
+                SunnyHaptics.crystallineTick()
                 guard newTab == .sunny else { return }
-                SunnyHaptics.selectionChanged()
                 guard !reduceMotion, !store.isUIAuditFixtureMode else { return }
                 sunnyIconTask?.cancel()
                 sunnyIconTask = Task { @MainActor in
                     for frame in 1..<SunnyTabIcon.selectionFrames.count {
-                        guard !Task.isCancelled else { return }
                         sunnyIconFrame = frame
-                        try? await Task.sleep(for: .milliseconds(26))
+                        try? await Task.sleep(for: .milliseconds(24))
+                        if Task.isCancelled { break }
                     }
-                    guard !Task.isCancelled else { return }
                     sunnyIconFrame = 0
                 }
             }
-            .onDisappear {
-                sunnyIconTask?.cancel()
-                sunnyIconTask = nil
-            }
 
-            if case .upgradeRequired(let minProto, let hostVer) = store.compatibilityStatus {
-                VStack {
-                    HStack(spacing: 10) {
-                        Image(systemName: "arrow.down.app")
-                            .foregroundStyle(Theme.Status.waiting)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Host v\(hostVer) requires protocol v\(minProto)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Theme.Text.primary)
-                            Text("Update Sunny in SideStore to unlock breaking changes.")
-                                .font(.caption2)
-                                .foregroundStyle(Theme.Text.secondary)
-                        }
-                        Spacer()
-                    }
+            if let toast = store.toastMessage {
+                Text(toast)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Theme.Text.primary)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .maxminiFloatingGlass(cornerRadius: 16)
-                    .padding(.horizontal, 14)
-                    .padding(.top, 56)
-                    Spacer()
-                }
-                .allowsHitTesting(false)
-            }
-
-            if store.showScreenPIP && store.selectedTab != .desktop {
-                ScreenPIPCard(
-                    status: store.screenStatus,
-                    frame: store.screenController.currentFrame,
-                    curtainActive: store.screenController.curtainActive,
-                    onExpand: {
-                        withAnimation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion)) {
-                            store.showScreenPIP = false
-                            store.selectedTab = .desktop
-                        }
-                    },
-                    onDismiss: {
-                        withAnimation(MotionTokens.resolve(MotionTokens.exitFast, reduceMotion: reduceMotion)) {
-                            store.showScreenPIP = false
-                        }
-                    }
-                )
-                .padding(.trailing, 16)
-                .padding(.bottom, 86)
-                .transition(.scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity))
+                    .padding(.vertical, 9)
+                    .background(
+                        Capsule()
+                            .fill(Theme.Personal.glass)
+                            .overlay(Capsule().stroke(Theme.Personal.glassEdge, lineWidth: 0.5))
+                            .shadow(color: Color.black.opacity(0.14), radius: 10, y: 4)
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 76)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion), value: store.showScreenPIP)
-        .sheet(isPresented: $app.showStewardStatusCard) {
-            StewardStatusWaveCard(
-                connectionLabel: store.routeKind.label,
-                activeModels: store.activeModels,
-                utilityModelSummary: "\(store.utilityConfig.provider)/\(store.utilityConfig.model)",
-                workingState: store.workingState,
-                wechatFallbackReady: store.fallbackChannels.contains(where: { $0.localizedCaseInsensitiveContains("wechat") }),
-                onClose: { store.showStewardStatusCard = false }
-            )
-            .padding(20)
-            .presentationDetents([.medium])
-            .presentationBackground(.clear)
+        .sheet(isPresented: $app.showPairingSheet) {
+            OrbitalPairingView(presentationMode: .modalSheet)
+                .environment(store)
         }
         .sheet(isPresented: $app.showSettingsSheet) {
             SettingsView()
                 .environment(store)
         }
-        .sheet(isPresented: $app.showPairingSheet) {
-            PairingView()
+        .sheet(isPresented: $app.showUsageSheet) {
+            UsageSummarySheet()
                 .environment(store)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
-        .sheet(item: $app.activeApprovalSheet) { req in
-            VStack(spacing: 0) {
-                ApprovalWaveCard(request: req) { decision in
-                    Task { await store.decidePermission(req, decision: decision) }
+        .sheet(isPresented: $app.showStewardStatusCard) {
+            StewardStatusWaveCard(
+                onClose: { store.showStewardStatusCard = false },
+                onOpenUsage: {
+                    store.showStewardStatusCard = false
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(220))
+                        store.showUsageSheet = true
+                    }
                 }
-                .padding(.top, 22)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 18)
-                Spacer(minLength: 0)
-            }
-            .presentationDetents([.fraction(0.46), .medium])
+            )
+            .environment(store)
+            .presentationDetents([.height(308)])
             .presentationDragIndicator(.visible)
-            .presentationBackground(.clear)
+            .presentationCornerRadius(28)
+            .presentationBackground(Theme.Personal.glass)
         }
-        .sheet(item: $app.activeQuestionnaireSheet) { q in
-            QuestionnaireWaveSheet(questionnaire: q) { answers in
-                Task { await store.submitQuestionnaire(q, answers: answers) }
-                store.activeQuestionnaireSheet = nil
-            }
-            .presentationDetents([.medium, .large])
-        }
+        .quickLookPreview($app.quickLookPreviewURL)
     }
 }

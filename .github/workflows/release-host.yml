@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Optional host release tag (e.g. host-v0.2.6)"
+        description: "Optional host release tag (e.g. host-v0.3.0)"
         required: false
         default: ""
         type: string

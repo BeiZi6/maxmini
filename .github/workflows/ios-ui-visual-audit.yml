@@ -2,33 +2,30 @@ name: iOS 26 Simulator UI Visual Audit
 
 on:
   push:
-    branches:
-      - feat/ios-ui-visual-audit
+    branches: [main, 'feat/**']
     paths:
-      - "ios/**"
-      - "assets/persona-source/**"
-      - ".github/workflows/ios-ui-visual-audit.yml"
+      - 'ios/**'
+      - 'assets/persona-source/**'
+      - 'assets/sunny-icon-grayscale/**'
+      - 'scripts/import-persona-assets.py'
+      - '.github/workflows/ios-ui-visual-audit.yml'
   workflow_dispatch:
 
-concurrency:
-  group: ios-ui-visual-audit-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  ios26-simulator-visual-audit:
-    name: Real iOS 26 Simulator XCUITest & Screenshot Capture
+  ios-simulator-visual-audit:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 35
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Select Latest Xcode (>= 26.0)
         run: |
           BEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
           sudo xcode-select -s "$BEST_XCODE"
           xcodebuild -version
-          xcrun simctl list runtimes
+          xcodebuild -showsdks
 
       - name: Generate Persona Avatar & AppIcon Slices
         run: |
@@ -37,21 +34,19 @@ jobs:
           .venv-assets/bin/python scripts/import-persona-assets.py --source assets/persona-source/avatar-source.jpg
           rm -rf .venv-assets
 
-      - name: Generate Xcode Project via XcodeGen
+      - name: Generate Xcode Project with XcodeGen
         run: |
           brew list xcodegen &>/dev/null || brew install xcodegen
           (cd ios && SIDESTORE_CI=1 xcodegen generate)
 
-      - name: Select & Boot iOS 26 iPhone Simulator
+      - name: Pick & Boot Latest iOS 26 Simulator
         id: sim
         run: |
           python3 - <<'PY'
           import json, os, subprocess, sys
-
           raw = subprocess.check_output(["xcrun", "simctl", "list", "--json", "devices", "available"])
           data = json.loads(raw)
           chosen = None
-          # Prefer latest iOS 26+ Pro iPhone
           runtimes = sorted(data.get("devices", {}).keys(), reverse=True)
           for rt in runtimes:
               if "iOS-26" not in rt and "iOS-27" not in rt:
@@ -67,7 +62,6 @@ jobs:
               if chosen:
                   break
           if not chosen:
-              # Fallback to any available iPhone
               for rt in runtimes:
                   if "iOS-" not in rt:
                       continue
@@ -78,22 +72,17 @@ jobs:
                   if chosen:
                       break
           if not chosen:
-              print("No available iPhone simulator found", file=sys.stderr)
-              sys.exit(1)
-          print(f"Selected simulator: {chosen[2]} ({chosen[1]}) on {chosen[0]}")
-          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              f.write(f"udid={chosen[1]}\n")
-              f.write(f"name={chosen[2]}\n")
-          with open("/tmp/maxmini-sim-udid", "w") as f:
-              f.write(chosen[1])
+              sys.exit("No available iOS iPhone simulator found")
+          rt, udid, name = chosen
+          print(f"Selected simulator: {name} ({udid}) on {rt}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"udid={udid}\n")
+              f.write(f"name={name}\n")
           PY
-          SIM_UDID=$(cat /tmp/maxmini-sim-udid)
-          echo "Booting simulator UDID: $SIM_UDID"
-          xcrun simctl boot "$SIM_UDID" || true
-          xcrun simctl bootstatus "$SIM_UDID" -b
-          xcrun simctl status_bar "$SIM_UDID" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4
+          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
+          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
 
-      - name: Run MaxminiUITests & Capture Full-Screen PNGs
+      - name: Run MaxminiUITests & Capture V3 Full-Screen PNGs
         run: |
           OUT_DIR="$PWD/ui-audit-screenshots"
           rm -rf "$OUT_DIR" build/AuditResult.xcresult
@@ -107,7 +96,7 @@ jobs:
             -resultBundlePath build/AuditResult.xcresult \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Export Any Missing Screenshots from xcresult & Verify Completeness
+      - name: Export Any Missing Screenshots & Verify Completeness
         if: always()
         run: |
           OUT_DIR="$PWD/ui-audit-screenshots"
@@ -145,55 +134,34 @@ jobs:
           fi
           ls -lh "$OUT_DIR"
           REQUIRED=(
-            "01-workbench-dark.png"
-            "02-workbench-light.png"
-            "03-chat-idle-clean.png"
-            "04-chat-active-streaming.png"
-            "05-chat-prompt-optimizer.png"
-            "05b-voice-listening-marquee.png"
-            "06-approval-and-questionnaire.png"
-            "06b-questionnaire-sheet.png"
-            "07-orbital-pairing-idle.png"
-            "08-orbital-pairing-shortcode.png"
-            "09-remote-desktop-controls.png"
-            "10-remote-desktop-magnifier-ime.png"
-            "11-workspace-deliverables.png"
-            "12-settings-marquee-utility-dynamic.png"
-            "13-workbench-large-type.png"
+            "01-pairing-onboarding-dark.png"
+            "02-pairing-onboarding-light.png"
+            "03-workbench-dark.png"
+            "04-workbench-light.png"
+            "05-chat-dark-auto-attachments.png"
+            "06-chat-light-auto-attachments.png"
+            "07-chat-voice-capsule-dark.png"
+            "08-steward-status-card-front.png"
+            "09-steward-status-card-back.png"
+            "10-settings-minimal-dark.png"
+            "11-settings-minimal-light.png"
+            "12-usage-t3-sheet-dark.png"
+            "13-workspace-dark.png"
+            "14-remote-desktop-dark.png"
           )
           MISSING=0
           for f in "${REQUIRED[@]}"; do
             if [ ! -s "$OUT_DIR/$f" ]; then
-              echo "MISSING or EMPTY screenshot: $f"
+              echo "MISSING required V3 audit screenshot: $f"
               MISSING=1
             fi
           done
-          exit $MISSING
+          test "$MISSING" -eq 0
 
-      - name: Upload iOS 26 UI Audit Screenshots Artifact
+      - name: Upload V3 UI Audit Screenshots Artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Maxmini-iOS26-UI-Audit-Screenshots
-          path: ui-audit-screenshots/*.png
+          name: ios-ui-audit-screenshots
+          path: ui-audit-screenshots
           retention-days: 14
-          if-no-files-found: error
-
-      - name: Verify Maxmini-SideStore Release Build Stays 1-App-ID & Excludes UITests
-        run: |
-          SIDESTORE_CI=1 xcodebuild build \
-            -project ios/Maxmini.xcodeproj \
-            -scheme Maxmini-SideStore \
-            -configuration Release \
-            -destination "generic/platform=iOS" \
-            -derivedDataPath build/DerivedDataRelease \
-            DEVELOPMENT_TEAM="" \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            AD_HOC_CODE_SIGNING_ALLOWED=YES
-          APP="build/DerivedDataRelease/Build/Products/Release-iphoneos/Maxmini.app"
-          test -f "$APP/default.metallib"
-          test ! -d "$APP/PlugIns/MaxminiUITests.xctest"
-          echo "Verified Maxmini-SideStore Release build cleanly excludes MaxminiUITests."

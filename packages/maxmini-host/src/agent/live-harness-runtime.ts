@@ -9,10 +9,12 @@
 
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
 import {
   MAXMINI_STEWARD_NAME,
   type AgentRuntimeConfigView,
   type ArtifactRecord,
+  type MessageAttachmentRecord,
   type DecisionModelConfig,
   type ThinkingEffortPreference,
   type UsageSourceKind,
@@ -34,6 +36,7 @@ import {
   type AgentEvent,
   type AgentMessage,
   type AgentTool,
+  type UserContentBlock,
   type AssistantMessage,
   type BeforeToolCallContext,
   type BeforeToolCallResult,
@@ -55,6 +58,7 @@ export interface LiveHarnessRuntimeOptions {
   magpieBridge?: MagpieBridgeService;
   decisionService?: DecisionModelService;
   workspaceRoot: string;
+  attachmentsDir?: string;
   env?: Record<string, string | undefined>;
   fetchImpl?: typeof fetch;
   streamFn?: StreamFn;
@@ -70,6 +74,7 @@ export interface DispatchTurnInput {
   spaceId?: string;
   effort?: ThinkingEffortPreference;
   attachmentCount?: number;
+  attachments?: MessageAttachmentRecord[];
 }
 
 export interface DispatchTurnReceipt {
@@ -240,6 +245,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
   private readonly extensionRegistry?: ExtensionRegistry;
   private readonly magpieBridge?: MagpieBridgeService;
   private readonly workspaceRoot: string;
+  private readonly attachmentsDir?: string;
   private readonly fetchImpl?: typeof fetch;
   private readonly streamFn: StreamFn;
   private readonly permissionGate: AgentPermissionGate;
@@ -259,6 +265,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     this.extensionRegistry = options.extensionRegistry;
     this.magpieBridge = options.magpieBridge;
     this.workspaceRoot = options.workspaceRoot;
+    this.attachmentsDir = options.attachmentsDir;
     this.fetchImpl = options.fetchImpl;
     this.streamFn = options.streamFn ?? createMultiProviderStreamFn({ fetchImpl: options.fetchImpl });
     this.configService = new AgentRuntimeConfigService({
@@ -427,6 +434,92 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     ctrl.abort();
     this.activeControllers.delete(sessionId);
     return true;
+  }
+
+  private modelLikelySupportsVision(modelId: string): boolean {
+    const id = modelId.toLowerCase();
+    if (/\b(text-only|deepseek-r1|o1-mini|qwen2\.5-coder|codellama|nomic-embed)\b/i.test(id)) {
+      return false;
+    }
+    return true;
+  }
+
+  private buildMultimodalUserContent(
+    rawText: string,
+    attachments: MessageAttachmentRecord[] | undefined,
+    modelId: string
+  ): string | UserContentBlock[] {
+    const list = attachments ?? [];
+    if (list.length === 0) {
+      return rawText;
+    }
+    const visionReady = this.modelLikelySupportsVision(modelId);
+    const blocks: UserContentBlock[] = [];
+    const metaLines: string[] = [];
+    const textPreviews: string[] = [];
+    const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
+    const MAX_TEXT_PREVIEW_CHARS = 8000;
+
+    for (const att of list) {
+      const sizeKB = Math.max(1, Math.round(att.sizeBytes / 1024));
+      metaLines.push(`- ${att.name} (${att.mimeType}, ${sizeKB} KB, localPath: ${att.localPath})`);
+      const exists = Boolean(att.localPath && fs.existsSync(att.localPath) && fs.statSync(att.localPath).isFile());
+
+      if (att.isImage && exists) {
+        if (visionReady && att.sizeBytes <= MAX_INLINE_IMAGE_BYTES) {
+          try {
+            const bytes = fs.readFileSync(att.localPath);
+            blocks.push({
+              type: "image",
+              mimeType: att.mimeType || "image/png",
+              dataBase64: bytes.toString("base64"),
+              name: att.name,
+            });
+          } catch {
+            textPreviews.push(`[Attachment image unreadable: ${att.name} at ${att.localPath}]`);
+          }
+        } else {
+          textPreviews.push(
+            `[Image attachment not inlined (${visionReady ? "exceeds 10MB" : "current model may not support vision"}): ${att.name} · localPath: ${att.localPath}]`
+          );
+        }
+      } else if (exists) {
+        const lower = att.name.toLowerCase();
+        const isTextLike =
+          att.mimeType.startsWith("text/") ||
+          /(json|xml|yaml|yml|javascript|typescript|markdown|csv|svg|sh|sql)/.test(att.mimeType) ||
+          /\.(md|txt|json|ts|tsx|js|jsx|mjs|cjs|py|go|swift|rs|java|c|cpp|h|hpp|css|scss|html|xml|yaml|yml|toml|ini|env|log|csv|sql|sh|ps1|bat|gradle|metal)$/i.test(lower);
+        if (isTextLike) {
+          try {
+            const raw = fs.readFileSync(att.localPath, "utf8");
+            const clipped = raw.length > MAX_TEXT_PREVIEW_CHARS
+              ? raw.slice(0, MAX_TEXT_PREVIEW_CHARS) + `\n... [truncated; use read_file on ${att.localPath} for full content]`
+              : raw;
+            textPreviews.push(`[Attached File: ${att.name} | path: ${att.localPath}]\n${clipped}`);
+          } catch {
+            textPreviews.push(`[Attached File: ${att.name} | path: ${att.localPath} (use read_file tool to inspect)]`);
+          }
+        } else {
+          textPreviews.push(
+            `[Attached Binary/Document: ${att.name} (${att.mimeType}, ${sizeKB} KB) | path: ${att.localPath} — inspect with available tools or scripts]`
+          );
+        }
+      }
+    }
+
+    const baseText = rawText.trim() || "请查看并处理我发送的附件。";
+    const textSections = [
+      baseText,
+      "",
+      "[User Attachments]",
+      ...metaLines,
+      ...(textPreviews.length > 0 ? ["", ...textPreviews] : []),
+    ];
+    const combinedText = textSections.join("\n");
+    if (blocks.length === 0) {
+      return combinedText;
+    }
+    return [{ type: "text", text: combinedText }, ...blocks];
   }
 
   private buildCoordinatorSystemPrompt(spaceId: string | null, hookContextLines: string[] = []): string {
@@ -735,6 +828,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         searchRegistry: this.searchRegistry,
         extensionRegistry: this.extensionRegistry,
         workspaceRoot: this.workspaceRoot,
+        allowedReadRoots: this.attachmentsDir ? [this.attachmentsDir] : [],
         sessionId: input.sessionId,
         turnId: input.turnId,
         spaceId,
@@ -785,7 +879,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       const priorHistory = this.sessionHistory.get(input.sessionId) ?? [];
       const userPrompt: AgentMessage = {
         role: "user",
-        content: input.text,
+        content: this.buildMultimodalUserContent(input.text, input.attachments, cfg.model),
         timestamp: Date.now(),
       };
 

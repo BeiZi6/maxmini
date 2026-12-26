@@ -180,6 +180,25 @@ export class MaxminiHostStore {
       CREATE INDEX IF NOT EXISTS idx_usage_events_ts ON usage_events(ts_ms);
       CREATE INDEX IF NOT EXISTS idx_usage_events_day ON usage_events(day_key);
       CREATE INDEX IF NOT EXISTS idx_usage_events_session ON usage_events(session_id);
+
+      CREATE TABLE IF NOT EXISTS maxmini_attachments (
+        attachment_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        local_path TEXT NOT NULL,
+        is_image INTEGER NOT NULL DEFAULT 0,
+        uploaded_at_ms INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS maxmini_chat_sessions (
+        session_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        space_id TEXT,
+        is_primary INTEGER NOT NULL DEFAULT 0,
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
     `);
   }
 
@@ -730,5 +749,126 @@ export class MaxminiHostStore {
       // ignore if already closed or readonly
     }
     this.db.close();
+  }
+
+  saveAttachment(record: {
+    attachmentId: string;
+    name: string;
+    mimeType: string;
+    sizeBytes: number;
+    localPath: string;
+    isImage: boolean;
+    uploadedAtMs: number;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO maxmini_attachments
+         (attachment_id, name, mime_type, size_bytes, local_path, is_image, uploaded_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        record.attachmentId,
+        record.name,
+        record.mimeType,
+        record.sizeBytes,
+        record.localPath,
+        record.isImage ? 1 : 0,
+        record.uploadedAtMs
+      );
+  }
+
+  getAttachment(attachmentId: string): {
+    attachmentId: string;
+    name: string;
+    mimeType: string;
+    sizeBytes: number;
+    localPath: string;
+    isImage: boolean;
+    uploadedAtMs: number;
+  } | null {
+    const r = this.db
+      .prepare(
+        `SELECT attachment_id, name, mime_type, size_bytes, local_path, is_image, uploaded_at_ms
+         FROM maxmini_attachments WHERE attachment_id = ?`
+      )
+      .get(attachmentId) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      attachmentId: String(r.attachment_id),
+      name: String(r.name),
+      mimeType: String(r.mime_type),
+      sizeBytes: Number(r.size_bytes),
+      localPath: String(r.local_path),
+      isImage: Number(r.is_image) === 1,
+      uploadedAtMs: Number(r.uploaded_at_ms),
+    };
+  }
+
+  upsertChatSession(entry: {
+    sessionId: string;
+    title: string;
+    spaceId: string | null;
+    isPrimary: boolean;
+    createdAtMs?: number;
+    updatedAtMs?: number;
+  }): {
+    sessionId: string;
+    title: string;
+    spaceId: string | null;
+    isPrimary: boolean;
+    createdAtMs: number;
+    updatedAtMs: number;
+  } {
+    const now = entry.updatedAtMs ?? Date.now();
+    const existing = this.db
+      .prepare(`SELECT created_at_ms FROM maxmini_chat_sessions WHERE session_id = ?`)
+      .get(entry.sessionId) as { created_at_ms: number } | undefined;
+    const createdAtMs = existing ? Number(existing.created_at_ms) : (entry.createdAtMs ?? now);
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO maxmini_chat_sessions
+         (session_id, title, space_id, is_primary, created_at_ms, updated_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(entry.sessionId, entry.title, entry.spaceId, entry.isPrimary ? 1 : 0, createdAtMs, now);
+    return {
+      sessionId: entry.sessionId,
+      title: entry.title,
+      spaceId: entry.spaceId,
+      isPrimary: entry.isPrimary,
+      createdAtMs,
+      updatedAtMs: now,
+    };
+  }
+
+  listChatSessions(): Array<{
+    sessionId: string;
+    title: string;
+    spaceId: string | null;
+    isPrimary: boolean;
+    createdAtMs: number;
+    updatedAtMs: number;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT session_id, title, space_id, is_primary, created_at_ms, updated_at_ms
+         FROM maxmini_chat_sessions ORDER BY is_primary DESC, created_at_ms ASC`
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      sessionId: String(r.session_id),
+      title: String(r.title),
+      spaceId: r.space_id == null ? null : String(r.space_id),
+      isPrimary: Number(r.is_primary) === 1,
+      createdAtMs: Number(r.created_at_ms),
+      updatedAtMs: Number(r.updated_at_ms),
+    }));
+  }
+
+  deleteChatSession(sessionId: string): boolean {
+    const res = this.db
+      .prepare(`DELETE FROM maxmini_chat_sessions WHERE session_id = ? AND is_primary = 0`)
+      .run(sessionId);
+    return Number(res.changes ?? 0) > 0;
   }
 }

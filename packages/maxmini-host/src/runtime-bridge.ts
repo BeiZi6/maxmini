@@ -47,7 +47,15 @@ export interface ChatMessageRecord {
   stewardName?: string;
   markdown: string;
   createdAtMs: number;
-  attachments?: Array<{ name: string; path?: string; mimeType?: string }>;
+  attachments?: Array<{
+    attachmentId?: string;
+    name: string;
+    path?: string;
+    localPath?: string;
+    mimeType?: string;
+    sizeBytes?: number;
+    isImage?: boolean;
+  }>;
 }
 
 export interface SendMessageInput {
@@ -55,7 +63,15 @@ export interface SendMessageInput {
   clientMsgId: string;
   text: string;
   spaceId?: string;
-  attachments?: Array<{ name: string; path?: string; mimeType?: string }>;
+  attachments?: Array<{
+    attachmentId?: string;
+    name: string;
+    path?: string;
+    localPath?: string;
+    mimeType?: string;
+    sizeBytes?: number;
+    isImage?: boolean;
+  }>;
 }
 
 export interface RuntimeBridgeOptions {

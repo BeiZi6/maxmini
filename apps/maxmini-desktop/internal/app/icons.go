@@ -257,3 +257,61 @@ func drawIconCheck(p *ui.Painter, r ui.Rect, col ui.Color) {
 		{r.X + r.W*0.82, r.Y + r.H*0.28},
 	}, 1.45, col)
 }
+
+func drawIconGear(p *ui.Painter, r ui.Rect, col ui.Color) {
+	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	rad := r.W * 0.25
+	ring := make([][2]float32, 0, 17)
+	for i := 0; i <= 16; i++ {
+		ang := float64(i) * 2.0 * math.Pi / 16.0
+		ring = append(ring, [2]float32{cx + float32(math.Cos(ang))*rad, cy + float32(math.Sin(ang))*rad})
+	}
+	p.StrokePolyline(ring, 1.35, col)
+	for i := 0; i < 6; i++ {
+		ang := float64(i) * math.Pi / 3.0
+		x1 := cx + float32(math.Cos(ang))*r.W*0.32
+		y1 := cy + float32(math.Sin(ang))*r.H*0.32
+		x2 := cx + float32(math.Cos(ang))*r.W*0.46
+		y2 := cy + float32(math.Sin(ang))*r.H*0.46
+		p.StrokePolyline([][2]float32{{x1, y1}, {x2, y2}}, 1.45, col)
+	}
+}
+
+func drawIconPaperclip(p *ui.Painter, r ui.Rect, col ui.Color) {
+	p.StrokePolyline([][2]float32{
+		{r.X + r.W*0.72, r.Y + r.H*0.34},
+		{r.X + r.W*0.38, r.Y + r.H*0.68},
+		{r.X + r.W*0.24, r.Y + r.H*0.54},
+		{r.X + r.W*0.60, r.Y + r.H*0.18},
+		{r.X + r.W*0.78, r.Y + r.H*0.36},
+		{r.X + r.W*0.36, r.Y + r.H*0.78},
+		{r.X + r.W*0.22, r.Y + r.H*0.64},
+	}, 1.35, col)
+}
+
+func drawIconCloseSmall(p *ui.Painter, r ui.Rect, col ui.Color) {
+	pad := r.W * 0.24
+	p.StrokePolyline([][2]float32{{r.X + pad, r.Y + pad}, {r.X + r.W - pad, r.Y + r.H - pad}}, 1.3, col)
+	p.StrokePolyline([][2]float32{{r.X + r.W - pad, r.Y + pad}, {r.X + pad, r.Y + r.H - pad}}, 1.3, col)
+}
+
+func drawIconArrowLeft(p *ui.Painter, r ui.Rect, col ui.Color) {
+	cy := r.Y + r.H*0.50
+	p.StrokePolyline([][2]float32{{r.X + r.W*0.22, cy}, {r.X + r.W*0.80, cy}}, 1.4, col)
+	p.StrokePolyline([][2]float32{
+		{r.X + r.W*0.46, r.Y + r.H*0.24},
+		{r.X + r.W*0.20, cy},
+		{r.X + r.W*0.46, r.Y + r.H*0.76},
+	}, 1.4, col)
+}
+
+func drawIconFile(p *ui.Painter, r ui.Rect, col ui.Color) {
+	p.StrokePolyline([][2]float32{
+		{r.X + r.W*0.24, r.Y + r.H*0.16},
+		{r.X + r.W*0.58, r.Y + r.H*0.16},
+		{r.X + r.W*0.78, r.Y + r.H*0.36},
+		{r.X + r.W*0.78, r.Y + r.H*0.84},
+		{r.X + r.W*0.24, r.Y + r.H*0.84},
+		{r.X + r.W*0.24, r.Y + r.H*0.16},
+	}, 1.25, col)
+}

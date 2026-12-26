@@ -23,7 +23,7 @@ struct DiscoveredLanHost: Identifiable, Sendable, Equatable {
 final class LanHostDiscovery {
     var discoveredHosts: [DiscoveredLanHost] = []
     var isScanning: Bool = false
-    var statusNote: String = "Scanning local Wi-Fi for Sunny hosts…"
+    var statusNote: String = "正在扫描局域网宿主机…"
 
     private var browser: NWBrowser?
     private let queue = DispatchQueue(label: "app.maxmini.lan-discovery", qos: .userInitiated)
@@ -31,7 +31,7 @@ final class LanHostDiscovery {
     func start() {
         guard browser == nil else { return }
         isScanning = true
-        statusNote = "Listening for nearby Sunny host orbs…"
+        statusNote = "正在搜寻同一局域网内的 Sunny 宿主机…"
 
         let params = NWParameters.tcp
         params.includePeerToPeer = true
@@ -48,11 +48,11 @@ final class LanHostDiscovery {
                 case .ready:
                     self.isScanning = true
                     self.statusNote = self.discoveredHosts.isEmpty
-                        ? "Searching local network for Sunny hosts…"
-                        : "Found \(self.discoveredHosts.count) nearby host(s)"
+                        ? "正在搜寻同一局域网内的 Sunny 宿主机…"
+                        : "已发现 \(self.discoveredHosts.count) 台局域网宿主机"
                 case .failed(let error):
                     self.isScanning = false
-                    self.statusNote = "LAN discovery unavailable (\(error.localizedDescription))"
+                    self.statusNote = "局域网发现暂不可用，可使用扫码或 6 位短码"
                 case .cancelled:
                     self.isScanning = false
                 default:
@@ -67,8 +67,8 @@ final class LanHostDiscovery {
                 guard let self else { return }
                 self.discoveredHosts = parsed
                 self.statusNote = parsed.isEmpty
-                    ? "Listening for nearby Sunny host orbs…"
-                    : "Found \(parsed.count) nearby host orb(s)"
+                    ? "正在搜寻同一局域网内的 Sunny 宿主机…"
+                    : "已发现 \(parsed.count) 台局域网宿主机"
             }
         }
 

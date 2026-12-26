@@ -286,6 +286,12 @@ enum BunnyEventKind: Sendable, Equatable {
     case threadTitleUpdated
     case utilityConfigUpdated
     case dynamicModulesUpdated
+    case thinkingDelta
+    case effortDecided
+    case toolProgress
+    case usageUpdated
+    case magpieStatus
+    case sessionsUpdated
     case unknown(String)
 
     init(rawValue: String) {
@@ -304,6 +310,12 @@ enum BunnyEventKind: Sendable, Equatable {
         case "bunny.thread.title_updated": self = .threadTitleUpdated
         case "bunny.utility.config_updated": self = .utilityConfigUpdated
         case "bunny.dynamic.modules_updated": self = .dynamicModulesUpdated
+        case "bunny.turn.thinking_delta": self = .thinkingDelta
+        case "bunny.turn.effort_decided": self = .effortDecided
+        case "bunny.turn.tool_progress": self = .toolProgress
+        case "bunny.usage.updated": self = .usageUpdated
+        case "bunny.magpie.status": self = .magpieStatus
+        case "bunny.sessions.updated": self = .sessionsUpdated
         default: self = .unknown(rawValue)
         }
     }
@@ -656,13 +668,22 @@ struct TerminalSessionDTO: Codable, Sendable, Identifiable {
 
 struct ChatMessageItem: Identifiable, Sendable, Equatable {
     let id: String
+    var turnId: String? = nil
     let role: String // "user" | "assistant"
     let stewardName: String
     var markdown: String
     var isStreaming: Bool
     var thinkingSummary: String?
+    var thinkingText: String? = nil
+    var translatedThinking: String? = nil
+    var isTranslatingThinking: Bool = false
+    var effortMode: String? = nil
+    var effortResolved: String? = nil
+    var effortReason: String? = nil
+    var effortLatencyMs: Int? = nil
     var toolGroupLabel: String?
     var translatedMarkdown: String?
+    var attachments: [MessageAttachmentDTO] = []
     var suggestions: [String]
     let createdAtMs: Int64
 }
@@ -826,6 +847,296 @@ struct UtilityFeatureFlagsDTO: Codable, Sendable, Equatable {
         gitCommitAndSlug: true,
         memoryAndSkillExtract: true
     )
+
+// MARK: - V3 Contracts (Magpie Bridge, T3 Usage, Decision Effort, Real Attachments, Host Terminal)
+
+extension WorkbenchSnapshotDTO {
+    static let empty = WorkbenchSnapshotDTO(
+        cursorSeq: 0,
+        generatedAtMs: 0,
+        inProgressSpaces: [],
+        inactiveSpaces: []
+    )
+}
+
+enum ThinkingEffortPreference: String, Codable, CaseIterable, Sendable {
+    case auto
+    case off
+    case minimal
+    case low
+    case medium
+    case high
+    case xhigh
+
+    var chineseLabel: String {
+        switch self {
+        case .auto: return "自动 (Auto)"
+        case .off: return "关闭"
+        case .minimal: return "最低"
+        case .low: return "低"
+        case .medium: return "中"
+        case .high: return "高"
+        case .xhigh: return "超高"
+        }
+    }
+
+    var shortBadge: String {
+        switch self {
+        case .auto: return "Auto"
+        case .off: return "关"
+        case .minimal: return "最低"
+        case .low: return "低"
+        case .medium: return "中"
+        case .high: return "高"
+        case .xhigh: return "超高"
+        }
+    }
+
+    static func chineseLabel(forResolved raw: String?) -> String {
+        switch (raw ?? "").lowercased() {
+        case "off": return "关闭"
+        case "on": return "开启"
+        case "minimal": return "最低"
+        case "low": return "低"
+        case "medium": return "中"
+        case "high": return "高"
+        case "xhigh": return "超高"
+        default: return raw ?? ""
+        }
+    }
+}
+
+struct ModelEffortCapabilityDTO: Codable, Sendable, Equatable {
+    let kind: String // "multi_tier" | "binary" | "fixed_only"
+    let supportedEfforts: [String]
+    let supportsEffortControl: Bool
+    let defaultEffort: String?
+}
+
+struct RuntimeConfigViewDTO: Codable, Sendable, Equatable {
+    let mode: String
+    let provider: String
+    let model: String
+    let baseUrl: String?
+    let effort: String?
+    let ready: Bool
+    let missingReason: String?
+    let effortCapability: ModelEffortCapabilityDTO?
+}
+
+struct DecisionModelConfigDTO: Codable, Sendable, Equatable {
+    let enabled: Bool
+    let provider: String
+    let model: String
+    let baseUrl: String?
+    let timeoutMs: Int
+}
+
+struct MagpieBridgeStatusDTO: Codable, Sendable, Equatable {
+    let detected: Bool
+    let online: Bool
+    let configDirFound: Bool
+    let endpoint: String?
+    let version: String?
+    let hostName: String?
+    let routedPrimaryModel: String?
+    let routedUtilityModel: String?
+    let routedDecisionModel: String?
+    let mcpSearchReady: Bool
+    let modelCount: Int
+    let checkedAtMs: Int64
+    let error: String?
+}
+
+struct MagpieProbeResponseDTO: Codable, Sendable {
+    let status: MagpieBridgeStatusDTO
+    let boundPrimaryModel: String?
+    let boundUtilityModel: String?
+    let boundDecisionModel: String?
+    let boundMcpSearch: Bool?
+    let runtime: RuntimeConfigViewDTO?
+    let decision: DecisionModelConfigDTO?
+}
+
+struct SessionContextFillDTO: Codable, Sendable, Equatable {
+    let sessionId: String
+    let usedTokens: Int64
+    let limitTokens: Int64
+    let fillPercent: Double
+}
+
+struct QuotaPoolSummaryDTO: Codable, Sendable, Identifiable, Equatable {
+    let id: String
+    let provider: String
+    let label: String
+    let plan: String?
+    let balance: String?
+    let remainingPercent: Double
+    let usedPercent: Double
+    let resetsAt: String?
+    let resetInSeconds: Int64?
+}
+
+struct UsageWindowAggregateDTO: Codable, Sendable, Equatable {
+    let inputTokens: Int64
+    let outputTokens: Int64
+    let cacheReadTokens: Int64
+    let cacheWriteTokens: Int64
+    let totalTokens: Int64
+    let estimatedCostUsd: Double
+    let turns: Int
+}
+
+struct UsageModelBreakdownDTO: Codable, Sendable, Identifiable, Equatable {
+    let model: String
+    let provider: String
+    let totalTokens: Int64
+    let estimatedCostUsd: Double
+    let sharePercent: Double
+    var id: String { "\(provider):\(model)" }
+}
+
+struct UsageSummaryDTO: Codable, Sendable, Equatable {
+    struct Windows: Codable, Sendable, Equatable {
+        let today: UsageWindowAggregateDTO
+        let week: UsageWindowAggregateDTO
+        let days30: UsageWindowAggregateDTO
+    }
+    let sessionContext: SessionContextFillDTO
+    let quotaPools: [QuotaPoolSummaryDTO]
+    let windows: Windows
+    let byModel: [UsageModelBreakdownDTO]
+    let updatedAtMs: Int64
+}
+
+struct MessageAttachmentDTO: Codable, Sendable, Identifiable, Equatable {
+    let attachmentId: String
+    let name: String
+    let mimeType: String
+    let sizeBytes: Int
+    let localPath: String
+    let isImage: Bool
+    let uploadedAtMs: Int64?
+
+    var id: String { attachmentId }
+
+    init(
+        attachmentId: String = "att_\(UUID().uuidString.prefix(8))",
+        name: String,
+        mimeType: String = "application/octet-stream",
+        sizeBytes: Int = 0,
+        localPath: String = "",
+        isImage: Bool = false,
+        uploadedAtMs: Int64? = nil
+    ) {
+        self.attachmentId = attachmentId
+        self.name = name
+        self.mimeType = mimeType
+        self.sizeBytes = sizeBytes
+        self.localPath = localPath
+        self.isImage = isImage
+        self.uploadedAtMs = uploadedAtMs
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(), let rawName = try? single.decode(String.self) {
+            self.init(name: rawName, localPath: rawName)
+            return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        attachmentId = (try? c.decodeIfPresent(String.self, forKey: .attachmentId)) ?? "att_\(UUID().uuidString.prefix(8))"
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "attachment"
+        mimeType = (try? c.decodeIfPresent(String.self, forKey: .mimeType)) ?? "application/octet-stream"
+        sizeBytes = (try? c.decodeIfPresent(Int.self, forKey: .sizeBytes)) ?? 0
+        localPath = (try? c.decodeIfPresent(String.self, forKey: .localPath)) ?? ""
+        isImage = (try? c.decodeIfPresent(Bool.self, forKey: .isImage)) ?? mimeType.hasPrefix("image/")
+        uploadedAtMs = try? c.decodeIfPresent(Int64.self, forKey: .uploadedAtMs)
+    }
+}
+
+struct PendingAttachmentDraft: Identifiable, Sendable, Equatable {
+    let id: UUID
+    let name: String
+    let mimeType: String
+    let data: Data
+    let isImage: Bool
+
+    init(id: UUID = UUID(), name: String, mimeType: String, data: Data, isImage: Bool) {
+        self.id = id
+        self.name = name
+        self.mimeType = mimeType
+        self.data = data
+        self.isImage = isImage
+    }
+
+    var formattedSize: String {
+        let bytes = data.count
+        if bytes >= 1_048_576 {
+            return String(format: "%.1f MB", Double(bytes) / 1_048_576.0)
+        }
+        if bytes >= 1024 {
+            return "\((bytes + 512) / 1024) KB"
+        }
+        return "\(bytes) B"
+    }
+}
+
+struct SessionMessageDTO: Codable, Sendable {
+    let id: String
+    let sessionId: String?
+    let turnId: String?
+    let role: String
+    let stewardName: String?
+    let markdown: String?
+    let text: String?
+    let createdAtMs: Int64?
+    let attachments: [MessageAttachmentDTO]?
+}
+
+struct HostTerminalExecResultDTO: Codable, Sendable, Equatable {
+    let ok: Bool
+    let command: String
+    let cwd: String
+    let exitCode: Int
+    let stdout: String
+    let stderr: String
+    let timedOut: Bool
+    let truncated: Bool
+    let durationMs: Int
+}
+
+struct SpaceContextDocumentDTO: Codable, Sendable, Equatable {
+    let spaceId: String
+    let content: String
+    let revision: Int
+}
+
+enum UsageFormatters {
+    static func compactTokens(_ count: Int64) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.1fM", Double(count) / 1_000_000.0)
+        }
+        if count >= 1_000 {
+            return String(format: "%.1fk", Double(count) / 1_000.0)
+        }
+        return "\(count)"
+    }
+
+    static func resetCountdown(_ seconds: Int64?) -> String? {
+        guard let seconds, seconds > 0 else { return nil }
+        let days = seconds / 86_400
+        let hours = (seconds % 86_400) / 3_600
+        let mins = (seconds % 3_600) / 60
+        if days > 0 {
+            return "\(days)天 \(hours)小时后重置"
+        }
+        if hours > 0 {
+            return "\(hours)小时 \(mins)分钟后重置"
+        }
+        return "\(max(1, mins))分钟后重置"
+    }
+}
+
 }
 
 struct UtilityTranslationOverrideDTO: Codable, Sendable, Equatable {

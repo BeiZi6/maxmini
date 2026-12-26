@@ -96,17 +96,58 @@ type WorkbenchSnapshot struct {
 	NoRecentActivity []SpaceCard `json:"noRecentActivity"`
 }
 
+type MessageAttachment struct {
+	AttachmentID string `json:"attachmentId,omitempty"`
+	Name         string `json:"name"`
+	MimeType     string `json:"mimeType,omitempty"`
+	SizeBytes    int64  `json:"sizeBytes,omitempty"`
+	LocalPath    string `json:"localPath,omitempty"`
+	Path         string `json:"path,omitempty"`
+	IsImage      bool   `json:"isImage,omitempty"`
+	UploadedAtMs int64  `json:"uploadedAtMs,omitempty"`
+}
+
+type AttachmentList []MessageAttachment
+
+func (a *AttachmentList) UnmarshalJSON(data []byte) error {
+	var objs []MessageAttachment
+	if err := json.Unmarshal(data, &objs); err == nil {
+		*a = objs
+		return nil
+	}
+	var names []string
+	if err := json.Unmarshal(data, &names); err == nil {
+		out := make([]MessageAttachment, 0, len(names))
+		for _, n := range names {
+			out = append(out, MessageAttachment{Name: n, LocalPath: n})
+		}
+		*a = out
+		return nil
+	}
+	return nil
+}
+
+type ChatSessionSummary struct {
+	SessionID    string `json:"sessionId"`
+	Title        string `json:"title"`
+	SpaceID      string `json:"spaceId,omitempty"`
+	IsPrimary    bool   `json:"isPrimary"`
+	MessageCount int    `json:"messageCount"`
+	CreatedAtMs  int64  `json:"createdAtMs"`
+	UpdatedAtMs  int64  `json:"updatedAtMs"`
+}
+
 type ChatMessage struct {
-	ID          string   `json:"id"`
-	SessionID   string   `json:"sessionId"`
-	Role        string   `json:"role"`
-	StewardName string   `json:"stewardName,omitempty"`
-	Text        string   `json:"text"`
-	Markdown    string   `json:"markdown,omitempty"`
-	Streaming   bool     `json:"streaming,omitempty"`
-	TurnID      string   `json:"turnId,omitempty"`
-	CreatedAtMs     int64    `json:"createdAtMs"`
-	Attachments     []string `json:"attachments,omitempty"`
+	ID          string         `json:"id"`
+	SessionID   string         `json:"sessionId"`
+	Role        string         `json:"role"`
+	StewardName string         `json:"stewardName,omitempty"`
+	Text        string         `json:"text"`
+	Markdown    string         `json:"markdown,omitempty"`
+	Streaming   bool           `json:"streaming,omitempty"`
+	TurnID      string         `json:"turnId,omitempty"`
+	CreatedAtMs     int64          `json:"createdAtMs"`
+	Attachments     AttachmentList `json:"attachments,omitempty"`
 	ThinkingText    string   `json:"thinkingText,omitempty"`
 	EffortMode      string   `json:"effortMode,omitempty"`
 	EffortResolved  string   `json:"effortResolved,omitempty"`
@@ -377,6 +418,7 @@ type BootstrapResponse struct {
 	HostVersion             string                 `json:"hostVersion"`
 	ProtocolVersion         int                    `json:"protocolVersion"`
 	MainSessionID           string                 `json:"mainSessionId"`
+	Sessions                []ChatSessionSummary   `json:"sessions,omitempty"`
 	ActiveModels            []string               `json:"activeModels"`
 	Runtime                 *RuntimeHealthSummary  `json:"runtime,omitempty"`
 	Decision                *DecisionModelConfig   `json:"decision,omitempty"`

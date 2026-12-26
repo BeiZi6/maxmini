@@ -17,6 +17,7 @@ import {
   type StreamFn,
   type ToolCallContent,
   type UsageMetrics,
+  type UserContentBlock,
 } from "../vendor-upstream/minimax-code/index.js";
 
 function isLoopbackEndpoint(urlStr: string): boolean {
@@ -39,6 +40,11 @@ function estimateContextInputTokens(context: LlmContext): number {
   for (const m of context.messages) {
     if (m.role === "user") {
       total += estimateTokensUtf8(extractTextFromUserMessage(m.content));
+      if (Array.isArray(m.content)) {
+        for (const b of m.content) {
+          if (b.type === "image") total += 256;
+        }
+      }
     } else if (m.role === "assistant") {
       for (const b of m.content) {
         if (b.type === "text") total += estimateTokensUtf8(b.text);
@@ -69,9 +75,21 @@ function joinEndpoint(baseUrl: string | null, defaultBase: string, suffix: strin
   return `${raw}${suffix}`;
 }
 
-function extractTextFromUserMessage(content: string | Array<{ type: "text"; text: string }>): string {
+function extractTextFromUserMessage(content: string | UserContentBlock[]): string {
   if (typeof content === "string") return content;
-  return content.map((b) => b.text).join("\n");
+  return content
+    .filter((b): b is { type: "text"; text: string } => b.type === "text")
+    .map((b) => b.text)
+    .join("\n");
+}
+
+function extractUserBlocks(content: string | UserContentBlock[]): UserContentBlock[] {
+  if (typeof content === "string") return [{ type: "text", text: content }];
+  return content;
+}
+
+function hasImageBlock(content: string | UserContentBlock[]): boolean {
+  return Array.isArray(content) && content.some((b) => b.type === "image");
 }
 
 function safeParseJsonObject(raw: string): Record<string, unknown> {
@@ -141,7 +159,22 @@ function buildOpenAiChatMessages(context: LlmContext): Array<Record<string, unkn
   }
   for (const msg of context.messages) {
     if (msg.role === "user") {
-      out.push({ role: "user", content: extractTextFromUserMessage(msg.content) });
+      if (hasImageBlock(msg.content)) {
+        const parts: Array<Record<string, unknown>> = [];
+        for (const b of extractUserBlocks(msg.content)) {
+          if (b.type === "text" && b.text) {
+            parts.push({ type: "text", text: b.text });
+          } else if (b.type === "image") {
+            parts.push({
+              type: "image_url",
+              image_url: { url: `data:${b.mimeType};base64,${b.dataBase64}` },
+            });
+          }
+        }
+        out.push({ role: "user", content: parts });
+      } else {
+        out.push({ role: "user", content: extractTextFromUserMessage(msg.content) });
+      }
     } else if (msg.role === "assistant") {
       const text = msg.content
         .filter((b) => b.type === "text")
@@ -176,10 +209,21 @@ function buildOpenAiResponsesInput(context: LlmContext): Array<Record<string, un
   const out: Array<Record<string, unknown>> = [];
   for (const msg of context.messages) {
     if (msg.role === "user") {
+      const parts: Array<Record<string, unknown>> = [];
+      for (const b of extractUserBlocks(msg.content)) {
+        if (b.type === "text") {
+          parts.push({ type: "input_text", text: b.text });
+        } else if (b.type === "image") {
+          parts.push({
+            type: "input_image",
+            image_url: `data:${b.mimeType};base64,${b.dataBase64}`,
+          });
+        }
+      }
       out.push({
         type: "message",
         role: "user",
-        content: [{ type: "input_text", text: extractTextFromUserMessage(msg.content) }],
+        content: parts.length > 0 ? parts : [{ type: "input_text", text: "" }],
       });
     } else if (msg.role === "assistant") {
       const text = msg.content
@@ -218,19 +262,28 @@ export function buildAnthropicMessages(context: LlmContext): Array<Record<string
   const out: Array<Record<string, unknown>> = [];
   for (const msg of context.messages) {
     if (msg.role === "user") {
-      const text = extractTextFromUserMessage(msg.content);
+      const newBlocks: Array<Record<string, unknown>> = [];
+      for (const b of extractUserBlocks(msg.content)) {
+        if (b.type === "text") {
+          newBlocks.push({ type: "text", text: b.text });
+        } else if (b.type === "image") {
+          newBlocks.push({
+            type: "image",
+            source: { type: "base64", media_type: b.mimeType, data: b.dataBase64 },
+          });
+        }
+      }
       const prev = out[out.length - 1];
       if (prev && prev.role === "user") {
         if (Array.isArray(prev.content)) {
-          (prev.content as Array<Record<string, unknown>>).push({ type: "text", text });
+          (prev.content as Array<Record<string, unknown>>).push(...newBlocks);
         } else {
-          prev.content = [
-            { type: "text", text: String(prev.content ?? "") },
-            { type: "text", text },
-          ];
+          prev.content = [{ type: "text", text: String(prev.content ?? "") }, ...newBlocks];
         }
+      } else if (hasImageBlock(msg.content)) {
+        out.push({ role: "user", content: newBlocks });
       } else {
-        out.push({ role: "user", content: text });
+        out.push({ role: "user", content: extractTextFromUserMessage(msg.content) });
       }
     } else if (msg.role === "assistant") {
       const blocks: Array<Record<string, unknown>> = [];
@@ -270,12 +323,19 @@ export function buildGeminiContents(context: LlmContext): Array<Record<string, u
   const out: Array<Record<string, unknown>> = [];
   for (const msg of context.messages) {
     if (msg.role === "user") {
-      const part = { text: extractTextFromUserMessage(msg.content) };
+      const userParts: Array<Record<string, unknown>> = [];
+      for (const b of extractUserBlocks(msg.content)) {
+        if (b.type === "text") {
+          userParts.push({ text: b.text });
+        } else if (b.type === "image") {
+          userParts.push({ inlineData: { mimeType: b.mimeType, data: b.dataBase64 } });
+        }
+      }
       const prev = out[out.length - 1];
       if (prev && prev.role === "user" && Array.isArray(prev.parts)) {
-        (prev.parts as Array<Record<string, unknown>>).push(part);
+        (prev.parts as Array<Record<string, unknown>>).push(...userParts);
       } else {
-        out.push({ role: "user", parts: [part] });
+        out.push({ role: "user", parts: userParts.length > 0 ? userParts : [{ text: "" }] });
       }
     } else if (msg.role === "assistant") {
       const parts: Array<Record<string, unknown>> = [];

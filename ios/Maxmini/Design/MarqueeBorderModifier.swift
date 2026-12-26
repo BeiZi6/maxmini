@@ -1,10 +1,27 @@
 import SwiftUI
+import simd
 
-/// Restrained 120Hz SDF Marquee Border Glow tuned to Alma's monochrome design language.
+/// Normalized container-space origin [0...1, 0...1] where the marquee wave-front initiates.
+struct MarqueeTriggerOrigin: Equatable, Sendable {
+    var uv: SIMD2<Float>
+    var token: UInt64
+
+    init(uv: SIMD2<Float> = SIMD2<Float>(0.93, 0.76), token: UInt64 = 0) {
+        self.uv = uv
+        self.token = token
+    }
+
+    static let composerSend = MarqueeTriggerOrigin(uv: SIMD2<Float>(0.93, 0.76))
+    static let composerWand = MarqueeTriggerOrigin(uv: SIMD2<Float>(0.16, 0.76))
+    static let composerVoice = MarqueeTriggerOrigin(uv: SIMD2<Float>(0.26, 0.76))
+    static let pairingShortCode = MarqueeTriggerOrigin(uv: SIMD2<Float>(0.86, 0.92))
+}
+
+/// Restrained 120Hz Touch-Origin SDF Marquee Border Glow tuned to Alma's monochrome design language.
 /// Strict restraint rules:
-/// - NEVER stays visible when idle / reading / browsing (`isEffectivelyActive == false` -> unmounted, opacity 0).
+/// - NEVER stays visible when idle / reading / browsing (`isEffectivelyActive == false` -> unmounted, 0 GPU cost).
 /// - Gated by independent user toggles (`marqueeOnSunnyThinking` / `marqueeOnVoiceListening`).
-/// - Uses refined low-saturation silver/mist (thinking) or quiet sage (listening) so it never clashes with Alma's palette.
+/// - Starts radiating symmetrically from the user's real tap origin `triggerOrigin.uv`.
 struct MarqueeBorderModifier: ViewModifier {
     let activity: PersonaActivityState
     let isEnabled: Bool
@@ -12,6 +29,7 @@ struct MarqueeBorderModifier: ViewModifier {
     let lineWidth: CGFloat
     let glowFalloff: CGFloat
     let audioLevel: Double
+    let triggerOrigin: MarqueeTriggerOrigin
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appearsActive) private var appearsActive
@@ -19,6 +37,7 @@ struct MarqueeBorderModifier: ViewModifier {
 
     @State private var mountShader: Bool = false
     @State private var visualOpacity: Double = 0.0
+    @State private var activationTimestamp: TimeInterval = Date.timeIntervalSinceReferenceDate
     @State private var tearDownTask: Task<Void, Never>?
 
     private var isThermalThrottled: Bool {
@@ -42,114 +61,130 @@ struct MarqueeBorderModifier: ViewModifier {
         }
     }
 
-    private var revolutionsPerSecond: Double {
+    private var rps: Float {
         switch activity {
-        case .listening: return 0.48
-        default: return 0.38
+        case .listening: return 0.56
+        case .thinking: return 0.34
+        case .executing: return 0.44
+        default: return 0.0
         }
     }
 
-    private var intensity: Double {
-        let schemeScale = colorScheme == .dark ? 0.78 : 0.65
+    private var baseIntensity: Double {
+        let modeGain = colorScheme == .dark ? 0.68 : 0.48
         switch activity {
-        case .idle, .completed, .awaiting, .attention: return 0
-        case .listening: return min(max(0.55 + audioLevel * 0.25, 0.55), 0.80) * schemeScale
-        default: return 0.72 * schemeScale
+        case .listening:
+            return min(0.86, (0.58 + audioLevel * 0.32) * (colorScheme == .dark ? 1.0 : 0.78))
+        case .thinking:
+            return modeGain
+        case .executing:
+            return modeGain * 1.08
+        default:
+            return 0.0
+        }
+    }
+
+    private func triggerActivation() {
+        tearDownTask?.cancel()
+        tearDownTask = nil
+        activationTimestamp = Date.timeIntervalSinceReferenceDate
+        mountShader = true
+        withAnimation(MotionTokens.resolve(MotionTokens.decelerate, reduceMotion: reduceMotion)) {
+            visualOpacity = 1.0
+        }
+    }
+
+    private func syncVisibility(active: Bool, immediate: Bool = false) {
+        tearDownTask?.cancel()
+        tearDownTask = nil
+
+        if active {
+            activationTimestamp = Date.timeIntervalSinceReferenceDate
+            mountShader = true
+            if immediate {
+                visualOpacity = 1.0
+            } else {
+                withAnimation(MotionTokens.resolve(MotionTokens.decelerate, reduceMotion: reduceMotion)) {
+                    visualOpacity = 1.0
+                }
+            }
+        } else {
+            if immediate {
+                visualOpacity = 0.0
+                mountShader = false
+            } else {
+                withAnimation(MotionTokens.resolve(MotionTokens.exitFast, reduceMotion: reduceMotion)) {
+                    visualOpacity = 0.0
+                }
+                tearDownTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 195_000_000)
+                    guard !Task.isCancelled else { return }
+                    if !isEffectivelyActive {
+                        mountShader = false
+                    }
+                }
+            }
         }
     }
 
     func body(content: Content) -> some View {
         content
+            .onAppear {
+                syncVisibility(active: isEffectivelyActive, immediate: true)
+            }
+            .onChange(of: isEffectivelyActive) { _, newValue in
+                syncVisibility(active: newValue, immediate: false)
+            }
+            .onChange(of: triggerOrigin.token) { _, _ in
+                if isEffectivelyActive {
+                    triggerActivation()
+                }
+            }
             .overlay {
                 if mountShader {
-                    marqueeOverlay
-                        .opacity(visualOpacity)
-                        .allowsHitTesting(false)
+                    let outset = max(glowFalloff * 2.2, 6.0)
+                    let colors = palette
+                    Group {
+                        if reduceMotion || isThermalThrottled {
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .strokeBorder(colors.0.opacity(baseIntensity * 0.55), lineWidth: 1.0)
+                        } else {
+                            TimelineView(.animation(paused: !shouldAnimate)) { timeline in
+                                let now = timeline.date.timeIntervalSinceReferenceDate
+                                let dt = Float(max(0.0, now - activationTimestamp))
+                                let rawReveal = min(dt / 0.44, 1.0)
+                                let revealProgress = Float(1.0 - pow(1.0 - Double(rawReveal), 3.0))
+                                GeometryReader { proxy in
+                                    let w = proxy.size.width + outset * 2
+                                    let h = proxy.size.height + outset * 2
+                                    Color.white.opacity(0.001)
+                                        .frame(width: w, height: h)
+                                        .colorEffect(
+                                            ShaderLibrary.marqueeBorderGlow(
+                                                .float2(w, h),
+                                                .float(outset),
+                                                .float(cornerRadius),
+                                                .float(dt),
+                                                .float(rps),
+                                                .float(revealProgress),
+                                                .float2(triggerOrigin.uv.x, triggerOrigin.uv.y),
+                                                .float(lineWidth),
+                                                .float(glowFalloff),
+                                                .float(baseIntensity),
+                                                .color(colors.0),
+                                                .color(colors.1),
+                                                .color(colors.2)
+                                            )
+                                        )
+                                        .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                                }
+                            }
+                        }
+                    }
+                    .opacity(visualOpacity)
+                    .allowsHitTesting(false)
                 }
             }
-            .onAppear {
-                syncActiveState(isEffectivelyActive, animated: false)
-            }
-            .onChange(of: isEffectivelyActive) { _, newActive in
-                syncActiveState(newActive, animated: !reduceMotion)
-            }
-            .onDisappear {
-                tearDownTask?.cancel()
-                tearDownTask = nil
-            }
-    }
-
-    @ViewBuilder
-    private var marqueeOverlay: some View {
-        if reduceMotion || isThermalThrottled {
-            let colors = palette
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(colors: [colors.0, colors.1], startPoint: .topLeading, endPoint: .bottomTrailing),
-                    lineWidth: max(lineWidth * 0.85, 1.3)
-                )
-        } else {
-            TimelineView(.animation(paused: !shouldAnimate)) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                let phase = Float((t * revolutionsPerSecond * 2.0 * .pi).truncatingRemainder(dividingBy: 2.0 * .pi))
-                let outset = ceil(lineWidth * 0.5 + glowFalloff * 3.0)
-                let colors = palette
-
-                GeometryReader { geo in
-                    let expanded = CGSize(
-                        width: max(geo.size.width + outset * 2, 4),
-                        height: max(geo.size.height + outset * 2, 4)
-                    )
-                    Rectangle()
-                        .fill(.white.opacity(0.001))
-                        .frame(width: expanded.width, height: expanded.height)
-                        .colorEffect(
-                            ShaderLibrary.marqueeBorderGlow(
-                                .float2(Float(expanded.width), Float(expanded.height)),
-                                .float(Float(outset)),
-                                .float(Float(cornerRadius)),
-                                .float(phase),
-                                .float(Float(lineWidth)),
-                                .float(Float(glowFalloff)),
-                                .float(Float(intensity)),
-                                .color(colors.0),
-                                .color(colors.1),
-                                .color(colors.2)
-                            )
-                        )
-                        .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
-                }
-            }
-        }
-    }
-
-    private func syncActiveState(_ active: Bool, animated: Bool) {
-        tearDownTask?.cancel()
-        tearDownTask = nil
-        if active {
-            mountShader = true
-            if animated {
-                withAnimation(MotionTokens.resolve(MotionTokens.decelerate, reduceMotion: reduceMotion)) {
-                    visualOpacity = 1.0
-                }
-            } else {
-                visualOpacity = 1.0
-            }
-        } else {
-            if animated && mountShader {
-                withAnimation(MotionTokens.resolve(MotionTokens.exitFast, reduceMotion: reduceMotion)) {
-                    visualOpacity = 0.0
-                }
-                tearDownTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(195))
-                    guard !Task.isCancelled, !isEffectivelyActive else { return }
-                    mountShader = false
-                }
-            } else {
-                visualOpacity = 0.0
-                mountShader = false
-            }
-        }
     }
 }
 
@@ -157,10 +192,11 @@ extension View {
     func maxminiMarqueeGlow(
         activity: PersonaActivityState,
         isEnabled: Bool = true,
-        cornerRadius: CGFloat = 22,
-        lineWidth: CGFloat = 1.5,
-        glowFalloff: CGFloat = 6.0,
-        audioLevel: Double = 0.0
+        cornerRadius: CGFloat = 20,
+        lineWidth: CGFloat = 1.75,
+        glowFalloff: CGFloat = 5.5,
+        audioLevel: Double = 0.0,
+        triggerOrigin: MarqueeTriggerOrigin = .composerSend
     ) -> some View {
         modifier(
             MarqueeBorderModifier(
@@ -169,7 +205,8 @@ extension View {
                 cornerRadius: cornerRadius,
                 lineWidth: lineWidth,
                 glowFalloff: glowFalloff,
-                audioLevel: audioLevel
+                audioLevel: audioLevel,
+                triggerOrigin: triggerOrigin
             )
         )
     }

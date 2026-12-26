@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3300 2200">
+  <g id="Notes">
+    <text id="template-version" transform="matrix(1 0 0 1 263 322)">Template v.5.0</text>
+  </g>
+  <g id="Guides">
+    <line id="Baseline-S" x1="263" y1="696" x2="3036" y2="696"/>
+    <line id="Capline-S" x1="263" y1="625.541" x2="3036" y2="625.541"/>
+    <line id="Baseline-M" x1="263" y1="1126" x2="3036" y2="1126"/>
+    <line id="Capline-M" x1="263" y1="1055.541" x2="3036" y2="1055.541"/>
+    <line id="Baseline-L" x1="263" y1="1556" x2="3036" y2="1556"/>
+    <line id="Capline-L" x1="263" y1="1485.541" x2="3036" y2="1485.541"/>
+    <line id="left-margin-Regular-M" x1="1390" y1="1030.79" x2="1390" y2="1150.12"/>
+    <line id="right-margin-Regular-M" x1="1508" y1="1030.79" x2="1508" y2="1150.12"/>
+  </g>
+  <g id="Symbols">
+    <g id="Regular-M">
+      <!-- Layer 0: Core thinking orb -->
+      <circle class="monochrome-0 hierarchical-0:primary variable-color-0" cx="1449" cy="1090.5" r="14.5" fill="#000000"/>
+      <!-- Layer 1: Inner 3-orb constellation -->
+      <path class="monochrome-1 hierarchical-1:secondary variable-color-1" fill="#000000" d="M1449,1050.5 a8,8 0 1,0 0.01,0 Z M1417,1109.5 a8,8 0 1,0 0.01,0 Z M1481,1109.5 a8,8 0 1,0 0.01,0 Z"/>
+      <!-- Layer 2: Outer 3-orb harmonic ring -->
+      <path class="monochrome-2 hierarchical-2:tertiary variable-color-2" fill="#000000" d="M1419,1069.5 a6.5,6.5 0 1,0 0.01,0 Z M1479,1069.5 a6.5,6.5 0 1,0 0.01,0 Z M1449,1127.5 a6.5,6.5 0 1,0 0.01,0 Z"/>
+    </g>
+  </g>
+</svg>

@@ -9,7 +9,7 @@ export const MAXMINI_STEWARD_NAME = "Sunny" as const;
 export const INTERNAL_BUNNY_AGENT_NAME = "bunny" as const;
 export const MAXMINI_PROTOCOL_VERSION = 2 as const;
 export const MAXMINI_MIN_CLIENT_PROTOCOL_VERSION = 1 as const;
-export const MAXMINI_HOST_VERSION = "0.2.6" as const;
+export const MAXMINI_HOST_VERSION = "0.3.0" as const;
 export const MAXMINI_BONJOUR_SERVICE_TYPE = "_maxmini._tcp" as const;
 
 export type AssignmentState =
@@ -1180,3 +1180,24 @@ export interface HostTerminalExecResult {
   truncated: boolean;
   durationMs: number;
 }
+
+export interface MessageAttachmentRecord {
+  attachmentId: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  localPath: string;
+  isImage: boolean;
+  uploadedAtMs: number;
+}
+
+export interface ChatSessionSummary {
+  sessionId: string;
+  title: string;
+  spaceId: string | null;
+  isPrimary: boolean;
+  messageCount: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
