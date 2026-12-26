@@ -1,6 +1,12 @@
 import SwiftUI
 import UIKit
 
+private extension Color {
+    init(hex: UInt32) {
+        self.init(uiColor: UIColor(hex: hex))
+    }
+}
+
 enum PairingPresentationMode: Sendable, Equatable {
     case onboardingRoot
     case modalSheet
@@ -157,6 +163,68 @@ struct OrbitalPairingView: View {
         .padding(.bottom, 2)
     }
 
+    private func dial(center: CGPoint, outerOrbitR: CGFloat, hostPos: CGPoint) -> some View {
+        let champagne = Color(hex: 0xD8B98E)
+        let champagneBright = Color(hex: 0xE4C596)
+        let moonSilver = Color(hex: 0xDCE6F7)
+        let isDark = colorScheme == .dark
+        let hasHosts = !displayHosts.isEmpty
+        let docking = isDocking
+
+        return Canvas(rendersAsynchronously: true) { ctx, _ in
+            let dialR: CGFloat = 114
+            for i in 0..<72 {
+                let deg = Double(i) * 5.0
+                let rad = deg * .pi / 180.0
+                let isMajor = (i % 6 == 0)
+                let isMid = (i % 3 == 0)
+                let tickLen: CGFloat = isMajor ? 5.5 : (isMid ? 3.5 : 2.0)
+                let tickW: CGFloat = isMajor ? 1.1 : 0.75
+                let alpha: Double = isMajor ? (isDark ? 0.34 : 0.28) : (isMid ? 0.18 : 0.10)
+                let innerR: CGFloat = dialR - tickLen
+                let p1 = CGPoint(x: center.x + CGFloat(cos(rad)) * innerR, y: center.y + CGFloat(sin(rad)) * innerR)
+                let p2 = CGPoint(x: center.x + CGFloat(cos(rad)) * dialR, y: center.y + CGFloat(sin(rad)) * dialR)
+                var p = Path()
+                p.move(to: p1)
+                p.addLine(to: p2)
+                let col = isDark ? Color(red: 0.91, green: 0.93, blue: 0.96).opacity(alpha) : Color.black.opacity(alpha)
+                ctx.stroke(p, with: .color(col), lineWidth: tickW)
+            }
+
+            let outerCircle = Path(ellipseIn: CGRect(x: center.x - outerOrbitR, y: center.y - outerOrbitR, width: outerOrbitR * 2, height: outerOrbitR * 2))
+            ctx.stroke(outerCircle, with: .color(moonSilver.opacity(isDark ? 0.22 : 0.34)), lineWidth: 1.1)
+
+            let captureR: CGFloat = 73
+            let captureCircle = Path(ellipseIn: CGRect(x: center.x - captureR, y: center.y - captureR, width: captureR * 2, height: captureR * 2))
+            ctx.stroke(captureCircle, with: .color(champagne.opacity(isDark ? 0.24 : 0.32)), style: StrokeStyle(lineWidth: 0.9, dash: [3, 4]))
+
+            for crossDeg in [0.0, 90.0, 180.0, 270.0] {
+                let rad = crossDeg * .pi / 180.0
+                var cp = Path()
+                cp.move(to: CGPoint(x: center.x + CGFloat(cos(rad)) * (captureR - 4), y: center.y + CGFloat(sin(rad)) * (captureR - 4)))
+                cp.addLine(to: CGPoint(x: center.x + CGFloat(cos(rad)) * (captureR + 4), y: center.y + CGFloat(sin(rad)) * (captureR + 4)))
+                ctx.stroke(cp, with: .color(champagne.opacity(0.35)), lineWidth: 1.0)
+            }
+
+            if hasHosts {
+                let midX = (center.x + hostPos.x) * 0.5
+                let midY = (center.y + hostPos.y) * 0.5 - 20
+                var arc = Path()
+                arc.move(to: center)
+                arc.addQuadCurve(to: hostPos, control: CGPoint(x: midX, y: midY))
+                ctx.stroke(
+                    arc,
+                    with: .linearGradient(
+                        Gradient(colors: [champagneBright.opacity(0.75), moonSilver.opacity(0.65)]),
+                        startPoint: center,
+                        endPoint: hostPos
+                    ),
+                    style: StrokeStyle(lineWidth: docking ? 2.0 : 1.35, lineCap: .round)
+                )
+            }
+        }
+    }
+
     private var astrolabeHeroCard: some View {
         let champagne = Color(hex: 0xD8B98E)
         let champagneBright = Color(hex: 0xE4C596)
@@ -173,62 +241,12 @@ struct OrbitalPairingView: View {
                     let driftAngle = reduceMotion ? -0.62 : (-0.62 + sin(t * 0.42) * 0.14)
                     let effectiveOrbitR = outerOrbitR * CGFloat(max(0.0, 1.0 - dockingProgress * 0.92))
                     let hostPos = CGPoint(
-                        x: center.x + cos(driftAngle) * effectiveOrbitR,
-                        y: center.y + sin(driftAngle) * effectiveOrbitR
+                        x: center.x + CGFloat(cos(driftAngle)) * effectiveOrbitR,
+                        y: center.y + CGFloat(sin(driftAngle)) * effectiveOrbitR
                     )
 
                     ZStack {
-                        Canvas(rendersAsynchronously: true) { ctx, _ in
-                            let dialR: CGFloat = 114
-                            for i in 0..<72 {
-                                let deg = Double(i) * 5.0
-                                let rad = deg * .pi / 180.0
-                                let isMajor = (i % 6 == 0)
-                                let isMid = (i % 3 == 0)
-                                let tickLen: CGFloat = isMajor ? 5.5 : (isMid ? 3.5 : 2.0)
-                                let tickW: CGFloat = isMajor ? 1.1 : 0.75
-                                let alpha: Double = isMajor ? (isDark ? 0.34 : 0.28) : (isMid ? 0.18 : 0.10)
-                                let p1 = CGPoint(x: center.x + cos(rad) * (dialR - tickLen), y: center.y + sin(rad) * (dialR - tickLen))
-                                let p2 = CGPoint(x: center.x + cos(rad) * dialR, y: center.y + sin(rad) * dialR)
-                                var p = Path()
-                                p.move(to: p1)
-                                p.addLine(to: p2)
-                                let col = isDark ? Color(red: 0.91, green: 0.93, blue: 0.96).opacity(alpha) : Color.black.opacity(alpha)
-                                ctx.stroke(p, with: .color(col), lineWidth: tickW)
-                            }
-
-                            let outerCircle = Path(ellipseIn: CGRect(x: center.x - outerOrbitR, y: center.y - outerOrbitR, width: outerOrbitR * 2, height: outerOrbitR * 2))
-                            ctx.stroke(outerCircle, with: .color(moonSilver.opacity(isDark ? 0.22 : 0.34)), lineWidth: 1.1)
-
-                            let captureR: CGFloat = 73
-                            let captureCircle = Path(ellipseIn: CGRect(x: center.x - captureR, y: center.y - captureR, width: captureR * 2, height: captureR * 2))
-                            ctx.stroke(captureCircle, with: .color(champagne.opacity(isDark ? 0.24 : 0.32)), style: StrokeStyle(lineWidth: 0.9, dash: [3, 4]))
-
-                            for crossDeg in [0.0, 90.0, 180.0, 270.0] {
-                                let rad = crossDeg * .pi / 180.0
-                                var cp = Path()
-                                cp.move(to: CGPoint(x: center.x + cos(rad) * (captureR - 4), y: center.y + sin(rad) * (captureR - 4)))
-                                cp.addLine(to: CGPoint(x: center.x + cos(rad) * (captureR + 4), y: center.y + sin(rad) * (captureR + 4)))
-                                ctx.stroke(cp, with: .color(champagne.opacity(0.35)), lineWidth: 1.0)
-                            }
-
-                            if !displayHosts.isEmpty {
-                                let midX = (center.x + hostPos.x) * 0.5
-                                let midY = (center.y + hostPos.y) * 0.5 - 20
-                                var arc = Path()
-                                arc.move(to: center)
-                                arc.addQuadCurve(to: hostPos, control: CGPoint(x: midX, y: midY))
-                                ctx.stroke(
-                                    arc,
-                                    with: .linearGradient(
-                                        Gradient(colors: [champagneBright.opacity(0.75), moonSilver.opacity(0.65)]),
-                                        startPoint: center,
-                                        endPoint: hostPos
-                                    ),
-                                    style: StrokeStyle(lineWidth: isDocking ? 2.0 : 1.35, lineCap: .round)
-                                )
-                            }
-                        }
+                        dial(center: center, outerOrbitR: outerOrbitR, hostPos: hostPos)
 
                         ZStack {
                             Circle()
@@ -261,8 +279,8 @@ struct OrbitalPairingView: View {
                         ForEach(Array(displayHosts.prefix(3).enumerated()), id: \.element.id) { idx, host in
                             let angle = driftAngle + Double(idx) * 2.1
                             let pos = CGPoint(
-                                x: center.x + cos(angle) * effectiveOrbitR,
-                                y: center.y + sin(angle) * effectiveOrbitR
+                                x: center.x + CGFloat(cos(angle)) * effectiveOrbitR,
+                                y: center.y + CGFloat(sin(angle)) * effectiveOrbitR
                             )
                             Button {
                                 let uvX = Float(min(max(pos.x / max(geo.size.width, 1), 0.08), 0.92))
@@ -418,7 +436,7 @@ struct OrbitalPairingView: View {
                     }
 
                 HStack(spacing: 8) {
-                    ForEach(0..<6, id: \.self) { i in
+                    ForEach(0..<6, id: \.self) { (i: Int) in
                         let char = digitAt(i)
                         let isCurrent = shortCodeFocused && i == shortCodeDigits.count
                         Text(char)

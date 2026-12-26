@@ -10,7 +10,7 @@ struct StewardStatusWaveCard: View {
     var onClose: (() -> Void)? = nil
     var onOpenUsage: (() -> Void)? = nil
     @State private var showAgreements = false
-    @State private var waveTrigger = false
+    @Environment(\.colorScheme) private var colorScheme
 
     private var connectionSubtitle: String {
         if store.routeKind == .disconnected {
@@ -64,22 +64,14 @@ struct StewardStatusWaveCard: View {
                     .animation(MotionTokens.reducedFade, value: showAgreements)
                 } else {
                     DistortionWave(
-                        toggle: $waveTrigger,
-                        config: WaveConfig(
-                            duration: 0.72,
-                            displacement: 18,
-                            bandWidth: 0.16,
-                            chromatic: 0.35
-                        )
+                        isRevealed: showAgreements,
+                        source: CGRect(x: 24, y: 24, width: 56, height: 56),
+                        style: DistortionWaveStyle(type: .center),
+                        appearance: colorScheme == .dark ? .dark : .light
                     ) {
                         overviewFace
-                    } second: {
+                    } revealed: {
                         agreementsFace
-                    }
-                    .onChange(of: showAgreements) { _, newValue in
-                        if waveTrigger != newValue {
-                            waveTrigger = newValue
-                        }
                     }
                 }
             }
@@ -324,9 +316,6 @@ struct StewardStatusWaveCard: View {
             SunnyHaptics.cardMorphOpen()
         }
         showAgreements.toggle()
-        if !reduceMotion {
-            waveTrigger.toggle()
-        }
     }
 }
 
@@ -336,7 +325,7 @@ struct SpaceDetailWaveCard: View {
     let onOpenChat: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showArtifacts = false
-    @State private var waveTrigger = false
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Group {
@@ -348,11 +337,13 @@ struct SpaceDetailWaveCard: View {
                 }
             } else {
                 DistortionWave(
-                    toggle: $waveTrigger,
-                    config: WaveConfig(duration: 0.72, displacement: 20, bandWidth: 0.16, chromatic: 0.35)
+                    isRevealed: showArtifacts,
+                    source: CGRect(x: 16, y: 16, width: 44, height: 44),
+                    style: DistortionWaveStyle(type: .center),
+                    appearance: colorScheme == .dark ? .dark : .light
                 ) {
                     summaryFace
-                } second: {
+                } revealed: {
                     artifactsFace
                 }
             }
@@ -386,7 +377,6 @@ struct SpaceDetailWaveCard: View {
                 Button("交付物") {
                     SunnyHaptics.cardMorphOpen()
                     showArtifacts = true
-                    if !reduceMotion { waveTrigger.toggle() }
                 }
                 .buttonStyle(.bordered)
             }
@@ -405,11 +395,10 @@ struct SpaceDetailWaveCard: View {
                 Button("返回") {
                     SunnyHaptics.cardMorphClose()
                     showArtifacts = false
-                    if !reduceMotion { waveTrigger.toggle() }
                 }
                 .font(.caption.weight(.medium))
             }
-            let deliverables = space.activeTasks.compactMap(\.latestArtifact)
+            let deliverables = space.activeTasks.compactMap(\.latestDeliverableName)
             if deliverables.isEmpty {
                 Text("该事项暂未产生交付物。")
                     .font(.caption)
