@@ -21,7 +21,7 @@ async function until(predicate: () => boolean, why: string) {
   for (let i = 0; i < 300; ++i) { if (predicate()) return; await delay(15); }
   assert.fail(why);
 }
-async function fixture(t: TestContext, serve: (body: Wire, res: http.ServerResponse) => void, originReceipts?: import("../src/runtime/local-runtime-host-v2.js").LocalRuntimeHostV2Options["originReceipts"]) {
+async function fixture(t: TestContext, serve: (body: Wire, res: http.ServerResponse) => void, originReceipts?: import("../src/runtime/local-runtime-host-v2.js").LocalRuntimeHostV2Options["originReceipts"], autoVerify=true, verdictGate=false) {
   const base = path.resolve(".tmp");
   fs.mkdirSync(base, { recursive: true });
   const root = fs.mkdtempSync(path.join(base, "sub-host-"));
@@ -34,7 +34,7 @@ async function fixture(t: TestContext, serve: (body: Wire, res: http.ServerRespo
   const addr = llm.address();
   assert.ok(addr && typeof addr !== "string");
   const baseUrl = `http://127.0.0.1:${addr.port}/v1`;
-  const config = { originReceipts, dataDir: root, workspaceRoot: path.join(root, "work"), host: "127.0.0.1", port: 0, env: {},
+  const config = { originReceipts, dataDir: root, workspaceRoot: path.join(root, "work"), host: "127.0.0.1", port: 0, env: {...(autoVerify?{SUNNY_GOAL_VERIFICATION:'subagent'}:{}),...(verdictGate?{SUNNY_ASSIGNMENT_VERDICT_GATE:'1'}:{})},
     minimaxHomeDir: path.join(root, "empty"), compatSkillDirs: [], enableCronLoop: false, enableReportSweepLoop: false };
   fs.mkdirSync(config.workspaceRoot);
   let host: LocalRuntimeHostV2;
@@ -489,12 +489,12 @@ for (const mode of ['pass','fail','unread','malformed'] as const) test(`13: veri
 });
 
 function goalAPI(origin: string, sid: string) {
-  return async (action?: string, body: Record<string, unknown> = {}, status = 200) => {
+  return async (action?: string, body: object = {}, status = 200) => {
     const result = await fetch(`${origin}/api/v1/bunny/sessions/${sid}/goal`, action ? {
       method: 'POST', headers: {'content-type':'application/json'}, body:JSON.stringify({action,...body}),
     } : {});
     assert.equal(result.status,status,`${action}: ${result.status}`);
-    return (await result.json() as {goal: {goalId:string;revision:number;status:string;requestsUsed:number;tokensUsed:number;rounds:number;review:string;phase:string;reason:string}}).goal;
+    return (await result.json() as {goal: import('../../../protocol/types.js').SunnyThreadGoal}).goal;
   };
 }
 test('13: session goal → main → rejected verification → continuation → verified settlement and restart', async t=>{
@@ -679,4 +679,314 @@ test('13: session goal interrupted review is paused across host restart', async 
   await until(()=>calls===3,'review');await f.host.stop();
   const restored=await goalAPI(await f.start(),sid)();
   assert.equal(restored.goalId,first.goalId);assert.equal(restored.status,'paused');assert.equal(restored.reason,'interrupted');assert.equal(calls,3);
+});
+
+test('13: session goal session-owned asset editing, stale revision, restart and ledger',async t=>{
+  let calls=0;
+  const f=await fixture(t,(wire,res)=>{
+    calls++;
+    assert.match(JSON.stringify(wire.messages),/asset-bytes/);
+    if(calls===1)return reply(res,'finish',{status:'complete',summary:'asset inspected'},'update_goal');
+    if(calls===2)return reply(res,'asset-bytes');
+    reply(res,JSON.stringify({verdict:'pass',evidence:['asset-bytes'],unchecked:[]}));
+  });
+  const url=await f.start(),sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  const root=url+'/api/v1/bunny/sessions';
+  const other=await (await fetch(root,{method:'POST',body:'{}'})).json() as {sessionId:string};
+  const upload=await fetch(root+'/'+sid+'/goal/resources',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'source.txt',mimeType:'text/plain',dataBase64:Buffer.from('asset-bytes').toString('base64')})});
+  assert.equal(upload.status,201);
+  const {attachmentId,localPath}=await upload.json() as {attachmentId:string;localPath:string};
+  assert.equal(localPath,'');
+  const stored=f.host.hostStore.getAttachment(attachmentId)!;
+  assert.equal((await fetch(url+'/api/v1/host/file?path='+encodeURIComponent(stored.localPath))).status,403);
+  assert.equal((await fetch(url+'/api/v1/bunny/attachments/'+attachmentId)).status,404);
+  await goalAPI(url,other.sessionId)('set',{objective:'foreign',resourceIds:[attachmentId]},400);
+  const first=await api('set',{objective:'initial'});
+  await until(()=>f.host.harness.goals.read(sid)?.status==='paused','unconfigured pause');
+  const prev=await api();
+  await api('edit',{...first,objective:'stale',resourceIds:[]},409);
+  const edited=await api('edit',{...prev,objective:'read attached text',resourceIds:[attachmentId]});
+  assert.equal(edited.resources?.[0]?.name,'source.txt');assert.equal(edited.requestsUsed,0);
+  await f.host.stop();const again=goalAPI(await f.start(),sid);f.configure();
+  await again('resume',await again());
+  await until(()=>f.host.harness.goals.read(sid)?.status==='complete','asset verification');
+  const g=await again();assert.equal(g.accounting?.byKind.work?.requests,1);assert.equal(g.accounting?.byKind.verifier?.requests,1);
+  assert.equal(g.tokensUsed,27);assert.equal(g.tokenUsage?.input,18);assert.equal(g.accounting?.reservedRequests,0);
+  assert.equal('ledger' in g,false);assert.equal(calls,3);
+});
+
+test('13: session goal inherits child usage and results without an extra chat wake',async t=>{
+  let parent=0,child=0;
+  const f=await fixture(t,(body,res)=>{
+    const sys=JSON.stringify(body.messages[0]);
+    if(sys.includes('Read-only background research')){child++;assert.ok(!body.tools?.some(t=>t.function.name==='update_goal'));return reply(res,'unique-child-answer');}
+    if(sys.includes('Independently verify the goal'))return reply(res,JSON.stringify({verdict:'pass',evidence:['unique-child-answer'],unchecked:[]}));
+    parent++;
+    if(parent===1)return reply(res,'child',{action:'spawn',title:'test',objective:'return finding'});
+    if(parent===2)return reply(res,'waiting');
+    if(parent===3){assert.match(JSON.stringify(body.messages.at(-1)),/unique-child-answer/);return reply(res,'done',{status:'complete',summary:'checked'},'update_goal');}
+    return reply(res,'unique-child-answer');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'inspect subtask',requestLimit:8});
+  await until(()=>f.host.harness.goals.read(sid)?.status==='complete','child completion');
+  const g=await api();assert.equal(child,1);assert.equal(parent,4);assert.equal(g.requestsUsed,6);
+  assert.equal(g.accounting?.byKind.child?.tokens,9);assert.equal(g.children?.[0]?.status,'completed');assert.equal(g.tokensUsed,54);
+  assert.equal(f.host.hostStore.listPendingTurnQueue(sid).length,0);
+});
+
+test('13: session goal → assignment → independent review → goal continuation',async t=>{
+  let n=0;
+  const f=await fixture(t,(wire,res)=>{
+    const sys=JSON.stringify(wire.messages[0]);
+    if(sys.includes('independent Sunny verifier')||sys.includes('Independently verify the goal'))return reply(res,JSON.stringify({verdict:'pass',evidence:['child proof'],notes:'ok',unchecked:[]}));
+    if(sys.includes('autonomous Sunny sub-agent'))return reply(res,'child proof');
+    if(++n===1)return reply(res,'assign',{title:'inspect',objective:'produce child proof'},'delegate_assignment');
+    if(n===2)return reply(res,'await child');
+    if(n===3)return reply(res,'claim',{status:'complete',summary:'checked child proof'},'update_goal');
+    reply(res,'child proof');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'delegate',requestLimit:9});
+  await until(()=>f.host.harness.goals.read(sid)?.status==='complete','assignment completion');
+  const g=await api();assert.equal(g.accounting?.byKind.assignment?.tokens,9);assert.equal(g.accounting?.byKind.review?.tokens,9);
+  assert.equal(g.children?.[0]?.status,'review_passed');assert.equal(g.requestsUsed,7);
+});
+
+test('13: session goal batches 13 evidence files and reads every batch',async t=>{
+  let n=0,reads=0;
+  const paths=Array.from({length:13},(_,i)=>`proof${i}.txt`);
+  const f=await fixture(t,(wire,res)=>{
+    if(JSON.stringify(wire.messages[0]).includes('Independently verify the goal')){
+      const batch=JSON.parse(String(wire.messages[1]!.content)).evidencePaths as string[];
+      const i=wire.messages.filter(m=>m.role==='tool').length;
+      if(i<batch.length){reads++;return reply(res,'read'+reads,{path:batch[i]},'read_file');}
+      return reply(res,JSON.stringify({verdict:'pass',evidence:['seen'],unchecked:[]}));
+    }
+    if(++n===1)return reply(res,'claim',{status:'complete',summary:'checked',evidence_paths:paths},'update_goal');
+    reply(res,'done');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  for(const p of paths)fs.writeFileSync(path.join(f.root,'work',p),'evidence');
+  await api('set',{objective:'verify files',requestLimit:20});
+  await until(()=>f.host.harness.goals.read(sid)?.status==='complete','multi-batch');
+  assert.equal(reads,13);assert.equal((await api()).accounting?.byKind.verifier?.requests,15);
+});
+
+test('13: session goal configured channel pauses before verifier, only user confirmation releases review',async t=>{
+  let n=0;
+  const f=await fixture(t,(_,res)=>{
+    if(++n===1)return reply(res,'claim',{status:'complete',summary:'review me'},'update_goal');
+    if(n===2)return reply(res,'result');
+    reply(res,JSON.stringify({verdict:'pass',evidence:['result'],unchecked:[]}));
+  },undefined,false);
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'review text',requestLimit:5});
+  await until(()=>f.host.harness.goals.read(sid)?.reason==='verification_consent','consent');
+  const g=await api();assert.equal(g.status,'paused');assert.equal(n,2);
+  await api('resume',g,409);await api('verify',{...g,revision:0},409);await api('verify',g);
+  await until(()=>f.host.harness.goals.read(sid)?.status==='complete','consent settlement');
+  assert.equal(n,3);assert.equal((await api()).accounting?.byKind.verifier?.tokens,9);
+});
+
+test('13: session goal interrupted request stays charged exactly once after restart',async t=>{
+  let sent=0;
+  const f=await fixture(t,()=>{sent++;});
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'interrupt me',requestLimit:2});
+  await until(()=>sent===1,'in-flight');
+  const g=await api();assert.equal(g.accounting?.reservedRequests,1);
+  await api('pause',g);await f.host.stop();
+  const saved=await goalAPI(await f.start(),sid)();
+  assert.equal(saved.accounting?.reservedRequests,0);assert.equal(saved.accounting?.unknownRequests,1);
+  assert.equal(saved.requestsUsed,1);assert.equal(saved.accounting?.usageIncomplete,true);
+});
+
+test('13: session goal background command needs permission; denial creates no process task',async t=>{
+  let n=0;
+  const f=await fixture(t,(_,res)=>{
+    if(++n===1)return reply(res,'command',{command:'echo isolated-background-proof',background:true},'run_command');
+    return reply(res,'cannot proceed');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'controlled command',requestLimit:2});
+  await until(()=>f.host.bridge.listPendingPermissions().length===1,'missing permission');
+  const request=f.host.bridge.listPendingPermissions()[0]!;
+  const decision=await fetch(url+'/api/v1/bunny/permissions/reply',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestIds:[request.requestId],decision:'deny'})});
+  assert.equal(decision.status,200);
+  await until(()=>f.host.harness.goals.read(sid)?.status==='budget_limited','denied command');
+  assert.equal((await api()).children?.length,0);
+});
+
+test('13: session goal approved command joins once, elapsed work charged, no unbound wake',async t=>{
+  let n=0;
+  const f=await fixture(t,(wire,res)=>{
+    if(++n===1)return reply(res,'command',{command:'echo isolated-background-proof',background:true},'run_command');
+    if(n===2)return reply(res,'wait for output');
+    if(n===3)assert.match(JSON.stringify(wire.messages.at(-1)),/isolated-background-proof/);
+    return reply(res,'read result');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'approved local command',requestLimit:3});
+  await until(()=>f.host.bridge.listPendingPermissions().length===1,'missing permission');
+  const request=f.host.bridge.listPendingPermissions()[0]!;
+  const decision=await fetch(url+'/api/v1/bunny/permissions/reply',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestIds:[request.requestId],decision:'allowOnce'})});
+  assert.equal(decision.status,200);
+  await until(()=>f.host.harness.goals.read(sid)?.status==='budget_limited','command receipt');
+  const g=await api();assert.equal(g.children?.length,1);assert.equal(g.children![0]!.kind,'bg');assert.equal(g.children![0]!.status,'completed');
+  assert.ok(g.activeMs>0);assert.equal(n,3);assert.equal(f.host.hostStore.listPendingTurnQueue(sid).length,0);
+});
+
+test('13: session goal disjoint cache, input and output survive durable projection',async t=>{
+  const f=await fixture(t,(_,res)=>{
+    res.writeHead(200,{'Content-Type':'text/event-stream'});
+    res.end(`data: ${JSON.stringify({choices:[{delta:{content:'ok'},finish_reason:'stop'}],usage:{prompt_tokens:12,prompt_tokens_details:{cached_tokens:5},cache_creation_input_tokens:4,completion_tokens:6,total_tokens:22}})}\n\ndata: [DONE]\n\n`);
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'count cached input',requestLimit:1});
+  await until(()=>f.host.harness.goals.read(sid)?.status==='budget_limited','cap');
+  await f.host.stop();const g=await goalAPI(await f.start(),sid)();
+  assert.equal(g.tokensUsed,22);assert.deepEqual(g.tokenUsage,{input:7,output:6,cacheWrite:4,cacheRead:5});
+});
+
+test('13: session goal boundary: missing cache data and unattributed totals are not reported as input',async t=>{
+  const f=await fixture(t,(_,res)=>{
+    res.writeHead(200,{'Content-Type':'text/event-stream'});
+    res.end(`data: ${JSON.stringify({choices:[{delta:{content:'ok'},finish_reason:'stop'}],usage:{total_tokens:23}})}\n\ndata: [DONE]\n\n`);
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'count',requestLimit:1});
+  await until(()=>f.host.harness.goals.read(sid)?.status==='budget_limited','limit');
+  const g=await api();assert.equal(g.tokensUsed,23);assert.equal(g.accounting?.usageIncomplete,true);
+  assert.equal(g.tokenUsage?.input,0);assert.equal(g.tokenUsage?.cacheWriteUnreported,true);
+});
+
+test('13: session goal boundary: confirmed verification holds the session and queues ordinary input',async t=>{
+  let n=0,held:http.ServerResponse|undefined;
+  const f=await fixture(t,(body,res)=>{
+    if(JSON.stringify(body.messages[0]).includes('Independently verify the goal')){held=res;return;}
+    if(++n===1)return reply(res,'claim',{status:'complete',summary:'review me'},'update_goal');
+    reply(res,'result');
+  },undefined,false);
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'text',requestLimit:6});
+  await until(()=>f.host.harness.goals.read(sid)?.reason==='verification_consent','wait');
+  await api('verify',await api());await until(()=>!!held,'review started');
+  const busy=f.host.harness.isSessionBusy(sid);
+  const response=await send(url,sid,'ordinary request');
+  const queued=f.host.hostStore.listPendingTurnQueue(sid).length;
+  reply(held!,JSON.stringify({verdict:'pass',evidence:['result'],unchecked:[]}));
+  await until(()=>n===3&&!f.host.harness.isSessionBusy(sid),'drained');
+  assert.ok(response.ok);assert.equal(busy,true);assert.equal(queued,1);assert.equal((await api()).requestsUsed,3);
+});
+
+test('13: session goal boundary: same-size resource substitution is refused and detached bytes are retired',async t=>{
+  const f=await fixture(t,(_,res)=>reply(res,'unexpected'));
+  const url=await f.start(),sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  const upload=await fetch(`${url}/api/v1/bunny/sessions/${sid}/goal/resources`,{method:'POST',body:'original'});
+  const {attachmentId}=await upload.json() as {attachmentId:string};
+  const file=f.host.hostStore.getAttachment(attachmentId)!.localPath;
+  await api('set',{objective:'read it',resourceIds:[attachmentId]});
+  await until(()=>f.host.harness.goals.read(sid)?.status==='paused','pause');
+  const state=await api();fs.writeFileSync(file,'replaced');
+  await api('edit',{...state,objective:'read again'},400);
+  await api('edit',{...state,objective:'remove',resourceIds:[]});
+  assert.ok(!fs.existsSync(file));assert.ok(!f.host.hostStore.getAttachment(attachmentId));
+});
+
+test('13: session goal boundary: failed assignment review cannot become a successful goal',async t=>{
+  let n=0;
+  const f=await fixture(t,(wire,res)=>{
+    const sys=JSON.stringify(wire.messages[0]);
+    if(sys.includes('independent Sunny verifier'))return reply(res,JSON.stringify({verdict:'fail',evidence:['not done'],unchecked:[]}));
+    if(sys.includes('Independently verify the goal'))return reply(res,JSON.stringify({verdict:'pass',evidence:['claim'],unchecked:[]}));
+    if(sys.includes('autonomous Sunny sub-agent'))return reply(res,'claim');
+    if(++n===1)return reply(res,'assign',{title:'verify me',objective:'not done'},'delegate_assignment');
+    if(n===3)return reply(res,'claim',{status:'complete',summary:'trust me'},'update_goal');
+    reply(res,'claim');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'delegate',requestLimit:10});
+  await until(()=>f.host.harness.goals.read(sid)?.status!=='active','finish');
+  const g=await api();assert.equal(g.status,'paused');assert.equal(g.reason,'child_failed');assert.equal(n,2);
+});
+
+test('13: session goal boundary: final media declaration is not proof of a missing file',async t=>{
+  let n=0;
+  const f=await fixture(t,(wire,res)=>{
+    if(JSON.stringify(wire.messages[0]).includes('Independently verify the goal'))return reply(res,JSON.stringify({verdict:'pass',evidence:['claim'],unchecked:[]}));
+    if(++n%2)return reply(res,'proposal',{status:'complete',summary:'ready'},'update_goal');
+    reply(res,'<deliver-assets><media role="deliverable" src="missing.txt" /></deliver-assets>');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'write a file',requestLimit:12});
+  await until(()=>f.host.harness.goals.read(sid)?.status!=='active','stop after rejection');
+  const g=await api();assert.equal(g.status,'paused');assert.equal(g.reason,'review_stalled');
+});
+
+test('13: session goal handoff: approved isolated worktree evidence is read in both reviews',async t=>{
+  let parent=0,worker=0,reads=0;
+  const f=await fixture(t,(wire,res)=>{
+    const sys=JSON.stringify(wire.messages[0]);
+    if(sys.includes('independent Sunny verifier')||sys.includes('Independently verify the goal')){
+      const job=JSON.parse(String(wire.messages[1]!.content));
+      const file=(job.paths??job.evidencePaths)[0];
+      if(file&&!wire.messages.some(m=>m.role==='tool'))return reply(res,'read',{path:file},'read_file');
+      if(JSON.stringify(wire.messages.at(-1)).includes('isolated-file-contents'))reads++;
+      return reply(res,JSON.stringify({verdict:'pass',evidence:['seen'],unchecked:[]}));
+    }
+    if(sys.includes('autonomous Sunny sub-agent')){
+      if(++worker===1)return reply(res,'write',{path:'proof.txt',content:'isolated-file-contents'},'write_file');
+      return reply(res,'created proof');
+    }
+    if(++parent===1)return reply(res,'assign',{worktree:true,title:'isolated',objective:'write proof'},'delegate_assignment');
+    if(parent===2)return reply(res,'await');
+    if(parent%2)return reply(res,'claim',{status:'complete',summary:'ready'},'update_goal');
+    reply(res,'produced evidence');
+  });
+  const cwd=path.join(f.root,'work');
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,stdio:'pipe'});
+  git('init','-q');git('-c','user.name=fixture','-c','user.email=fixture.invalid','-c','commit.gpgSign=false','commit','--allow-empty','-qm','test');
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'delegate in a worktree',requestLimit:18});
+  await until(()=>!!f.host.bridge.listPendingPermissions().length,'write approval');
+  const request=f.host.bridge.listPendingPermissions()[0]!;
+  const approval=await fetch(url+'/api/v1/bunny/permissions/reply',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestIds:[request.requestId],decision:'allowOnce'})});
+  assert.equal(approval.status,200);
+  await until(()=>f.host.harness.goals.read(sid)?.status!=='active','both reviews');
+  const g=await api();assert.equal(g.status,'complete',g.reason);assert.equal(reads,2);assert.ok(!fs.existsSync(path.join(cwd,'proof.txt')));
+});
+
+test('13: session goal handoff: gated assignment needs claim and conclusion before resume',async t=>{
+  let n=0;
+  const f=await fixture(t,(wire,res)=>{
+    const sys=JSON.stringify(wire.messages[0]);
+    if(sys.includes('independent Sunny verifier')||sys.includes('Independently verify the goal'))return reply(res,JSON.stringify({verdict:'pass',evidence:['ok'],unchecked:[]}));
+    if(sys.includes('autonomous Sunny sub-agent'))return reply(res,'ok');
+    if(++n===1)return reply(res,'assign',{title:'inspect',objective:'task'},'delegate_assignment');
+    if(n===3)return reply(res,'claim',{status:'complete',summary:'verified'},'update_goal');
+    reply(res,'result');
+  },undefined,true,true);
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'delegate',requestLimit:10});
+  await until(()=>f.host.harness.goals.read(sid)?.status!=='active','gate');
+  const g=await api();assert.equal(g.reason,'awaiting_conclusion');await api('resume',g,409);
+  const id=g.children![0]!.id,task=f.host.orchestrator.getAssignmentFacts(id)!;
+  assert.ok(f.host.orchestrator.claimVerdict(id,task,1).ok);await api('resume',g,409);
+  assert.ok(f.host.orchestrator.concludeAssignment(id,task,1).ok);await api('resume',g);
+  await until(()=>f.host.harness.goals.read(sid)?.status==='complete','completed');assert.equal(n,4);
+});
+
+test('13: session goal handoff: route changes invalidate pending consent',async t=>{
+  let calls=0;
+  const f=await fixture(t,(_,res)=>{
+    if(++calls===1)return reply(res,'claim',{status:'complete',summary:'ready'},'update_goal');
+    reply(res,'result');
+  },undefined,false);
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'review',requestLimit:5});
+  await until(()=>f.host.harness.goals.read(sid)?.reason==='verification_consent','consent');
+  f.host.harness.updateConfig({mode:'live',provider:'local-proxy',apiFormat:'openai-chat',model:'changed',baseUrl:f.baseUrl,allowKeylessLocalBaseUrl:true});
+  await api('verify',await api());await until(()=>f.host.harness.goals.read(sid)?.reason==='route_changed','route changed');
+  assert.equal(calls,2);assert.equal((await api()).status,'paused');
 });

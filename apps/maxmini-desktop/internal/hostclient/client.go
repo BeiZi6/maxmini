@@ -281,6 +281,10 @@ func (c *Client) GetUsageSummary(ctx context.Context, sessionID string) (UsageSu
 }
 
 func (c *Client) UploadAttachment(ctx context.Context, localPath string) (MessageAttachment, error) {
+	return c.uploadTo(ctx, localPath, "/api/v1/bunny/attachments")
+}
+
+func (c *Client) uploadTo(ctx context.Context, localPath, endpoint string) (MessageAttachment, error) {
 	var out MessageAttachment
 	info, err := os.Stat(localPath)
 	if err != nil {
@@ -307,7 +311,7 @@ func (c *Client) UploadAttachment(ctx context.Context, localPath string) (Messag
 		"mimeType":   mimeType,
 		"dataBase64": base64.StdEncoding.EncodeToString(bytesData),
 	}
-	err = c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/attachments", payload, &out)
+	err = c.doJSON(ctx, http.MethodPost, endpoint, payload, &out)
 	if err == nil && out.AttachmentID == "" { err = fmt.Errorf("宿主未返回附件编号") }
 	return out, err
 }

@@ -1528,7 +1528,15 @@ export interface MemoryReviewRequest {
   baseRevision: number;
 }
 
+export type GoalRequestKind = 'work'|'grace'|'decision'|'child'|'assignment'|'review'|'verifier';
+export interface GoalResource {attachmentId:string; name:string; sizeBytes:number; mimeType:string}
 export interface SunnyThreadGoal {
+  accounting?:{version:2; legacyRequests:number; workRequests:number; graceRequests:number; unknownRequests:number; reservedRequests:number; usageIncomplete:boolean; byKind:Partial<Record<GoalRequestKind,{requests:number;tokens:number}>>};
+  tokenUsage?:{input:number;output:number;cacheRead:number;cacheWrite:number;unattributed?:number;cacheWriteUnreported?:true};
+  resources?:GoalResource[];
+  verificationRoute?:string;
+  verificationMode?:'subagent'|'confirm';
+  children?:Array<{id:string;kind:string;status:string}>;
   goalId: string;
   sessionId: string;
   objective: string;
@@ -1548,7 +1556,8 @@ export interface SunnyThreadGoal {
   updatedAt: number;
 }
 export interface SunnyGoalMutation {
-  action: 'set' | 'pause' | 'resume' | 'limits' | 'stop';
+  action: 'set' | 'edit' | 'verify' | 'pause' | 'resume' | 'limits' | 'stop';
+  resourceIds?:string[];
   goalId?: string;
   revision?: number;
   objective?: string;

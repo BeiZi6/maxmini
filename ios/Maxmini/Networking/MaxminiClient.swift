@@ -966,7 +966,7 @@ actor MaxminiClient {
         return res.messages
     }
 
-    func uploadAttachment(name: String, mimeType: String, data: Data) async throws -> MessageAttachmentDTO {
+    func uploadAttachment(name: String, mimeType: String, data: Data, goalSession: String? = nil) async throws -> MessageAttachmentDTO {
         struct Payload: Encodable {
             let name: String
             let mimeType: String
@@ -975,7 +975,8 @@ actor MaxminiClient {
         let body = try encoder.encode(
             Payload(name: name, mimeType: mimeType, dataBase64: data.base64EncodedString())
         )
-        return try await request(method: "POST", path: "/api/v1/bunny/attachments", body: body)
+        let endpoint = goalSession.map { "/api/v1/bunny/sessions/\(Self.component($0))/goal/resources" } ?? "/api/v1/bunny/attachments"
+        return try await request(method: "POST", path: endpoint, body: body)
     }
 
     func fetchUsageSummary(sessionId: String?) async throws -> UsageSummaryDTO {

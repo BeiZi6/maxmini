@@ -191,8 +191,12 @@ export async function createLocalRuntimeHostV2(options: LocalRuntimeHostV2Option
     // Terminal task rows are a durable outbox. A crash may occur after finish() and
     // before onComplete, or after enqueue and before the model consumes the wake.
     let started = false;
-    const deliverBackground = (task: ManagedSubagentTask) => {
+    const deliverBackground = (task: ManagedSubagentTask, recovering = false) => {
       if (stopped || !started || task.status === "running") return;
+      if(task.goalOwner){
+        if(!recovering)serverRef?.publishEvent('bunny.subagent.completed',{taskId:task.taskId,ownerSessionId:task.ownerSessionId,status:task.status,goalId:task.goalOwner.split(':')[0]});
+        return; // The owning goal joins this result; never enqueue an unmetered chat turn.
+      }
       const owner = task.ownerSessionId;
       if (owner !== bridge.mainSessionId && !hostStore.listChatSessions().some(s => s.sessionId === owner)) return;
       const key = `background_${task.taskId}`;
@@ -205,11 +209,12 @@ export async function createLocalRuntimeHostV2(options: LocalRuntimeHostV2Option
     };
     const subagentManager = new BackgroundSubagentManager({ dataDir, nowFn: options.nowFn, onComplete: deliverBackground });
     const reconcileBackground = () => {
-      for (const task of subagentManager.listTasks()) deliverBackground(task);
+      for (const task of subagentManager.listTasks()) deliverBackground(task,true);
     };
 
     let serverRef: MaxminiHostServer | null = null;
     const orchestrator = new BunnyOrchestrator({
+      verdictGate:env.SUNNY_ASSIGNMENT_VERDICT_GATE==='1',
       bridge,
       hostStore,
       nowFn: options.nowFn,
@@ -426,6 +431,7 @@ export async function createLocalRuntimeHostV2(options: LocalRuntimeHostV2Option
         if (options.enableReportSweepLoop !== false) {
           reportSweepTimer = setInterval(() => {
             reconcileBackground();
+            harness.goals.sweepResources();
             orchestrator.sweepReports(deliverReport);
             orchestrator.sweepStalledTasks();
           }, 5 * 60 * 1000);

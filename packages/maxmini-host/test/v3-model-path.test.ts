@@ -170,7 +170,8 @@ test("JSON and SSE usage normalize cache and reasoning without double counting a
       return Response.json(data);
     });
     assert.match(request, /YWJj/);
-    assert.deepEqual(msg.usage, { inputTokens: 20, outputTokens: 8, cacheReadTokens: 10, cacheWriteTokens: 0, reasoningTokens: 3, totalTokens: 38, estimated: false }, format);
+    assert.equal(msg.usage?.cacheWriteTokens, undefined, 'omitted cache writes are not a reported zero');
+    assert.deepEqual(msg.usage, { inputTokens: 20, outputTokens: 8, cacheReadTokens: 10, reasoningTokens: 3, totalTokens: 38, estimated: false }, format);
   }
   const sse = await send("openai-chat", async () => new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: "ok" } }], usage })}\n\n`, { headers: { "content-type": "text/event-stream" } }));
   assert.equal(sse.usage?.reasoningTokens, 3);

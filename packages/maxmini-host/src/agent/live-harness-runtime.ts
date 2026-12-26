@@ -270,6 +270,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
   private readonly worktreeService?: WorktreeExecutionService;
   private readonly subagentManager?: BackgroundSubagentManager;
   readonly goals: ThreadGoals;
+  private readonly goalVerifierOptIn:boolean;
   private readonly activeToolSessions = new Set<string>();
   private readonly workspaceRoot: string;
   private readonly attachmentsDir?: string;
@@ -338,7 +339,13 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     this.permissionGate.setExtensionRegistry(this.extensionRegistry);
     this.onMessageDelta = options.onMessageDelta;
     this.onRuntimeEvent = options.onRuntimeEvent;
+    this.goalVerifierOptIn=options.env?.SUNNY_GOAL_VERIFICATION==='subagent';
     this.goals = new ThreadGoals(this.hostStore.db, {
+      assetDir:path.resolve(path.dirname(this.attachmentsDir??this.hostStore.dbPath),'goal-assets'),
+      concluded: (sid,id) => {
+        const task=this.orchestrator?.getAssignmentFacts(id);
+        return task?.spec.assignerSessionId===sid && task.completion?.reason==='review_passed';
+      },
       ready: sid => { const creds=this.configService.resolveCredentials(sid);return creds.ready && creds.config.mode==='live'; },
       busy: sid => this.isSessionBusy(sid) || this.hostStore.listPendingTurnQueue(sid).length>0 ||
         this.bridge.listPendingQuestionnaires().some(q=>!q.async && q.sessionId===sid) || this.bridge.listPendingPermissions().some(q=>q.sessionId===sid) ||
@@ -348,7 +355,18 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         run.controller.signal.throwIfAborted();
         const sessionId=run.g.sessionId;
         const spaceId=this.hostStore.listChatSessions().find(s=>s.sessionId===sessionId)?.spaceId??undefined;
-        const receipt=this.dispatchUserTurn({sessionId,spaceId,text,turnId:`turn_goal_${crypto.randomUUID()}`,goalRun:run});
+        const attachments=this.goalResources(run);
+        if(run.reviewing){
+          if(this.isSessionBusy(sessionId))throw Error('turn_not_admitted');
+          this.activeControllers.set(sessionId,run.controller);
+          try{await this.calls.admit('run',()=>run.confirm(this.goalRouteKey(sessionId),this.goalVerifier(run,spaceId??null)));}
+          finally{
+            if(this.activeControllers.get(sessionId)===run.controller)this.activeControllers.delete(sessionId);
+            this.drainNextQueuedTurn(sessionId);
+          }
+          return;
+        }
+        const receipt=this.dispatchUserTurn({sessionId,spaceId,text,attachments,attachmentCount:attachments.length,turnId:`turn_goal_${crypto.randomUUID()}`,goalRun:run});
         try { await receipt.completion; } finally { this.drainNextQueuedTurn(sessionId); }
       },
     });
@@ -422,6 +440,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
 
   listRegisteredToolNames(): string[] {
     const base = buildLocalToolRegistry({
+        goalAssetDir:path.resolve(path.dirname(this.attachmentsDir??this.hostStore.dbPath),'goal-assets'),
       bridge: this.bridge,
       searchRegistry: this.searchRegistry,
       extensionRegistry: this.extensionRegistry,
@@ -593,35 +612,114 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     orchestrator.setReviewer((task, signal) => this.calls.admit("run", () => this.reviewAssignment(task, signal)));
   }
 
-  private async dispatchAsyncAssignment(assignerSessionId: string, req: import("./bunny-tools.js").AsyncDelegateRequest): Promise<AssignmentDispatchReceipt> {
+  private goalRouteKey(sid:string){
+    const c=this.configService.resolveCredentials(sid).config;
+    const subRef=this.modelCatalog?.hasRoleBinding('subtask')?this.modelCatalog.getRoleBindings().subtask:c.model;
+    const candidates=(['primary','subtask'] as const).map(role=>this.modelCatalog?.resolveExecutionCandidates(sid,role,role==='subtask'?subRef:undefined).map(t=>[t.ref,t.model,t.baseUrl,t.providerId,t.apiFormat]));
+    return crypto.createHash('sha256').update(JSON.stringify([c.provider,c.model,c.apiFormat,c.baseUrl,c.updatedAtMs,subRef,candidates])).digest('hex');
+  }
+  private goalResources(run:GoalRun){
+    return (run.g.resources??[]).map(r=>{
+      const a=this.hostStore.getAttachment(r.attachmentId);
+      if(!a||!this.goals.resource(run.g.sessionId,r.attachmentId)||a.sizeBytes!==r.sizeBytes)throw Error('resource_unavailable');
+      return a;
+    });
+  }
+  private async reviewedFiles(goal:GoalRun,paths:string[]){
+    const files:string[]=[];
+    for(const child of goal.g.children??[]){
+      if(child.kind!=='assignment'||child.status!=='review_passed')continue;
+      const task=this.orchestrator?.getAssignmentFacts(child.id);
+      if(!task?.spec.worktree||task.spec.assignerSessionId!==goal.g.sessionId||!task.spec.goalOwner?.startsWith(`${goal.g.goalId}:`)||task.completion?.reason!=='review_passed')continue;
+      const allocation=this.worktreeService?.getAllocation(task.taskId);
+      if(!allocation?.isWorktree)continue;
+      const cwd=allocation.effectiveCwd;
+      const evidence=new Set(task.outcome?.evidencePaths?.map(file=>path.resolve(cwd,file)));
+      const selected=paths.map(file=>path.resolve(this.workspaceRoot,file)).filter(file=>evidence.has(file));
+      if(!selected.length)continue;
+      // Validate the original allocation, branch and Git directory; grant exact
+      // files only, not traversal of a sibling checkout or its parent.
+      if((await this.worktreeService?.getDiff(task.taskId))?.effectiveCwd!==cwd)throw Error('worktree_unavailable');
+      for(const file of selected){
+        const rel=path.relative(cwd,file),entry=fs.lstatSync(file);
+        if(!rel||path.isAbsolute(rel)||rel==='..'||rel.startsWith(`..${path.sep}`)||!entry.isFile()||entry.nlink!==1||fs.realpathSync(file)!==file)throw Error('invalid_worktree_file');
+        files.push(file);
+      }
+    }
+    return files;
+  }
+  private goalVerifier(goal:GoalRun,spaceId:string|null){
+    return async(objective:string,paths:string[])=>{
+      if(!goal.routeMatches(this.goalRouteKey(goal.g.sessionId)))return {error:'route_changed',finalText:''};
+      const taskId=`goal_review_${crypto.randomUUID()}`;
+      const signal=goal.controller.signal;
+      const managed:ManagedRun={taskId,signal,appendOutput:()=>{},drainAppendedInputs:()=>[],consumeBudget:()=>!signal.aborted};
+      return this.runAssignment({title:'目标独立核验',objective,spaceId,assignerSessionId:goal.g.sessionId,goalOwner:goal.binding},
+        {sessionId:taskId,taskId,generation:1,signal,objective,attachments:[],waitForSlot:async()=>signal.throwIfAborted()},managed,paths);
+    };
+  }
+  private trackManaged(run:GoalRun,id:string){
+    const sid=run.g.sessionId,manager=this.subagentManager!;
+    run.child(id,id.startsWith('bg_')?'bg':'sub',()=>{
+      const result=manager.queryTask(id,sid);
+      if(!result.ok)return {status:'failed',result:'task_unavailable'};
+      const t=result.task;
+      if(t.status==='running')return;
+      return {status:t.status,result:t.outputChunks.join('')+(t.error??'')};
+    },()=>manager.stopTask(id,sid));
+  }
+  private async dispatchAsyncAssignment(assignerSessionId: string, req: import("./bunny-tools.js").AsyncDelegateRequest,run?:GoalRun): Promise<AssignmentDispatchReceipt> {
     if (!this.orchestrator) throw new Error("runner_unavailable");
     const plugin = req.agentType ? this.extensionRegistry?.getEnabledSubagent(req.agentType) : null;
     if (req.agentType && !plugin) throw new Error("subagent_unavailable");
     const modelRef = req.model || plugin?.summary.model || (this.modelCatalog?.hasRoleBinding("subtask") ? this.modelCatalog.getRoleBindings().subtask : undefined);
-    return this.orchestrator.dispatchAsync({ ...req, assignerSessionId, modelRef,
+    run?.controller.signal.throwIfAborted();
+    const receipt=this.orchestrator.dispatchAsync({ ...req, assignerSessionId, modelRef,
+      ...(run?{goalOwner:run.binding,reportBack:false,requestId:`${run.g.goalId}:${req.requestId}`}:{ }),
       model: modelRef || this.configService.getConfig().model,
       title: plugin?.summary.displayName ? `${plugin.summary.displayName}: ${req.title}` : req.title });
+    if(run){
+      const id=receipt.sessionId;
+      run.child(id,'assignment',()=>{
+        const t=this.orchestrator!.getAssignmentFacts(id);
+        if(!t||t.spec.goalOwner!==run.binding)return {status:'failed',result:'assignment_unavailable'};
+        if(t.started||t.pendingStart||['reviewing','verdictReviewing'].includes(t.review))return;
+        if(!t.completion && !['failed','stopped','awaitingConclusion'].includes(t.review) && t.state!=='failed' && t.state!=='stopped')return;
+        const status=t.completion?.reason??(t.review==='none'?t.state:t.review);
+        return {status,result:JSON.stringify({answer:t.outcome?.finalText,verdict:t.verdict,error:t.error??t.reviewError})};
+      },()=>{
+        const task=this.orchestrator!.getAssignmentFacts(id);
+        if(task?.pendingStart&&!task.started)this.orchestrator!.cancelAssignment(id,assignerSessionId);
+        else this.orchestrator!.stopAssignment(id,assignerSessionId);
+      });
+    }
+    return receipt;
   }
 
-  private spawnFor(ownerSessionId: string, spaceId: string | null): BunnyToolFactoryDeps["onSpawnSubagent"] {
+  private spawnFor(ownerSessionId: string, spaceId: string | null,goal?:GoalRun): BunnyToolFactoryDeps["onSpawnSubagent"] {
     const manager = this.subagentManager;
     if (!manager) return;
     return ({ title, objective, model, verifyPaths, ...limits }) => {
       const modelRef = model || (this.modelCatalog?.hasRoleBinding("subtask") ? this.modelCatalog.getRoleBindings().subtask : undefined);
-      return manager.spawnSubagent({ ownerSessionId, title, verification: !!verifyPaths, model: modelRef || this.configService.getConfig().model, ...limits,
+      goal?.controller.signal.throwIfAborted();
+      const spawned=manager.spawnSubagent({ ownerSessionId, goalOwner:goal?.binding, title, verification: !!verifyPaths, model: modelRef || this.configService.getConfig().model, ...limits,
         runFn: state => this.calls.admit("run", async () => {
-          const result = await this.runAssignment({ title, objective, modelRef, spaceId, assignerSessionId: ownerSessionId }, {
+          const result = await this.runAssignment({ title, objective, modelRef, spaceId, assignerSessionId: ownerSessionId,goalOwner:goal?.binding }, {
             sessionId: state.taskId, taskId: state.taskId, generation: 1, signal: state.signal, objective,
             attachments: [], waitForSlot: async () => state.signal.throwIfAborted(),
           }, state, verifyPaths);
           return { ok: !result.error && !state.signal.aborted, error: result.error };
         }),
       });
+      if(spawned.ok&&goal)this.trackManaged(goal,spawned.task.taskId);
+      return spawned;
     };
   }
 
   private async runAssignment(req: AssignmentSpec, ctx: AssignmentRunContext, managed?: ManagedRun, verifyPaths?: string[]): Promise<AssignmentRunOutcome> {
-    const { sessionId: subSessionId, signal, objective, waitForSlot, taskId } = ctx;
+    const { sessionId: subSessionId, objective, waitForSlot, taskId } = ctx;
+    const owner=this.goals.bound(req.assignerSessionId,req.goalOwner);
+    const signal=owner?AbortSignal.any([ctx.signal,owner.controller.signal]):ctx.signal;
     signal.throwIfAborted();
     const pluginSubagent = req.agentType ? this.extensionRegistry?.getEnabledSubagent(req.agentType) : null;
     if (req.agentType && !pluginSubagent) throw new Error("subagent_unavailable");
@@ -641,6 +739,9 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       if (!attachment) throw new Error("assignment_attachment_unavailable");
       return attachment;
     });
+    const finalReview=owner && verifyPaths && subSessionId.startsWith('goal_review_');
+    const reviewedFiles=finalReview ? await this.reviewedFiles(owner,verifyPaths!) : [];
+    if(finalReview)attachments.push(...this.goalResources(owner));
     let preAllocatedCwd = req.workspaceDir || this.workspaceRoot;
     if (req.worktree) {
       if (!this.worktreeService) throw new Error("worktree_unavailable");
@@ -651,6 +752,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
 
     const started = Date.now();
     const subTurnId = `turn_asg_${crypto.randomUUID().slice(0, 8)}`;
+    const meter=owner?.meter(subSessionId,subTurnId);
     const inspectedGoalPaths = new Set<string>();
     let structuredVerdict: { passed: boolean; notes: string; evidencePaths?: string[] } | null = null;
     const recorded: string[] = [];
@@ -673,24 +775,26 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
 
     try {
       const builtinSubTools = buildLocalToolRegistry({
+        goalAssetDir:path.resolve(path.dirname(this.attachmentsDir??this.hostStore.dbPath),'goal-assets'),
         bridge: this.bridge,
         searchRegistry: this.searchRegistry,
         extensionRegistry: this.extensionRegistry,
         hostStore: this.hostStore,
+        goalOwner:owner?.binding,
         workspaceRoot: preAllocatedCwd,
-        allowedReadRoots: attachments.map(a => a.localPath),
+        allowedReadRoots: [...attachments.map(a => a.localPath),...reviewedFiles],
         sessionId: subSessionId,
         turnId: subTurnId,
         spaceId: req.spaceId,
         isSubtask: true,
-        onDeliverableRecorded: artifact => { if (artifact.path) recorded.push(artifact.path); },
+        onDeliverableRecorded: artifact => { if (artifact.path) {recorded.push(artifact.path);owner?.recordFile(path.relative(this.workspaceRoot,artifact.path));} },
         onSubmitVerdict: (v) => { structuredVerdict = v; },
       });
       const mcpTools = !managed && this.extensionRegistry ? await this.extensionRegistry.getMcpAgentTools({ signal, allowServers: pluginSubagent?.summary.mcpServers, disallowedTools: pluginSubagent?.summary.disallowedTools }) : [];
       const subTools = verifyPaths ? builtinSubTools.filter(t => t.name === 'read_file').map(t => ({ ...t,
         execute: (async (id,args,sig) => {
           const result = await t.execute(id,args,sig);
-          if (!result.isError && result.content.some(c=>c.text.trim()) && typeof args.path === 'string') inspectedGoalPaths.add(path.resolve(preAllocatedCwd,args.path));
+          if (!result.isError && result.content.some(c=>c.text.replace(/^\d+: /gm,'').trim()) && typeof args.path === 'string') inspectedGoalPaths.add(path.resolve(preAllocatedCwd,args.path));
           return result;
         }) as AgentTool['execute'],
       })) : managed ? builtinSubTools.filter(t => t.name === "read_file" || t.name === "search_files")
@@ -730,11 +834,12 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       let emitted = false;
       let streamedAny = false;
       let appended: AgentMessage[] = [];
-      const decision = await this.decisionService.decideTurnEffort({ sessionId: subSessionId, targetModel: effectiveModel,
+      const decision = finalReview ? {wantedEffort:null,resolvedEffort:null} : await this.decisionService.decideTurnEffort({ sessionId: subSessionId, targetModel: effectiveModel,
         preference: "auto", prompt: objective, attachmentCount: attachments.length, toolCountInContext: subTools.length,
-        magpieModelInfo: targets[0]!.modelInfo, meter: managed && {signal, request:()=>{if(!managed.consumeBudget(1,0))signal.throwIfAborted();}, account:n=>managed.consumeBudget(0,n)} });
+        magpieModelInfo: targets[0]!.modelInfo, meter: (managed||meter)?{signal,request:()=>{if(managed&&!managed.consumeBudget(1,0))signal.throwIfAborted();meter?.request();},account:(n,u)=>{meter?.account(n,u);managed?.consumeBudget(0,n);}}:undefined });
       for (const [index, target] of targets.entries()) {
         signal.throwIfAborted();
+        if(finalReview && !owner.routeMatches(this.goalRouteKey(req.assignerSessionId)))throw Error('route_changed');
         effectiveModel = target.model;
         const capability = resolveModelEffortCapability(effectiveModel, target.modelInfo);
         const wanted = decision.wantedEffort ?? decision.resolvedEffort;
@@ -755,9 +860,17 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
             return batch;
           } : undefined,
           beforeToolCall: async (call, sig) => { signal.throwIfAborted(); const value = await beforeToolCall(call, sig); await waitForSlot(); return value; },
-          afterToolCall: async (call, sig) => { const value = await afterToolCall(call, sig); await waitForSlot(); return value; },
+          afterToolCall: async (call, sig) => {
+            const value = await afterToolCall(call, sig);
+            if(owner && !managed && !call.isError && call.toolCall.name==='write_file' && typeof call.args.path==='string'){
+              const file=path.resolve(preAllocatedCwd,call.args.path);
+              recorded.push(file);owner.recordFile(path.relative(this.workspaceRoot,file));
+            }
+            await waitForSlot();return value;
+          },
         }, ev => {
           if (ev.type === "turn_start" && managed && !managed.consumeBudget(1, 0)) signal.throwIfAborted();
+          if (ev.type === 'turn_start')meter?.request(verifyPaths?'verifier':managed?'child':'assignment');
           if (ev.type === "tool_execution_start") {
             usedTool = true;
             if (!managed) this.orchestrator?.recordToolStart(subSessionId, ctx.generation);
@@ -772,6 +885,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
           }
           if (ev.type === "message_end" && ev.message.role === "assistant") {
             const u = ev.message.usage;
+          meter?.account(u?.totalTokens??0,u);
             if (u) {
               managed?.consumeBudget(0, u.totalTokens);
               this.recordTurnUsage({ sessionId: subSessionId, spaceId: req.spaceId, turnId: subTurnId, sourceKind: "subtask",
@@ -816,6 +930,9 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       } catch { subError = 'invalid_goal_verdict'; }
     }
     const v = structuredVerdict as { passed: boolean; notes: string; evidencePaths?: string[] } | null;
+    if(owner && !managed && !subError && !signal.aborted){
+      for(const file of v?.evidencePaths??[])owner.recordFile(path.relative(this.workspaceRoot,path.resolve(preAllocatedCwd,file)));
+    }
     return {
       turnId: subTurnId,
       evidencePaths: [...new Set([...recorded, ...(v?.evidencePaths ?? [])])],
@@ -829,17 +946,21 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
   }
 
   private async reviewAssignment(task: AssignmentFacts, signal: AbortSignal): Promise<AssignmentVerdict> {
-    const { config, apiKey, ready } = this.configService.resolveCredentials();
+    const owner=this.goals.bound(task.spec.assignerSessionId,task.spec.goalOwner);
+    if(owner)signal=AbortSignal.any([signal,owner.controller.signal]);
+    const { config, apiKey, ready } = this.configService.resolveCredentials(task.spec.assignerSessionId);
     if (!ready || !task.outcome) throw new Error("reviewer_unavailable");
     const reviewerSessionId = `review_${task.taskId}_${task.generation}`;
+    const meter=owner?.meter(reviewerSessionId,`${reviewerSessionId}_${task.reviewAttempts}`);
     const cwd = this.worktreeService?.getAllocation(task.taskId)?.effectiveCwd ?? task.spec.workspaceDir ?? this.workspaceRoot;
-    const readTools = buildLocalToolRegistry({ bridge: this.bridge, searchRegistry: this.searchRegistry,
-      workspaceRoot: cwd, sessionId: reviewerSessionId, turnId: `${reviewerSessionId}_${task.reviewAttempts}`,
+    const readTools = buildLocalToolRegistry({
+        goalAssetDir:path.resolve(path.dirname(this.attachmentsDir??this.hostStore.dbPath),'goal-assets'), bridge: this.bridge, searchRegistry: this.searchRegistry,
+      hostStore:this.hostStore, workspaceRoot: cwd, sessionId: reviewerSessionId, turnId: `${reviewerSessionId}_${task.reviewAttempts}`,
       spaceId: task.spec.spaceId, isSubtask: true }).filter(t => t.name === "read_file");
     const inspected = new Set<string>();
     const tools = readTools.map(t => ({ ...t, execute: (async (id, args, sig) => {
       const r = await t.execute(id, args, sig);
-      if (!r.isError && typeof args.path === "string") inspected.add(args.path);
+      if (!r.isError && r.content.some(c=>c.text.replace(/^\d+: /gm,'').trim()) && typeof args.path === "string") inspected.add(args.path);
       return r;
     }) as AgentTool["execute"] }));
     const user = JSON.stringify({ objective: task.spec.objective, doneWhen: task.spec.doneWhen, workerResult: task.outcome.finalText,
@@ -849,9 +970,11 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     const hooks = this.createToolHookCallbacks({ sessionId: reviewerSessionId, turnId: reviewerSessionId, cwd, spaceId: task.spec.spaceId, cfg: config });
     await runAgentLoop([{ role: "user", content: user, timestamp: Date.now() }], { systemPrompt, messages: [], tools }, {
       model: { provider: config.provider, model: config.model, apiFormat: config.apiFormat, baseUrl: config.baseUrl },
-      apiKey, timeoutMs: config.timeoutMs, maxTurns: 6, toolExecution: "sequential", ...hooks,
+      apiKey, timeoutMs: config.timeoutMs, maxTurns: Math.max(6,Math.min(514,(task.outcome.evidencePaths?.length??0)+2)), toolExecution: "sequential", ...hooks,
     }, ev => {
+      if(ev.type==='turn_start')meter?.request('review');
       if (ev.type === "message_end" && ev.message.role === "assistant") {
+        meter?.account(ev.message.usage?.totalTokens??0,ev.message.usage);
         text = ev.message.stopReason === "error" ? "" : ev.message.content.filter(b => b.type === "text").map(b => b.text).join("").trim();
       }
     }, this.streamFn, signal);
@@ -861,6 +984,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     const evidence = strings(v.evidence);
     if (!v.verdict || !["pass", "partial", "fail"].includes(v.verdict) || !evidence.length) throw new Error("invalid_review_evidence");
     const unchecked = strings(v.unchecked);
+    if(owner && (!Array.isArray(v.unchecked) || v.unchecked.length!==unchecked.length))unchecked.push('Incomplete review');
     for (const file of task.outcome.evidencePaths ?? []) {
       if (![...inspected].some(p => path.resolve(cwd, p) === path.resolve(cwd, file))) unchecked.push(file);
     }
@@ -926,6 +1050,8 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     const MAX_TEXT_PREVIEW_CHARS = 8000;
 
     for (const att of list) {
+      const owner=this.goals.resourceOwner(att.attachmentId);
+      if(owner && !this.goals.resource(String(owner),att.attachmentId))throw Error('resource_unavailable');
       const sizeKB = Math.max(1, Math.round(att.sizeBytes / 1024));
       metaLines.push(`- ${att.name} (${att.mimeType}, ${sizeKB} KB, id: ${att.attachmentId}, localPath: ${att.localPath})`);
       const exists = Boolean(att.localPath && fs.existsSync(att.localPath) && fs.statSync(att.localPath).isFile());
@@ -1088,8 +1214,13 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         }
       }
 
-      if(meta.goal && hookCtx.toolCall.name==='run_command' && effectiveArgs.background===true)
-        return {block:true,reason:'Goal commands must finish within the current run.'};
+      if(meta.goal){
+        meta.goal.controller.signal.throwIfAborted();
+        const name=hookCtx.toolCall.name;
+        if(name==='manage_assignment' && (!meta.goal.owns(effectiveArgs.assignment_id)||effectiveArgs.action==='takeover'))return {block:true,reason:'Only current goal assignments may be managed.'};
+        if(name==='task_manage' && ['stop','append'].includes(String(effectiveArgs.action))&&!meta.goal.owns(effectiveArgs.task_id))return {block:true,reason:'Only current goal tasks may be changed.'};
+        if(name==='delegate_assignment' && effectiveArgs.space_id && effectiveArgs.space_id!==meta.spaceId)return {block:true,reason:'Assignment must stay in the goal space.'};
+      }
       // Hook advice can narrow access, but cannot grant a mandatory approval.
       {
         const gate = await this.permissionGate.checkToolCall(
@@ -1110,6 +1241,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         }
       }
 
+      meta.goal?.controller.signal.throwIfAborted();
       return effectiveArgs !== hookCtx.args ? { updatedArgs: effectiveArgs } : undefined;
     };
 
@@ -1333,9 +1465,12 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       const linked = display.filter(m => !pending.has(m.turnId) && m.turnId !== input.turnId);
       const attachmentsFor = (m: typeof display[number]) => (m.attachments ?? []).flatMap(a => {
         const att = a.attachmentId && this.hostStore.getAttachment(a.attachmentId);
-        return att ? [att] : [];
+        return att && !this.goals.resourceOwner(att.attachmentId) ? [att] : [];
       });
       const builtinTools = buildLocalToolRegistry({
+        goalAssetDir:path.resolve(path.dirname(this.attachmentsDir??this.hostStore.dbPath),'goal-assets'),
+        goalOwner:goal?.binding,
+        onGoalCommand:goal?id=>this.trackManaged(goal,id):undefined,
         bridge: this.bridge,
         searchRegistry: this.searchRegistry,
         extensionRegistry: this.extensionRegistry,
@@ -1371,9 +1506,9 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         orchestrator: this.orchestrator,
         worktreeService: this.worktreeService,
         subagentManager: this.subagentManager,
-        onSpawnSubagent: this.spawnFor(input.sessionId, spaceId),
+        onSpawnSubagent: this.spawnFor(input.sessionId, spaceId,goal),
         onAsyncDelegateSubtask: this.orchestrator
-          ? async (req) => this.dispatchAsyncAssignment(input.sessionId, req)
+          ? async (req) => this.dispatchAsyncAssignment(input.sessionId, req,goal)
           : undefined,
         onPtcInvokeTool: async (toolName, args, ptcSignal) => {
           if(goal && ['get_goal','update_goal','ask_user'].includes(toolName))return {content:'Call this goal or interaction tool directly.',isError:true};
@@ -1400,7 +1535,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       if (goal) builtinTools.push(...goal.tools());
       const builtinNames = new Set(builtinTools.map((t) => t.name));
       const tools = [...builtinTools, ...mcpTools.filter((t) => !builtinNames.has(t.name))]
-        .filter(t=>!goal || !['task_manage','delegate_assignment','manage_assignment','schedule_cron','send_to_user'].includes(t.name));
+        .filter(t=>!goal || !['schedule_cron',...(this.orchestrator?[]:['delegate_assignment'])].includes(t.name));
 
       const { beforeToolCall, afterToolCall } = this.createToolHookCallbacks({
         sessionId: input.sessionId,
@@ -1465,6 +1600,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       const capability = resolveModelEffortCapability(cfg.model, magpieMeta);
       const effortPref = normalizeThinkingEffortPreference(input.effort ?? sessionOverride?.effort ?? cfg.effort ?? "auto");
       const prevMeta = this.sessionTurnMeta.get(input.sessionId) ?? { usedTools: false, hadError: false };
+      const mainMeter=goal?.meter(input.sessionId,input.turnId);
       const decision = await this.decisionService.decideTurnEffort({
         sessionId: input.sessionId,
         targetModel: cfg.model,
@@ -1475,7 +1611,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         toolCountInContext: tools.length,
         lastTurnUsedTools: prevMeta.usedTools,
         lastTurnHadError: prevMeta.hadError,
-        meter: goal && {signal: controller.signal,request:()=>goal.request(),account:n=>goal.account(n)},
+        meter: mainMeter,
         magpieModelInfo: magpieMeta,
       });
       this.onRuntimeEvent?.("bunny.turn.effort_decided", {
@@ -1511,8 +1647,8 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       };
 
       const onEvent = (event: AgentEvent) => {
-        if (goal && event.type==='turn_start') goal.request();
-        if (goal && event.type==='message_end' && event.message.role==='assistant') goal.account(event.message.usage?.totalTokens??0);
+        if (event.type==='turn_start')mainMeter?.request(goal?.completing?'grace':'work');
+        if (goal && event.type==='message_end' && event.message.role==='assistant') mainMeter?.account(event.message.usage?.totalTokens??0,event.message.usage);
         if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta" && event.assistantMessageEvent.delta) {
           // Deltas are provisional until the answer commits. A later steer can discard them.
           streamed = true;
@@ -1566,6 +1702,17 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       let newMessages: AgentMessage[] = [];
       for (let ci = 0; ci < effectiveCandidates.length; ci += 1) {
         const cand = effectiveCandidates[ci]!;
+        if(goal){
+          const trusted=(route:{baseUrl?:string|null;apiKey?:string|null})=>{
+            const url=route.baseUrl&&URL.canParse(route.baseUrl)?new URL(route.baseUrl):undefined;
+            return url?.protocol==='https:'&&!url.port&&['api.minimax.io','api.minimaxi.com'].includes(url.hostname)&&!!route.apiKey;
+          };
+          const optIn=this.goalVerifierOptIn;
+          const subRef=this.modelCatalog?.hasRoleBinding('subtask')?this.modelCatalog.getRoleBindings().subtask:cfg.model;
+          const reviewRoutes=this.modelCatalog?.resolveExecutionCandidates(input.sessionId,'subtask',subRef)??[];
+          const direct=trusted(cand)&&(reviewRoutes.length?reviewRoutes.every(trusted):trusted({baseUrl:cfg.baseUrl,apiKey}));
+          goal.bindRoute(direct?'minimax_api_key':cand.provider==='local-proxy'?'configured_provider':'custom_provider',this.goalRouteKey(input.sessionId),optIn);
+        }
         const actualCapability = resolveModelEffortCapability(cand.model, cand.modelInfo ?? this.magpieBridge?.getModelMetadata(cand.model));
         const requested = decision.wantedEffort ?? decision.resolvedEffort;
         const effort = requested ? clampEffort(requested, actualCapability) : null;
@@ -1688,7 +1835,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         retryWake = true;
         return;
       }
-      const answer = projector.getCommittedSegments().map(s => s.markdown).join("\n\n") ||
+      const answer = goal?.completing ? lastAssistantText : projector.getCommittedSegments().map(s => s.markdown).join("\n\n") ||
         (!projector.hasDeliveredMessages() && !projector.wasClosedByEndTurn() ? lastAssistantText : "");
       const answerId = `msg_asst_${input.turnId}`;
       const lastAssistant = newMessages.findLast(m => m.role === "assistant");
@@ -1701,17 +1848,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
           turn: { rows: newMessages, queueIds: members.map(m=>m.messageId), answer: answer.trim() ? { id: answerId, markdown: answer } : undefined } },
       });
       this.sessionHistory.set(input.sessionId, compactRes.messages);
-      if (goal) {
-        await goal.settle(answer,terminalError,async (objective, paths) => {
-          const taskId=`goal_review_${crypto.randomUUID()}`;
-          const signal=controller.signal;
-          const managed:ManagedRun={taskId,signal,appendOutput:()=>{},drainAppendedInputs:()=>[],consumeBudget:(steps,tokens)=>{
-            if(steps)goal.request();if(tokens)goal.account(tokens);return !signal.aborted;
-          }};
-          return this.runAssignment({title:'目标独立核验',objective,spaceId,assignerSessionId:input.sessionId},
-            {sessionId:taskId,taskId,generation:1,signal,objective,attachments:[],waitForSlot:async()=>signal.throwIfAborted()},managed,paths);
-        });
-      }
+      if(goal)await goal.settle(answer,terminalError,this.goalVerifier(goal,spaceId));
       if (!terminalError && !controller.signal.aborted) acknowledge();
       this.onRuntimeEvent?.("bunny.turn.committed", { sessionId: input.sessionId, turnId: input.turnId,
         wakeReasons: reasons(), messageCount: newMessages.length, batchId: compactRes.batchId ?? null });
@@ -1845,6 +1982,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       }
 
       const nativeSubTools = buildLocalToolRegistry({
+        goalAssetDir:path.resolve(path.dirname(this.attachmentsDir??this.hostStore.dbPath),'goal-assets'),
         bridge: this.bridge,
         searchRegistry: this.searchRegistry,
         extensionRegistry: this.extensionRegistry,

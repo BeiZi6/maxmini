@@ -43,7 +43,7 @@ func runNativeV2(t *testing.T, scenario string) {
 	defer os.RemoveAll(dir)
 	const start = `import fs from 'node:fs';import path from 'node:path';
  import { createLocalRuntimeHostV2 } from './packages/maxmini-host/dist/packages/maxmini-host/src/runtime/local-runtime-host-v2.js';
- const dir=process.argv[1];const runtime=await createLocalRuntimeHostV2({host:'127.0.0.1',port:0,dataDir:dir,workspaceRoot:dir,minimaxHomeDir:dir,compatSkillDirs:[],env:{MAGPIE_CONFIG_DIR:dir},allowMagpieDefaultPortProbe:false,enableCronLoop:false,enableReportSweepLoop:false});
+ const dir=process.argv[1];const runtime=await createLocalRuntimeHostV2({host:'127.0.0.1',port:0,dataDir:dir,workspaceRoot:dir,minimaxHomeDir:dir,compatSkillDirs:[],env:{MAGPIE_CONFIG_DIR:dir,SUNNY_GOAL_VERIFICATION:'subagent'},allowMagpieDefaultPortProbe:false,enableCronLoop:false,enableReportSweepLoop:false});
  const {origin}=await runtime.start();const sessionId=runtime.bridge.mainSessionId;
  const file=path.join(dir,'native.txt');fs.writeFileSync(file,'abc');
  const library=process.argv[2]==='library';
@@ -185,6 +185,21 @@ func runNativeV2(t *testing.T, scenario string) {
 		click("暂停目标")
 		wait(1)
 		show("已暂停")
+		click("编辑目标")
+		show("修改目标")
+		file := filepath.Join(t.TempDir(), "criteria.txt")
+		if err := os.WriteFile(file, []byte("inspect native.txt"), 0600); err != nil { t.Fatal(err) }
+		a.addGoalFile(file)
+		wait(1)
+		show("criteria.txt")
+		click("保存目标")
+		wait(1)
+		show("资料 · criteria.txt")
+		click("编辑目标")
+		click("移除")
+		click("保存目标")
+		wait(1)
+		if len(a.goal.data.Resources) != 0 || a.goal.data.RequestsUsed != 1 { t.Fatal("asset edit changed accounting") }
 		click("继续目标")
 		wait(1)
 		awaitCount(2)

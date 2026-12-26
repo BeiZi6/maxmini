@@ -10,6 +10,7 @@
         "GET /healthz",
         "GET /api/v1/bunny/bootstrap",
         "GET /api/v1/bunny/workbench",
+        "POST /api/v1/bunny/sessions/:sessionId/goal/resources",
         "GET /api/v1/bunny/sessions/:sessionId/goal",
         "POST /api/v1/bunny/sessions/:sessionId/goal",
         "GET /api/v1/bunny/sessions/:sessionId/messages",
@@ -163,6 +164,12 @@
     }
   },
   "$defs": {
+    "goalMutation": {"type":"object","required":["action"],"properties":{
+      "action":{"enum":["set","edit","verify","pause","resume","limits","stop"]},
+      "objective":{"type":"string","maxLength":8000},"goalId":{"type":"string"},"revision":{"type":"integer"},
+      "resourceIds":{"type":"array","maxItems":12,"uniqueItems":true,"items":{"type":"string"}}
+    }},
+    "goalAccounting":{"type":"object","required":["version","workRequests","graceRequests","reservedRequests","unknownRequests","legacyRequests","usageIncomplete","byKind"]},
     "SpaceGovernanceRequest": {
       "description": "POST /spaces/governance/preview requires sourceSpaceId, always previews without committing or consuming operationId. Do not retry on a mutation path if unsupported. Echo space and context revisions when committing via POST /spaces/:id/govern.",
       "type": "object",

@@ -59,7 +59,8 @@ export function providerUsage(raw: unknown): UsageMetrics | null {
   const outputTokens = count(u.completion_tokens ?? u.output_tokens ?? u.candidatesTokenCount) + count(u.thoughtsTokenCount);
   const totalTokens = count(u.total_tokens ?? u.totalTokenCount) || inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
   if (!totalTokens) return null;
-  return { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, totalTokens, estimated: false };
+  return { inputTokens, outputTokens, cacheReadTokens, reasoningTokens, totalTokens, estimated: false,
+    ...(typeof u.cache_creation_input_tokens === 'number' ? { cacheWriteTokens } : {}) };
 }
 
 export class ModelRequestError extends Error {}

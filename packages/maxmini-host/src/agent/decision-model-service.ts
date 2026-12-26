@@ -329,7 +329,7 @@ function createDefaultDecisionConfig(): DecisionModelConfig {
 }
 
 export interface DecideTurnEffortInput {
-  meter?: { signal: AbortSignal; request(): void; account(tokens:number): void };
+  meter?: { signal: AbortSignal; request(): void; account(tokens:number, usage?:{inputTokens:number;outputTokens:number;totalTokens:number}): void };
   sessionId: string;
   targetModel: string;
   preference: ThinkingEffortPreference;
@@ -718,7 +718,7 @@ export class DecisionModelService {
     const response = this.catalog?.hasRoleBinding("decision")
       ? await this.catalog.runAuxiliary("decision", c => requestModelText(fetchImpl, c, DECISION_SYSTEM_PROMPT, prompt, 48, signal))
       : await requestModelText(fetchImpl, { ...cfg, apiKey }, DECISION_SYSTEM_PROMPT, prompt, 48, signal);
-    if(response.usage)meter?.account(response.usage.totalTokens);
+    meter?.account(response.usage?.totalTokens ?? 0,response.usage ?? undefined);
     const rawContent = response.text;
     if (!rawContent) return null;
 

@@ -150,6 +150,7 @@ export class BunnyOrchestrator {
     const receipt: AssignmentDispatchReceipt = { taskId, sessionId, state: queuePosition ? "queued" : "running", generation: 1, queuePosition };
     // Persist an allowlist, not a runner closure or the parent's model credentials.
     const spec: AssignmentSpec = {
+      goalOwner:previous?.spec.goalOwner??input.goalOwner,
       requestId: input.requestId, assignerSessionId: input.assignerSessionId, spaceId: previous ? previous.spec.spaceId : input.spaceId,
       title: input.title, objective: input.objective, model: input.model, modelRef: input.modelRef, agentType: input.agentType,
       workspaceDir: input.workspaceDir, worktree: input.worktree, attachments: input.attachments, doneWhen: input.doneWhen,

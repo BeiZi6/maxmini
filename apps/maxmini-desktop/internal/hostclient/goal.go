@@ -5,7 +5,27 @@ import (
 	"net/url"
 )
 
+type GoalCounts struct{ Requests, Tokens int }
+type GoalAccounting struct {
+	WorkRequests, GraceRequests, ReservedRequests, UnknownRequests, LegacyRequests int
+	UsageIncomplete                                                                bool
+	ByKind                                                                         map[string]GoalCounts
+}
+type GoalTokens struct {
+	Input, Output, CacheRead, CacheWrite int
+	CacheWriteUnreported                 bool
+}
+
+func (c *Client) GoalResource(ctx context.Context, sid, localPath string) (MessageAttachment, error) {
+	return c.uploadTo(ctx, localPath, "/api/v1/bunny/sessions/"+url.PathEscape(sid)+"/goal/resources")
+}
+
 type ThreadGoal struct {
+	Accounting                                           *GoalAccounting
+	TokenUsage                                           *GoalTokens
+	Resources                                            []MessageAttachment
+	VerificationMode, VerificationRoute                  string
+	Children                                             []struct{ ID, Kind, Status string }
 	GoalID                                               string `json:"goalId"`
 	Objective, Status, Phase, Reason, Review, Summary    string
 	Revision, Rounds, TokensUsed, RequestsUsed, ActiveMs int

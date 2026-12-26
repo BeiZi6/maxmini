@@ -81,6 +81,7 @@ export const HOST_CAPABILITIES: readonly string[] = [
   "workbench.hierarchy",
   "agent.live_harness",
   "agent.thread_goal",
+  "agent.thread_goal.resources.v1",
   "agent.bunny_coordinator",
   "search.pluggable_pi",
   "search.mcp_bridge",
@@ -1191,12 +1192,13 @@ export class MaxminiHostServer {
       if (method === "GET" && pathname === "/api/v1/host/files") {
         const rel = url.searchParams.get("dir") ?? "";
         const resolved = path.resolve(this.workspaceRoot, rel);
-        if (!resolved.startsWith(path.resolve(this.workspaceRoot))) {
+        const privateDir=path.resolve(this.dataDir??path.dirname(this.hostStore.dbPath),'goal-assets');
+        if (!withinRoots(resolved,[this.workspaceRoot]) || withinRoots(resolved,[privateDir]) || (fs.existsSync(resolved)&&withinRoots(fs.realpathSync(resolved),[privateDir]))) {
           this.sendJson(res, 403, { error: "path_outside_workspace" });
           return;
         }
         const entries = fs.existsSync(resolved)
-          ? fs.readdirSync(resolved, { withFileTypes: true }).map((e) => ({
+          ? fs.readdirSync(resolved, { withFileTypes: true }).filter(e=>!e.isSymbolicLink() && !withinRoots(path.join(resolved,e.name),[privateDir])).map((e) => ({
               name: e.name,
               kind: e.isDirectory() ? "dir" : "file",
             }))
@@ -1215,7 +1217,8 @@ export class MaxminiHostServer {
         const wsRoot = path.resolve(this.workspaceRoot);
         const attRoot = path.resolve(path.join(this.dataDir ?? path.dirname(this.hostStore.dbPath), "attachments"));
         const candidate = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(wsRoot, rawPath);
-        if (!withinRoots(candidate, [wsRoot, attRoot])) {
+        const privateAssets=path.resolve(this.dataDir??path.dirname(this.hostStore.dbPath),'goal-assets');
+        if (withinRoots(candidate,[privateAssets]) || (fs.existsSync(candidate)&&withinRoots(fs.realpathSync(candidate),[privateAssets])) || !withinRoots(candidate, [wsRoot, attRoot])) {
           this.sendJson(res, 403, { error: "path_outside_allowed_roots" });
           return;
         }
@@ -1241,7 +1244,10 @@ export class MaxminiHostServer {
       }
 
       // Real Attachment Upload & Retrieval (V3 · isolated <dataDir>/attachments/, max 20 MiB)
-      if (method === "POST" && pathname === "/api/v1/bunny/attachments") {
+      const resourceMatch=/^\/api\/v1\/bunny\/sessions\/([^/]+)\/goal\/resources$/.exec(pathname);
+      if (method === "POST" && (pathname === "/api/v1/bunny/attachments" || resourceMatch)) {
+        const owner=resourceMatch?decodeURIComponent(resourceMatch[1]!):undefined;
+        if(owner && owner!==this.bridge.mainSessionId && !this.hostStore.listChatSessions().some(s=>s.sessionId===owner))return this.sendJson(res,404,{error:'session_not_found'});
         const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
         const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
         let rawName = "attachment.bin";
@@ -1283,10 +1289,12 @@ export class MaxminiHostServer {
         }
         const isImage = mimeType.startsWith("image/") || [".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic"].includes(ext);
         const attachmentId = `att_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
-        const attDir = path.join(this.dataDir ?? path.dirname(this.hostStore.dbPath), "attachments");
+        const attDir = path.join(this.dataDir ?? path.dirname(this.hostStore.dbPath), owner ? 'goal-assets' : 'attachments');
         fs.mkdirSync(attDir, { recursive: true });
         const localPath = path.join(attDir, `${attachmentId}-${baseName}`);
-        fs.writeFileSync(localPath, fileBytes);
+        if(owner && fs.lstatSync(attDir).isSymbolicLink())return this.sendJson(res,403,{error:'invalid_asset_directory'});
+        if(owner && owner!==this.bridge.mainSessionId && !this.hostStore.listChatSessions().some(s=>s.sessionId===owner))return this.sendJson(res,404,{error:'session_not_found'});
+        fs.writeFileSync(localPath, fileBytes,{flag:'wx'});
         const record: MessageAttachmentRecord = {
           attachmentId,
           name: baseName,
@@ -1296,14 +1304,18 @@ export class MaxminiHostServer {
           isImage,
           uploadedAtMs: Date.now(),
         };
-        this.hostStore.saveAttachment(record);
-        this.sendJson(res, 201, record);
+        try{
+          if(owner)this.agentRuntime.goals.registerResource(owner,attachmentId,fileBytes,()=>this.hostStore.saveAttachment(record));
+          else this.hostStore.saveAttachment(record);
+        }catch(err){fs.rmSync(localPath,{force:true});throw err;}
+        this.sendJson(res, 201, owner ? {...record,localPath:''} : record);
         return;
       }
 
       const attGetMatch = /^\/api\/v1\/bunny\/attachments\/([^/]+)$/.exec(pathname);
       if (method === "GET" && attGetMatch) {
         const attId = decodeURIComponent(attGetMatch[1]!);
+        if(this.agentRuntime.goals.resourceOwner(attId))return this.sendJson(res,404,{error:'attachment_not_found'});
         const rec = this.hostStore.getAttachment(attId);
         if (!rec || !fs.existsSync(rec.localPath)) {
           this.sendJson(res, 404, { error: "attachment_not_found" });
@@ -1364,6 +1376,7 @@ export class MaxminiHostServer {
         }
         const ownedGoal = this.agentRuntime.goals.read(targetId);
         if (ownedGoal) this.agentRuntime.goals.change(targetId,{action:'stop',goalId:ownedGoal.goalId,revision:ownedGoal.revision});
+        this.agentRuntime.goals.retire(targetId);
         this.agentRuntime.abortSession(targetId);
         const deleted = this.hostStore.deleteChatSession(targetId);
         this.publishEvent("bunny.sessions.updated", { sessions: this.listSessionSummaries() });
@@ -1784,10 +1797,12 @@ export class MaxminiHostServer {
         }
         const goals = this.agentRuntime.goals;
         if (method === 'POST') {
-          const error = goals.change(sid, await this.readJsonBody(req));
+          const body=await this.readJsonBody(req);
+          if(sid!==this.bridge.mainSessionId&&!this.hostStore.listChatSessions().some(s=>s.sessionId===sid))return this.sendJson(res,404,{error:'session_not_found'});
+          const error = goals.change(sid, body);
           if (error) return this.sendJson(res,error === 'invalid_goal' ? 400 : 409,{error});
         }
-        return this.sendJson(res,200,{goal:goals.read(sid)});
+        return this.sendJson(res,200,{goal:goals.wire(sid)});
       }
       if (pathname === '/api/v1/bunny/memory/review') {
         if (method === 'POST') {
@@ -2583,7 +2598,7 @@ export class MaxminiHostServer {
           for (const raw of rawAtts) {
             const attId = typeof raw.attachmentId === "string" ? raw.attachmentId.trim() : "";
             if (attId) {
-              const found = this.hostStore.getAttachment(attId);
+              const found = !this.agentRuntime.goals.resourceOwner(attId) && this.hostStore.getAttachment(attId);
               if (found) {
                 resolvedAttachments.push(found);
                 continue;

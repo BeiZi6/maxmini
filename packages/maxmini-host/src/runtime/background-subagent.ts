@@ -18,6 +18,7 @@ export type ManagedTaskNamespace = "sub" | "bg";
 export type ManagedTaskStatus = "running" | "completed" | "failed" | "stopped" | "budget_exceeded";
 
 export interface ManagedSubagentTask {
+  goalOwner?:string;
   taskId: string;
   namespace: ManagedTaskNamespace;
   ownerSessionId: string;
@@ -152,6 +153,7 @@ export class BackgroundSubagentManager {
   }
 
   private start(namespace: ManagedTaskNamespace, input: {
+    goalOwner?:string;
     ownerSessionId: string; title: string; model?: string | null; writableRoot?: string | null; verification?: boolean;
     maxSteps?: number; maxTokens?: number; timeoutMs?: number; maxOutputChars?: number;
   }): { ok: true; entry: LiveTaskEntry } | Failure {
@@ -177,7 +179,7 @@ export class BackgroundSubagentManager {
     const now = this.nowFn();
     const entry = entryFor({
       taskId: `${namespace}_${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`,
-      namespace, ownerSessionId: input.ownerSessionId, title: input.title, status: "running",
+      namespace, ownerSessionId: input.ownerSessionId, title: input.title, status: "running", goalOwner:input.goalOwner,
       model: input.model ?? null, writableRoot: input.writableRoot ?? null, ...(input.verification ? { verification: true } : {}),
       maxSteps: command ? 1 : maxSteps, stepsUsed: command ? 1 : 0,
       maxTokens: command ? 0 : maxTokens, tokensUsed: 0, maxOutputChars, ...(timeoutMs === undefined ? {} : { timeoutMs }),
@@ -243,6 +245,7 @@ export class BackgroundSubagentManager {
   }
 
   spawnSubagent(input: {
+    goalOwner?:string;
     verification?: boolean;
     ownerSessionId: string;
     title: string;
@@ -296,6 +299,7 @@ export class BackgroundSubagentManager {
   }
 
   spawnBackgroundCommand(input: {
+    goalOwner?:string;
     ownerSessionId: string;
     command: string;
     cwd: string;

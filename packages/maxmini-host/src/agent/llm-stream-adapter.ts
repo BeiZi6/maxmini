@@ -378,7 +378,7 @@ function finalizeMessage(
       inputTokens,
       outputTokens,
       cacheReadTokens,
-      cacheWriteTokens,
+      ...(reportedUsage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
       reasoningTokens,
       totalTokens: Math.max(inputTokens + outputTokens, Math.round(reportedUsage.totalTokens ?? inputTokens + outputTokens)),
       estimated: false,
@@ -390,7 +390,6 @@ function finalizeMessage(
       inputTokens: estIn,
       outputTokens: estOut,
       cacheReadTokens: 0,
-      cacheWriteTokens: 0,
       totalTokens: estIn + estOut,
       estimated: true,
     };

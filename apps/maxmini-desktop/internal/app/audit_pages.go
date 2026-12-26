@@ -66,7 +66,7 @@ func (a *App) auditPage(page string) {
 		}})
 	case "goal":
 		a.OpenSettings(TabGoal)
-		a.goal = goalPanel{loaded: true, limits: [3]string{"12000", "24", "600"}, data: &hostclient.ThreadGoal{Objective: "复核交付目录，逐项检查文件和版本号", Status: "active", Phase: "verifying", Rounds: 2, TokensUsed: 3218, RequestsUsed: 7, ActiveMs: 48200, Summary: "已重新生成清单，正在比对文件。", Review: "上轮核验：缺少第二个文件的版本号。"}}
+		a.goal = goalPanel{loaded: true, limits: [3]string{"12000", "24", "600"}, data: &hostclient.ThreadGoal{Accounting: &hostclient.GoalAccounting{WorkRequests: 3, GraceRequests: 1, ByKind: map[string]hostclient.GoalCounts{"child": {Requests: 1}, "verifier": {Requests: 2}}}, TokenUsage: &hostclient.GoalTokens{Input: 2140, Output: 566, CacheRead: 512}, Resources: []hostclient.MessageAttachment{{Name: "发布清单.md"}}, Objective: "复核交付目录，逐项检查文件和版本号", Status: "active", Phase: "verifying", Rounds: 2, TokensUsed: 3218, RequestsUsed: 7, ActiveMs: 48200, Summary: "已重新生成清单，正在比对文件。", Review: "上轮核验：缺少第二个文件的版本号。"}}
 	case "memory":
 		a.OpenSettings(TabMemory)
 		a.memory = memoryPanel{data: &hostclient.MemorySnapshot{Enabled: true, Revision: 3, Pending: []hostclient.MemoryItem{{ID: "pending", Scope: "space", SpaceID: sp.SpaceID, SourceSessionID: a.activeSessionID, Title: "验收流程", Content: "发布前先复核原生窗口。"}}, Approved: []hostclient.MemoryItem{{ID: "saved", Scope: "session", SessionID: a.activeSessionID, SourceSessionID: a.activeSessionID, Title: "输出偏好", Content: "优先给出可复现的步骤和测试结果。"}}}}

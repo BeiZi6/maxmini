@@ -2,6 +2,7 @@ import type { AssignmentRecord, AssignmentState } from "../../../../protocol/typ
 import type { LocalBunnyRuntimeBridge } from "../runtime-bridge.js";
 
 export interface AssignmentSpec {
+  goalOwner?:string;
   requestId?: string;
   assignerSessionId: string;
   spaceId: string | null;

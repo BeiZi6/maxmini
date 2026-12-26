@@ -75,6 +75,9 @@ export interface BunnyToolFactoryDeps {
   orchestrator?: BunnyOrchestrator;
   worktreeService?: WorktreeExecutionService;
   subagentManager?: BackgroundSubagentManager;
+  goalOwner?:string;
+  goalAssetDir?:string;
+  onGoalCommand?:(id:string)=>void;
   onSpawnSubagent?: (input: { title: string; objective: string; verifyPaths?: string[]; model?: string; maxSteps?: number; maxTokens?: number; timeoutMs?: number }) => ReturnType<BackgroundSubagentManager["spawnSubagent"]>;
   onAsyncDelegateSubtask?: (req: AsyncDelegateRequest) => Promise<AssignmentDispatchReceipt>;
   onSubmitVerdict?: (verdict: { passed: boolean; notes: string; evidencePaths?: string[] }) => void;
@@ -128,6 +131,18 @@ function walkWorkspaceFiles(dir: string, out: string[], maxFiles = 500): void {
 }
 
 export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
+  const privateDir=deps.goalAssetDir;
+  const privatePath=(file:string)=>{
+    if(!privateDir)return false;
+    const rel=path.relative(privateDir,file);
+    return rel!=='..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  };
+  const safePath=(raw:string,read=false)=>{
+    const file=resolveWorkspacePath(deps.workspaceRoot,raw,read?deps.allowedReadRoots:[]);
+    if(privatePath(file) && !(read && deps.goalOwner && deps.allowedReadRoots?.includes(file)))throw Error('private_goal_resource');
+    if(read && deps.allowedReadRoots?.includes(file) && fs.lstatSync(file).isSymbolicLink())throw Error('invalid_read_root');
+    return file;
+  };
   const tools: AgentTool[] = [];
 
   if (!deps.isSubtask) {
@@ -276,7 +291,7 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
       required: ["path"],
     },
     execute: async (_toolCallId, params) => {
-      const resolved = resolveWorkspacePath(deps.workspaceRoot, String(params.path ?? ""), deps.allowedReadRoots ?? []);
+      const resolved = safePath(String(params.path ?? ""), true);
       if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
         return { content: [{ type: "text", text: `File not found: ${String(params.path)}` }], isError: true };
       }
@@ -313,7 +328,7 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
       required: ["path", "content"],
     },
     execute: async (_toolCallId, params) => {
-      const resolved = resolveWorkspacePath(deps.workspaceRoot, String(params.path ?? ""));
+      const resolved = safePath(String(params.path ?? ""));
       const content = String(params.content ?? "");
       fs.mkdirSync(path.dirname(resolved), { recursive: true });
       fs.writeFileSync(resolved, content, "utf8");
@@ -339,7 +354,7 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
       required: ["query"],
     },
     execute: async (_toolCallId, params) => {
-      const baseDir = resolveWorkspacePath(deps.workspaceRoot, String(params.dir ?? "."));
+      const baseDir = safePath(String(params.dir ?? "."));
       const query = String(params.query ?? "").trim();
       const mode = params.mode === "filename" ? "filename" : "content";
       const files: string[] = [];
@@ -348,6 +363,7 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
       const lowerQ = query.toLowerCase();
 
       for (const file of files) {
+        if(privatePath(file))continue;
         const rel = path.relative(deps.workspaceRoot, file).replace(/\\/g, "/");
         if (mode === "filename") {
           if (rel.toLowerCase().includes(lowerQ)) matches.push(rel);
@@ -400,7 +416,8 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
       const timeoutMs = Math.min(120_000, Math.max(1000, Number(params.timeout_ms ?? 30_000)));
       if (params.background === true) {
         if (!deps.subagentManager || deps.isSubtask || signal?.aborted) return { isError: true, content: [{ type: "text", text: "Background execution unavailable" }] };
-        const result = deps.subagentManager.spawnBackgroundCommand({ ownerSessionId: deps.sessionId, command, cwd: deps.workspaceRoot, timeoutMs });
+        const result = deps.subagentManager.spawnBackgroundCommand({ ownerSessionId: deps.sessionId, goalOwner:deps.goalOwner, command, cwd: deps.workspaceRoot, timeoutMs });
+        if(result.ok)deps.onGoalCommand?.(result.task.taskId);
         return { isError: !result.ok, content: [{ type: "text", text: JSON.stringify(result) }] };
       }
       const shellCmd = process.platform === "win32" ? "powershell.exe" : "/bin/sh";
@@ -767,7 +784,7 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
       required: ["path"],
     },
     execute: async (_toolCallId, params) => {
-      const resolved = resolveWorkspacePath(deps.workspaceRoot, String(params.path ?? ""));
+      const resolved = safePath(String(params.path ?? ""));
       const stat = fs.existsSync(resolved) ? fs.statSync(resolved) : null;
       if (!stat?.isFile()) return { content: [{ type: "text", text: "Artifact must be a readable file." }], isError: true };
       fs.accessSync(resolved, fs.constants.R_OK);

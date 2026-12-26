@@ -368,13 +368,46 @@
       "upstreamPath": "Sunny V2 adapter for the public MiniMax Code v0.8.5 thread-goal contract",
       "classification": "independent-implementation",
       "license": "Sunny; upstream MIT attribution in adjacent LICENSE",
-      "changes": "Single-owner SQLite scheduler and user revisions; independent read-only review required on all routes. No upstream database or service container copied.",
+      "changes": "Sunny V2 SQLite single-owner scheduler with classified request ledger, session-owned assets, inherited child budgets, consent and independent verification.",
       "dependencies": [
         "node:sqlite",
         "node:crypto",
-        "../vendor-upstream/minimax-code/goal/"
+        "node:fs",
+        "node:path",
+        "../vendor-upstream/minimax-code/goal/",
+        "./goal-ledger.js"
       ],
       "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts + packages/maxmini-host/src/http-ws-router.ts",
+      "tests": [
+        "packages/maxmini-host/test/v3-background-host.test.ts",
+        "apps/maxmini-desktop/internal/app/native_flow_test.go"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/goal/verification-policy.ts",
+      "upstreamPath": "packages/agent-modules/goal/src/verification/verification-policy.ts",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "classification": "adapted-port",
+      "sourceSha256": "ca9fefb602128e2b20055fd447a149e1bf22e8efc2b407b740153d7b06c28be2",
+      "changes": "Inline route union and adjust sibling types import; policy function unchanged.",
+      "dependencies": [
+        "./types.js"
+      ],
+      "productionCallsite": "packages/maxmini-host/src/agent/thread-goal.ts",
+      "tests": [
+        "packages/maxmini-host/test/v3-background-host.test.ts"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/agent/goal-ledger.ts",
+      "upstreamPath": "Sunny owner accounting based on public goal types and migration 0047",
+      "classification": "independent-implementation",
+      "license": "Sunny; upstream MIT attribution in adjacent LICENSE",
+      "changes": "Per-request rows embedded in atomic SQLite owner snapshot, local categories and hard cap on all requests.",
+      "dependencies": [
+        "node:crypto"
+      ],
+      "productionCallsite": "packages/maxmini-host/src/agent/thread-goal.ts",
       "tests": [
         "packages/maxmini-host/test/v3-background-host.test.ts",
         "apps/maxmini-desktop/internal/app/native_flow_test.go"
