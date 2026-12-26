@@ -128,6 +128,10 @@ async function runLoop(
       }
 
       const assistantMsg = await streamAssistantResponse(currentContext, config, emit, streamFn, signal);
+      if (config.discardPreemptedResponse?.(assistantMsg) && !signal?.aborted) {
+        pendingMessages = (await config.getSteeringMessages?.()) ?? [];
+        continue;
+      }
       currentContext.messages.push(assistantMsg);
       newMessages.push(assistantMsg);
 
@@ -167,7 +171,7 @@ async function runLoop(
         return;
       }
 
-      pendingMessages = (await config.getSteeringMessages?.()) ?? [];
+      pendingMessages = turnIndex < maxTurns ? (await config.getSteeringMessages?.()) ?? [] : [];
     }
 
     const followUps = (await config.getFollowUpMessages?.()) ?? [];

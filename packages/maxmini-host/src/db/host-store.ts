@@ -281,6 +281,13 @@ export class MaxminiHostStore {
       );
       CREATE INDEX IF NOT EXISTS idx_persisted_messages_session ON maxmini_persisted_messages(session_id, created_at_ms);
 
+      CREATE TABLE IF NOT EXISTS maxmini_history_turns (
+        session_id TEXT NOT NULL, turn_id TEXT NOT NULL, rows_json TEXT NOT NULL,
+        PRIMARY KEY(session_id,turn_id)
+      );
+      CREATE TABLE IF NOT EXISTS maxmini_session_history (
+        session_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, messages_json TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS maxmini_turn_queue (
         message_id TEXT PRIMARY KEY,
         client_msg_id TEXT UNIQUE NOT NULL,
@@ -349,7 +356,34 @@ export class MaxminiHostStore {
         result_json TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS maxmini_turn_audits (
+        audit_id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        requested_ref TEXT NOT NULL,
+        resolved_ref TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        base_url TEXT,
+        api_format TEXT NOT NULL,
+        requested_effort TEXT NOT NULL,
+        resolved_effort TEXT,
+        config_version INTEGER NOT NULL DEFAULT 1,
+        created_at_ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_turn_audits_session ON maxmini_turn_audits(session_id, created_at_ms DESC);
+
+      CREATE TABLE IF NOT EXISTS maxmini_pending_questionnaires (
+        request_id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL
+      );
     `);
+    const queueCols = this.db.prepare("PRAGMA table_info(maxmini_turn_queue)").all();
+    if (!queueCols.some(c => c.name === "turn_id")) this.db.exec("ALTER TABLE maxmini_turn_queue ADD COLUMN turn_id TEXT");
     const usageCols = this.db.prepare("PRAGMA table_info(usage_events)").all() as Array<{ name: string }>;
     if (!usageCols.some((c) => c.name === "reasoning_tokens")) {
       this.db.exec("ALTER TABLE usage_events ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;");
@@ -1248,7 +1282,7 @@ export class MaxminiHostStore {
   }
 
   listPersistedMessages(sessionId: string): Array<{ id: string; sessionId: string; turnId: string; role: "user" | "assistant"; stewardName?: string; markdown: string; attachments?: Array<{ attachmentId?: string; name: string; localPath?: string; path?: string; mimeType?: string; sizeBytes?: number; isImage?: boolean }>; createdAtMs: number }> {
-    const rows = this.db.prepare(`SELECT * FROM maxmini_persisted_messages WHERE session_id = ? ORDER BY created_at_ms ASC`).all(sessionId) as Array<Record<string, unknown>>;
+    const rows = this.db.prepare(`SELECT * FROM maxmini_persisted_messages WHERE session_id = ? ORDER BY created_at_ms ASC, rowid ASC`).all(sessionId) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: String(r.id),
       sessionId: String(r.session_id),
@@ -1261,14 +1295,73 @@ export class MaxminiHostStore {
     }));
   }
 
+  reportReceiptState(sessionId: string, clientMsgId: string) {
+    const row = this.db.prepare(`SELECT consumed_at_ms FROM maxmini_turn_queue WHERE session_id=? AND client_msg_id=? AND origin='task_report'`).get(sessionId, clientMsgId);
+    if (!row || row.consumed_at_ms === 0) return 'retry';
+    return row.consumed_at_ms == null ? 'pending' : 'received';
+  }
+
+  prepareReportReceipt(sessionId: string, clientMsgId: string): boolean {
+    const row = this.db.prepare(`SELECT consumed_at_ms FROM maxmini_turn_queue WHERE session_id=? AND client_msg_id=? AND origin='task_report'`).get(sessionId, clientMsgId);
+    if (row?.consumed_at_ms === 0) {
+      // A failed, side-effect-free attempt waits here until the report sweep grants another try.
+      this.db.prepare(`UPDATE maxmini_turn_queue SET consumed_at_ms=NULL, claimed_by=NULL WHERE session_id=? AND client_msg_id=? AND origin='task_report' AND consumed_at_ms=0`).run(sessionId, clientMsgId);
+    }
+    return Number(row?.consumed_at_ms) > 0;
+  }
+
+  hasBackgroundReceipt(sessionId: string, clientMsgId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM maxmini_turn_queue WHERE session_id=? AND client_msg_id=? AND origin='background_task'")
+      .get(sessionId, clientMsgId);
+  }
+
+  pendingQueueSessions(): string[] {
+    return this.db.prepare("SELECT DISTINCT session_id FROM maxmini_turn_queue WHERE consumed_at_ms IS NULL").all().map(r => String(r.session_id));
+  }
+
+  readSessionHistory<T>(sessionId: string): T[] | undefined {
+    const row = this.db.prepare("SELECT messages_json FROM maxmini_session_history WHERE session_id = ?").get(sessionId);
+    if (row) return JSON.parse(String(row.messages_json)) as T[];
+  }
+
+  messageTime(sessionId: string, id: string): number | undefined {
+    const row = this.db.prepare("SELECT created_at_ms FROM maxmini_persisted_messages WHERE session_id=? AND id=?").get(sessionId, id);
+    return row ? Number(row.created_at_ms) : undefined;
+  }
+
+  commitSessionHistory(sessionId: string, turnId: string, messages: unknown[], queueMessageId?: string,
+    turn?: { rows: unknown[]; queueIds?: string[]; answer?: { id: string; markdown: string } },
+    checkpoint?: import("../runtime/history-compaction.js").CompactionRecord): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare(`INSERT OR REPLACE INTO maxmini_session_history(session_id,turn_id,messages_json) VALUES(?,?,?)`)
+        .run(sessionId, turnId, JSON.stringify(messages));
+      if (checkpoint) {
+        const first = messages[0] as { historyCompaction?: { batchId?: string }; content?: unknown } | undefined;
+        if (checkpoint.sessionId !== sessionId || first?.historyCompaction?.batchId !== checkpoint.batchId || first.content !== checkpoint.summary) {
+          throw new Error("invalid_history_checkpoint");
+        }
+        this.setHostConfigValue(`compaction.latest.${sessionId}`, checkpoint);
+      }
+      if (turn?.answer) this.savePersistedMessage({ ...turn.answer, sessionId, turnId, role: "assistant", stewardName: "Sunny", createdAtMs: Date.now() });
+      if (turn) this.db.prepare("INSERT OR REPLACE INTO maxmini_history_turns VALUES(?,?,?)").run(sessionId, turnId, JSON.stringify(turn.rows));
+      if (queueMessageId) this.markTurnQueueConsumed(queueMessageId);
+      for (const id of turn?.queueIds ?? []) this.markTurnQueueConsumed(id);
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
   enqueueDurableTurnMessage(item: Omit<QueuedTurnMessage, "seq">): QueuedTurnMessage {
     const existing = this.db.prepare(`SELECT * FROM maxmini_turn_queue WHERE client_msg_id = ?`).get(item.clientMsgId) as Record<string, unknown> | undefined;
-    if (existing) return this.mapQueuedTurnRow(existing);
+    if (existing) {
+      if (existing.session_id !== item.sessionId) throw new Error("client_message_session_conflict");
+      return this.mapQueuedTurnRow(existing);
+    }
     const maxRow = this.db.prepare(`SELECT COALESCE(MAX(seq), 0) AS max_seq FROM maxmini_turn_queue WHERE session_id = ?`).get(item.sessionId) as { max_seq: number };
     const seq = Number(maxRow?.max_seq ?? 0) + 1;
     this.db
-      .prepare(`INSERT INTO maxmini_turn_queue (message_id, client_msg_id, session_id, origin, mode, text, space_id, effort, attachments_json, seq, generation, claimed_by, consumed_at_ms, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(item.messageId, item.clientMsgId, item.sessionId, item.origin, item.mode, item.text, item.spaceId, item.effort ?? null, item.attachments ? JSON.stringify(item.attachments) : null, seq, item.generation, item.claimedBy, item.consumedAtMs, item.createdAtMs);
+      .prepare(`INSERT INTO maxmini_turn_queue (message_id, turn_id, client_msg_id, session_id, origin, mode, text, space_id, effort, attachments_json, seq, generation, claimed_by, consumed_at_ms, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(item.messageId, item.turnId ?? null, item.clientMsgId, item.sessionId, item.origin, item.mode, item.text, item.spaceId, item.effort ?? null, item.attachments ? JSON.stringify(item.attachments) : null, seq, item.generation, item.claimedBy, item.consumedAtMs, item.createdAtMs);
     return { ...item, seq };
   }
 
@@ -1277,12 +1370,17 @@ export class MaxminiHostStore {
     return rows.map((r) => this.mapQueuedTurnRow(r));
   }
 
-  claimNextQueuedTurnMessage(sessionId: string, claimerId: string): QueuedTurnMessage | null {
-    const row = this.db.prepare(`SELECT * FROM maxmini_turn_queue WHERE session_id = ? AND consumed_at_ms IS NULL AND claimed_by IS NULL ORDER BY seq ASC LIMIT 1`).get(sessionId) as Record<string, unknown> | undefined;
+  claimNextQueuedTurnMessage(sessionId: string, claimerId: string, deferred: string[] = []): QueuedTurnMessage | null {
+    const row = this.db.prepare(`SELECT * FROM maxmini_turn_queue WHERE session_id = ? AND consumed_at_ms IS NULL AND claimed_by IS NULL
+      AND message_id NOT IN (SELECT value FROM json_each(?)) ORDER BY seq ASC LIMIT 1`).get(sessionId, JSON.stringify(deferred)) as Record<string, unknown> | undefined;
     if (!row) return null;
     const msgId = String(row.message_id);
     this.db.prepare(`UPDATE maxmini_turn_queue SET claimed_by = ? WHERE message_id = ?`).run(claimerId, msgId);
     return { ...this.mapQueuedTurnRow(row), claimedBy: claimerId };
+  }
+
+  claimTurnMember(id: string, sessionId: string, lease: string): boolean {
+    return this.db.prepare(`UPDATE maxmini_turn_queue SET claimed_by=? WHERE message_id=? AND session_id=? AND claimed_by IS NULL AND consumed_at_ms IS NULL`).run(lease, id, sessionId).changes === 1;
   }
 
   releaseTurnQueueClaim(messageId: string): void {
@@ -1294,13 +1392,14 @@ export class MaxminiHostStore {
   }
 
   cancelQueuedTurnMessage(messageId: string): boolean {
-    const res = this.db.prepare(`DELETE FROM maxmini_turn_queue WHERE message_id = ? AND consumed_at_ms IS NULL`).run(messageId);
+    const res = this.db.prepare(`UPDATE maxmini_turn_queue SET consumed_at_ms = 0 WHERE message_id = ? AND consumed_at_ms IS NULL AND claimed_by IS NULL`).run(messageId);
     return Number(res.changes ?? 0) > 0;
   }
 
   private mapQueuedTurnRow(r: Record<string, unknown>): QueuedTurnMessage {
     return {
       messageId: String(r.message_id),
+      turnId: r.turn_id == null ? undefined : String(r.turn_id),
       clientMsgId: String(r.client_msg_id),
       sessionId: String(r.session_id),
       origin: String(r.origin) as QueuedTurnMessage["origin"],
@@ -1388,5 +1487,162 @@ export class MaxminiHostStore {
   saveGovernanceOp(operationId: string, opKind: string, sourceSpaceId: string, targetSpaceId: string | null, status: string, result: unknown, nowMs = Date.now()): void {
     this.db.prepare(`INSERT OR REPLACE INTO maxmini_governance_ops (operation_id, op_kind, source_space_id, target_space_id, status, result_json, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`)
       .run(operationId, opKind, sourceSpaceId, targetSpaceId, status, JSON.stringify(result), nowMs);
+  }
+
+  recordTurnModelAudit(audit: {
+    auditId: string;
+    sessionId: string;
+    turnId: string;
+    role: string;
+    requestedRef: string;
+    resolvedRef: string;
+    provider: string;
+    model: string;
+    baseUrl: string | null;
+    apiFormat: string;
+    requestedEffort: string;
+    resolvedEffort: string | null;
+    configVersion: number;
+    createdAtMs?: number;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO maxmini_turn_audits
+         (audit_id, session_id, turn_id, role, requested_ref, resolved_ref, provider, model, base_url, api_format, requested_effort, resolved_effort, config_version, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        audit.auditId,
+        audit.sessionId,
+        audit.turnId,
+        audit.role,
+        audit.requestedRef,
+        audit.resolvedRef,
+        audit.provider,
+        audit.model,
+        audit.baseUrl,
+        audit.apiFormat,
+        audit.requestedEffort,
+        audit.resolvedEffort,
+        audit.configVersion,
+        audit.createdAtMs ?? Date.now()
+      );
+  }
+
+  listTurnModelAudits(sessionId?: string, limit = 50): Array<{
+    auditId: string;
+    sessionId: string;
+    turnId: string;
+    role: string;
+    requestedRef: string;
+    resolvedRef: string;
+    provider: string;
+    model: string;
+    baseUrl: string | null;
+    apiFormat: string;
+    requestedEffort: string;
+    resolvedEffort: string | null;
+    configVersion: number;
+    createdAtMs: number;
+  }> {
+    const lim = Math.max(1, Math.min(200, limit));
+    const rows = (sessionId
+      ? this.db.prepare(`SELECT * FROM maxmini_turn_audits WHERE session_id = ? ORDER BY created_at_ms DESC LIMIT ?`).all(sessionId, lim)
+      : this.db.prepare(`SELECT * FROM maxmini_turn_audits ORDER BY created_at_ms DESC LIMIT ?`).all(lim)) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      auditId: String(r.audit_id),
+      sessionId: String(r.session_id),
+      turnId: String(r.turn_id),
+      role: String(r.role),
+      requestedRef: String(r.requested_ref),
+      resolvedRef: String(r.resolved_ref),
+      provider: String(r.provider),
+      model: String(r.model),
+      baseUrl: r.base_url == null ? null : String(r.base_url),
+      apiFormat: String(r.api_format),
+      requestedEffort: String(r.requested_effort),
+      resolvedEffort: r.resolved_effort == null ? null : String(r.resolved_effort),
+      configVersion: Number(r.config_version ?? 1),
+      createdAtMs: Number(r.created_at_ms),
+    }));
+  }
+
+  savePendingQuestionnaire(requestId: string, sessionId: string, payload: unknown, createdAtMs = Date.now()): void {
+    this.db
+      .prepare(`INSERT OR REPLACE INTO maxmini_pending_questionnaires (request_id, session_id, payload_json, created_at_ms) VALUES (?, ?, ?, ?)`)
+      .run(requestId, sessionId, JSON.stringify(payload), createdAtMs);
+  }
+
+  deletePendingQuestionnaire(requestId: string): void {
+    this.db.prepare(`DELETE FROM maxmini_pending_questionnaires WHERE request_id = ?`).run(requestId);
+  }
+
+  listPersistedPendingQuestionnaires<T = Record<string, unknown>>(): T[] {
+    const rows = this.db
+      .prepare(`SELECT payload_json FROM maxmini_pending_questionnaires ORDER BY created_at_ms ASC`)
+      .all() as Array<{ payload_json: string }>;
+    return rows.map((r) => JSON.parse(String(r.payload_json)) as T);
+  }
+
+  updateQueuedTurnMessage(messageId: string, patch: { text?: string; mode?: "preempt" | "next_turn" }): boolean {
+    const row = this.db
+      .prepare(`SELECT text, mode, claimed_by, consumed_at_ms FROM maxmini_turn_queue WHERE message_id = ?`)
+      .get(messageId) as Record<string, unknown> | undefined;
+    if (!row || row.claimed_by != null || row.consumed_at_ms != null) return false;
+    const nextText = patch.text !== undefined ? patch.text : String(row.text);
+    const nextMode = patch.mode !== undefined ? patch.mode : String(row.mode);
+    const res = this.db
+      .prepare(`UPDATE maxmini_turn_queue SET text = ?, mode = ? WHERE message_id = ? AND claimed_by IS NULL AND consumed_at_ms IS NULL`)
+      .run(nextText, nextMode, messageId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  releaseAllStaleQueueClaims(): number {
+    const res = this.db
+      .prepare(`UPDATE maxmini_turn_queue SET claimed_by = NULL WHERE consumed_at_ms IS NULL AND claimed_by IS NOT NULL`)
+      .run();
+    return Number(res.changes ?? 0);
+  }
+
+  forkSessionMessages(sourceSessionId: string, newSessionId: string, upToMessageId?: string): number {
+    const msgs = this.listPersistedMessages(sourceSessionId);
+    const end = upToMessageId === undefined ? msgs.length : msgs.findIndex(m => m.id === upToMessageId) + 1;
+    if (upToMessageId !== undefined && !end) throw new Error("invalid_fork_boundary");
+    const slice = msgs.slice(0, end);
+    const ids = new Map(slice.map(m => [m.id, `fork_${newSessionId}_${m.id}`]));
+    type Row = { role: string; messageId?: string; historyCompaction?: unknown };
+    const history: Row[] = [];
+    const archived = this.db.prepare("SELECT rows_json FROM maxmini_history_turns WHERE session_id=? AND turn_id=?");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const m of slice) {
+        const id = ids.get(m.id)!;
+        this.savePersistedMessage({ ...m, id, sessionId: newSessionId });
+        const record = archived.get(sourceSessionId, m.turnId);
+        const rows: Row[] = record ? JSON.parse(String(record.rows_json)) : [];
+        const match = rows.find(row => row.messageId === m.id && row.role === m.role);
+        if (!match) continue;
+        // Only the visible user prompt crosses a user boundary. A completed answer
+        // also admits its tool rounds; never copy a parent checkpoint or internal wake.
+        const part = m.role === "user" ? [match] : rows.filter(row => row.role !== "user" && !row.historyCompaction);
+        history.push(...part.map(row => ({ ...row, messageId: row.messageId ? ids.get(row.messageId) : undefined })));
+      }
+      // Legacy displays lack reliable links. Let the runtime rebuild the whole prefix
+      // from its own display and attachment records instead of guessing by timestamp.
+      if (slice.length && new Set(history.map(r => r.messageId).filter(Boolean)).size === slice.length) {
+        this.db.prepare("INSERT INTO maxmini_session_history VALUES(?,?,?)").run(newSessionId, slice.at(-1)!.turnId, JSON.stringify(history));
+        for (const turnId of new Set(slice.map(m => m.turnId))) {
+          const row = archived.get(sourceSessionId, turnId);
+          if (!row) continue;
+          const full: Row[] = JSON.parse(String(row.rows_json));
+          const hasAnswer = slice.some(m => m.turnId === turnId && m.role === "assistant");
+          const copy = full.filter(m => m.role === "user" ? m.messageId && ids.has(m.messageId) : hasAnswer)
+            .map(m => ({ ...m, messageId: m.messageId ? ids.get(m.messageId) : undefined }));
+          this.db.prepare("INSERT INTO maxmini_history_turns VALUES(?,?,?)").run(newSessionId, turnId, JSON.stringify(copy));
+        }
+      }
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    return slice.length;
   }
 }

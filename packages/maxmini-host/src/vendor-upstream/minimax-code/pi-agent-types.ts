@@ -197,6 +197,7 @@ export interface AgentLoopConfig {
   convertToLlm?: (messages: AgentMessage[]) => LlmMessage[] | Promise<LlmMessage[]>;
   transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
   getSteeringMessages?: () => Promise<AgentMessage[]>;
+  discardPreemptedResponse?: (message: AssistantMessage) => boolean;
   getFollowUpMessages?: () => Promise<AgentMessage[]>;
   beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
   onToolExecutionStart?: (context: BeforeToolCallContext) => void;
