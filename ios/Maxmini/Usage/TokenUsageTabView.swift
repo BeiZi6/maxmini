@@ -55,6 +55,27 @@ struct TokenUsageTabView: View {
             ?? SessionContextFillDTO(sessionId: store.mainSessionId, usedTokens: 0, limitTokens: 0, fillPercent: 0)
     }
 
+    private func windowButton(_ index: Int, title: String) -> some View {
+        let selected = selectedWindow == index
+        let weight: Font.Weight = selected ? .semibold : .medium
+        let foreground: Color = selected ? .white : Color.white.opacity(0.55)
+        let background: Color = selected ? Color.white.opacity(0.14) : .clear
+        return Button {
+            guard selectedWindow != index else { return }
+            SunnyHaptics.crystallineTick()
+            selectedWindow = index
+            pulseToken &+= 1
+        } label: {
+            Text(title)
+                .font(.caption2.weight(weight))
+                .foregroundStyle(foreground)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(background, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -66,25 +87,9 @@ struct TokenUsageTabView: View {
                                 .foregroundStyle(Color.white.opacity(0.68))
                             Spacer()
                             HStack(spacing: 2) {
-                                ForEach([(0, "今日"), (1, "本周"), (2, "30天")], id: \.0) { idx, lbl in
-                                    Button {
-                                        guard selectedWindow != idx else { return }
-                                        SunnyHaptics.crystallineTick()
-                                        selectedWindow = idx
-                                        pulseToken &+= 1
-                                    } label: {
-                                        Text(lbl)
-                                            .font(.caption2.weight(selectedWindow == idx ? .semibold : .medium))
-                                            .foregroundStyle(selectedWindow == idx ? Color.white : Color.white.opacity(0.55))
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .background(
-                                                selectedWindow == idx ? Color.white.opacity(0.14) : Color.clear,
-                                                in: Capsule()
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                }
+                                windowButton(0, title: "今日")
+                                windowButton(1, title: "本周")
+                                windowButton(2, title: "30天")
                             }
                             .padding(2)
                             .background(Color.white.opacity(0.06), in: Capsule())
