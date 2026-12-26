@@ -205,6 +205,26 @@ final class SunnyNotificationManager: NSObject, UNUserNotificationCenterDelegate
         }
     }
 
+    // Resolve the non-Sendable SDK handle in the same async context as its use.
+    private nonisolated static func updateActivity(
+        id: String, state: SunnyTaskActivityAttributes.ContentState, staleDate: Date
+    ) async {
+        guard let activity = Activity<SunnyTaskActivityAttributes>.activities.first(where: { $0.id == id }) else { return }
+        await activity.update(ActivityContent(state: state, staleDate: staleDate))
+    }
+
+    private nonisolated static func endActivity(
+        id: String, state: SunnyTaskActivityAttributes.ContentState? = nil, completedAt: Date? = nil
+    ) async {
+        guard let activity = Activity<SunnyTaskActivityAttributes>.activities.first(where: { $0.id == id }) else { return }
+        let content = state.map { ActivityContent(state: $0, staleDate: completedAt?.addingTimeInterval(15)) }
+        if let completedAt {
+            await activity.end(content, dismissalPolicy: .after(completedAt.addingTimeInterval(10)))
+        } else {
+            await activity.end(content, dismissalPolicy: .immediate)
+        }
+    }
+
     func startOrUpdateLiveActivity(
         spaceId: String?,
         sessionId: String,
@@ -221,7 +241,8 @@ final class SunnyNotificationManager: NSObject, UNUserNotificationCenterDelegate
         if let existing = currentActivity,
            existing.attributes.sessionId != sessionId || existing.attributes.spaceId != spaceId {
             currentActivity = nil
-            Task { await existing.end(nil, dismissalPolicy: .immediate) }
+            let id = existing.id
+            Task { await Self.endActivity(id: id) }
         }
 
         let now = Date()
@@ -241,9 +262,8 @@ final class SunnyNotificationManager: NSObject, UNUserNotificationCenterDelegate
                 return
             }
             lastLiveActivityUpdateAt = now
-            Task {
-                await existing.update(content)
-            }
+            let id = existing.id
+            Task { await Self.updateActivity(id: id, state: state, staleDate: now.addingTimeInterval(180)) }
             return
         }
 
@@ -275,10 +295,8 @@ final class SunnyNotificationManager: NSObject, UNUserNotificationCenterDelegate
             effortBadge: effortBadge,
             updatedAt: now
         )
-        let finalContent = ActivityContent(state: state, staleDate: now.addingTimeInterval(15))
-        Task {
-            await existing.end(finalContent, dismissalPolicy: .after(now.addingTimeInterval(10)))
-        }
+        let id = existing.id
+        Task { await Self.endActivity(id: id, state: state, completedAt: now) }
     }
 
     func reconcileOrphanActivities(hasActiveWork: Bool) {
@@ -293,9 +311,8 @@ final class SunnyNotificationManager: NSObject, UNUserNotificationCenterDelegate
                     effortBadge: nil,
                     updatedAt: .now
                 )
-                Task {
-                    await act.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .immediate)
-                }
+                let id = act.id
+                Task { await Self.endActivity(id: id, state: state) }
             }
         }
         currentActivity = nil

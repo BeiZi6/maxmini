@@ -2,7 +2,8 @@ import Foundation
 import Observation
 import SwiftUI
 #if canImport(Translation)
-import Translation
+// The SDK session stays inside a single translationTask; never retain it or share it across jobs.
+@preconcurrency import Translation
 #endif
 
 @MainActor
@@ -187,10 +188,9 @@ final class SunnyNativeTranslator {
             }
 
             guard activeJob?.id == job.id, !Task.isCancelled else { return }
-            let requests = missing.map { idx, seg in
+            let responses = try await session.translations(from: missing.map { idx, seg in
                 TranslationSession.Request(sourceText: seg.maskedText, clientIdentifier: "\(idx)")
-            }
-            let responses = try await session.translations(from: requests)
+            })
             guard activeJob?.id == job.id, !Task.isCancelled else { return }
             var remaining = Set(missing.map { $0.offset })
             for resp in responses {
