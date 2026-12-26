@@ -5,7 +5,9 @@
  * timeout/abort handling, and environment-variable expansion without persisting secrets.
  */
 
+import { createHash } from "node:crypto";
 import type { PluginMcpServerSummary } from "../../../../protocol/types.js";
+import { matchesMcpSchema } from "./mcp-schema.js";
 import { GenericMcpClient, type McpToolInfo } from "../search/mcp-client.js";
 import type { AgentTool } from "../vendor-upstream/minimax-code/index.js";
 import { expandPluginPlaceholders } from "./path-safety.js";
@@ -34,11 +36,15 @@ interface ManagedServerState {
   status: "idle" | "ready" | "error" | "disabled";
   tools: Array<{ info: McpToolInfo; registeredName: string }>;
   lastError?: string;
-  discoveredOnce: boolean;
+  discovering?: Promise<void>;
 }
 
 function sanitizeToolSegment(raw: string): string {
   return raw.replace(/[^A-Za-z0-9_-]/g, "_");
+}
+
+function nameSuffix(raw: string): string {
+  return createHash("sha256").update(raw).digest("hex").slice(0, 12);
 }
 
 export class PluginMcpManager {
@@ -47,11 +53,17 @@ export class PluginMcpManager {
   private readonly workspaceRoot: string;
   private readonly fetchImpl?: typeof fetch;
   private globalEnabled = true;
+  private oauthTokenProvider?: (serverId: string, forceRefresh: boolean) => Promise<string | null>;
+  private dynamicTokens = new Map<string, string>();
 
   constructor(options: { workspaceRoot: string; env?: Record<string, string | undefined>; fetchImpl?: typeof fetch }) {
     this.workspaceRoot = options.workspaceRoot;
     this.env = options.env;
     this.fetchImpl = options.fetchImpl;
+  }
+
+  setOAuthTokenProvider(provider: (serverId: string, forceRefresh: boolean) => Promise<string | null>): void {
+    this.oauthTokenProvider = provider;
   }
 
   syncDefinitions(defs: Array<{ def: LoadedPluginMcpServerDef; enabled: boolean }>, globalEnabled: boolean): void {
@@ -69,31 +81,8 @@ export class PluginMcpManager {
     for (const { def, enabled } of defs) {
       const effectiveEnabled = globalEnabled && enabled;
       const existing = this.states.get(def.id);
-      const configChanged =
-        existing &&
-        (existing.def.transport !== def.transport ||
-          existing.def.command !== def.command ||
-          JSON.stringify(existing.def.args ?? []) !== JSON.stringify(def.args ?? []) ||
-          existing.def.url !== def.url ||
-          existing.def.timeoutMs !== def.timeoutMs ||
-          existing.def.pluginRoot !== def.pluginRoot);
-
-      if (existing && !configChanged) {
-        existing.def = def;
-        existing.enabled = effectiveEnabled;
-        if (!effectiveEnabled) {
-          existing.client?.dispose();
-          existing.client = null;
-          existing.status = "disabled";
-          existing.tools = [];
-          existing.discoveredOnce = false;
-          existing.lastError = undefined;
-        } else if (existing.status === "disabled") {
-          existing.status = "idle";
-        }
-        continue;
-      }
-
+      // Rescans construct fresh definitions, even if the command text is unchanged.
+      if (existing?.def === def && existing.enabled === effectiveEnabled) continue;
       existing?.client?.dispose();
       this.states.set(def.id, {
         def,
@@ -101,7 +90,6 @@ export class PluginMcpManager {
         client: null,
         status: effectiveEnabled ? "idle" : "disabled",
         tools: [],
-        discoveredOnce: false,
       });
     }
   }
@@ -139,108 +127,122 @@ export class PluginMcpManager {
       cwd: def.pluginRoot,
       env: expandedEnv,
       url: def.url ? expandPluginPlaceholders(def.url, vars) : undefined,
-      headers: expandedHeaders,
+      headers: (() => {
+        const tok = this.dynamicTokens.get(def.id);
+        if (!tok) return expandedHeaders;
+        return { ...(expandedHeaders ?? {}), Authorization: `Bearer ${tok}` };
+      })(),
       timeoutMs: def.timeoutMs,
       fetchImpl: this.fetchImpl,
     });
   }
 
-  private computeRegisteredToolName(def: LoadedPluginMcpServerDef, toolName: string): string {
-    // Check if another active plugin defines the same serverName
-    let duplicates = 0;
-    for (const st of this.states.values()) {
-      if (st.def.serverName === def.serverName) duplicates += 1;
+  private allowedServers(names?: string[]): Set<string> {
+    const allowed = new Set<string>();
+    const servers = [...this.states.values()];
+    for (const { def, enabled } of servers) {
+      if (!enabled) continue;
+      if (!names || names.includes(def.id) || (names.includes(def.serverName) &&
+          !servers.some(s => s.def.id !== def.id && s.def.serverName === def.serverName))) {
+        allowed.add(def.id);
+      }
     }
-    const safeServer = sanitizeToolSegment(def.serverName);
-    const safeTool = sanitizeToolSegment(toolName);
-    if (duplicates > 1) {
-      return `mcp__${sanitizeToolSegment(def.pluginName)}__${safeServer}__${safeTool}`;
+    return allowed;
+  }
+
+  private registeredTools(def: LoadedPluginMcpServerDef, infos: McpToolInfo[]): ManagedServerState["tools"] {
+    const server = sanitizeToolSegment(def.serverName);
+    const sameServer = [...this.states.values()].filter(s => sanitizeToolSegment(s.def.serverName) === server);
+    const plugin = sanitizeToolSegment(def.pluginName);
+    let prefix = sameServer.length === 1 ? server : `${plugin}__${server}`;
+    if (sameServer.some(s => s.def.id !== def.id && sanitizeToolSegment(s.def.pluginName) === plugin)) {
+      prefix += `_${nameSuffix(def.id)}`;
     }
-    return `mcp__${safeServer}__${safeTool}`;
+    // Keep literal tool names and disambiguate aliases independently of discovery order.
+    const segments = infos.map(info => sanitizeToolSegment(info.name));
+    const collisions = new Set<string>();
+    const used = new Set<string>();
+    for (const segment of segments) {
+      if (used.has(segment)) collisions.add(segment);
+      used.add(segment);
+    }
+    used.clear();
+    return infos.map((info, i) => {
+      let segment = segments[i]!;
+      if (collisions.has(segment) && segment !== info.name) segment += `_${nameSuffix(info.name)}`;
+      if (used.has(segment)) throw new Error(`Ambiguous MCP tool '${info.name}'.`);
+      used.add(segment);
+      return { info, registeredName: `mcp__${prefix}__${segment}` };
+    });
   }
 
   async discoverServer(serverId: string, signal?: AbortSignal, force = false): Promise<void> {
     const st = this.states.get(serverId);
-    if (!st || !st.enabled || !this.globalEnabled) return;
-    if (st.discoveredOnce && !force && st.status === "ready") return;
+    if (!st?.enabled || !this.globalEnabled || signal?.aborted) return;
+    if (!force && st.status === "ready" && st.client?.isRunning()) return;
+    if (!force && st.discovering) return st.discovering;
 
-    try {
-      if (force && st.client) {
-        st.client.dispose();
-        st.client = null;
-      }
-      if (!st.client) {
-        st.client = this.buildClient(st.def);
-      }
-      const infos = await st.client.listTools(signal);
-      st.tools = infos.map((info) => ({
-        info,
-        registeredName: this.computeRegisteredToolName(st.def, info.name),
-      }));
+    st.client?.dispose();
+    st.status = "idle";
+    st.tools = [];
+    const client = st.client = this.buildClient(st.def);
+    st.discovering = client.listTools(signal).then(infos => {
+      if (st.client !== client || this.states.get(serverId) !== st) return;
+      st.tools = this.registeredTools(st.def, infos);
       st.status = "ready";
       st.lastError = undefined;
-      st.discoveredOnce = true;
-    } catch (err) {
+    }).catch(err => {
+      if (st.client !== client || this.states.get(serverId) !== st) return;
       st.status = "error";
       st.lastError = err instanceof Error ? err.message : String(err);
-      st.discoveredOnce = true;
-      st.tools = [];
-      // Clean up broken stdio child process on failure
-      st.client?.dispose();
-      st.client = null;
-    }
+      client.dispose();
+    }).finally(() => {
+      if (st.client === client) st.discovering = undefined;
+    });
+    return st.discovering;
   }
 
-  async ensureToolsDiscovered(signal?: AbortSignal, force = false): Promise<void> {
+  async ensureToolsDiscovered(signal?: AbortSignal, force = false, allowServers?: string[]): Promise<void> {
     if (!this.globalEnabled) return;
-    const ids = Array.from(this.states.values())
-      .filter((s) => s.enabled && (force || !s.discoveredOnce))
-      .map((s) => s.def.id);
-    await Promise.all(ids.map((id) => this.discoverServer(id, signal, force)));
+    const ids = this.allowedServers(allowServers);
+    await Promise.all([...ids].map(id => this.discoverServer(id, signal, force)));
   }
 
   getAgentTools(filter?: { allowServers?: string[]; disallowedTools?: string[] }): AgentTool[] {
     if (!this.globalEnabled) return [];
-    const allowSet = filter?.allowServers ? new Set(filter.allowServers) : null;
     const denySet = new Set(filter?.disallowedTools ?? []);
     const out: AgentTool[] = [];
 
-    for (const st of this.states.values()) {
-      if (!st.enabled || st.status !== "ready") continue;
-      if (allowSet && !allowSet.has(st.def.serverName) && !allowSet.has(st.def.id)) {
-        continue;
-      }
+    for (const id of this.allowedServers(filter?.allowServers)) {
+      const st = this.states.get(id)!;
+      const client = st.client;
+      if (st.status !== "ready" || !client?.isRunning()) continue;
+      const current = () => this.states.get(id) === st && st.client === client && client.isRunning();
       for (const item of st.tools) {
         if (denySet.has(item.registeredName) || denySet.has(item.info.name)) continue;
-        const schema = item.info.inputSchema;
-        const parameters = {
-          type: "object" as const,
-          properties:
-            schema && typeof schema === "object" && schema.properties && typeof schema.properties === "object"
-              ? (schema.properties as Record<string, Record<string, unknown>>)
-              : {},
-          ...(schema && Array.isArray(schema.required) ? { required: schema.required as string[] } : {}),
-        };
+        const schema = item.info.inputSchema ?? { type: "object" };
+        const parameters = structuredClone({ ...schema, type: "object", properties: schema.properties ?? {} }) as AgentTool["parameters"];
+        const destructive = item.info.annotations?.destructiveHint === true ||
+          /(?:^|[._-])(?:delete|remove|drop|destroy|erase|purge|wipe)(?:$|[._-])/i.test(item.info.name);
         out.push({
           name: item.registeredName,
           label: `${st.def.pluginName}:${st.def.serverName}/${item.info.name}`,
           description:
             item.info.description?.trim() ||
             `Plugin '${st.def.pluginName}' MCP tool '${item.info.name}' from server '${st.def.serverName}'.`,
-          riskLevel: "medium",
+          riskLevel: destructive ? "high" : "medium",
+          requiresApproval: true,
           parameters,
           execute: async (_toolCallId, params, signal) => {
-            if (!st.enabled || !this.globalEnabled) {
-              return {
-                content: [{ type: "text", text: `Plugin MCP server '${st.def.id}' is currently disabled.` }],
-                isError: true,
-              };
+            if (!current() || signal?.aborted) {
+              return { content: [{ type: "text", text: `MCP tool '${item.registeredName}' is stale or disabled.` }], isError: true };
             }
-            if (!st.client) {
-              st.client = this.buildClient(st.def);
+            if (!matchesMcpSchema(schema, params)) {
+              return { content: [{ type: "text", text: `Invalid input for MCP tool '${item.registeredName}'.` }], isError: true };
             }
             try {
-              const res = await st.client.callTool(item.info.name, params, signal);
+              const res = await client.callTool(item.info.name, params, signal);
+              if (!current()) throw new Error("MCP connection changed during execution.");
               const textParts: string[] = [];
               for (const block of res.content) {
                 if (block.type === "text" && typeof block.text === "string") {
@@ -265,7 +267,13 @@ export class PluginMcpManager {
               };
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err);
-              st.lastError = msg;
+              if (st.client === client) {
+                st.lastError = msg;
+                if (!client.isRunning()) {
+                  st.status = "error";
+                  st.tools = [];
+                }
+              }
               return {
                 content: [{ type: "text", text: `MCP tool '${item.registeredName}' failed: ${msg}` }],
                 isError: true,
@@ -309,12 +317,7 @@ export class PluginMcpManager {
   }
 
   dispose(): void {
-    for (const st of this.states.values()) {
-      st.client?.dispose();
-      st.client = null;
-      if (st.enabled) { 
-        st.status = "idle";
-      }
-    }
+    for (const st of this.states.values()) st.client?.dispose();
+    this.states.clear();
   }
 }

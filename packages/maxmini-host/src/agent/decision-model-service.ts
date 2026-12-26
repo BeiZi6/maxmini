@@ -1,12 +1,15 @@
+import type { ModelCatalogService } from "../models/model-catalog-service.js";
+import { requestModelText, publicUrl, redactMetadata } from "../models/model-wire.js";
 /**
  * DecisionModelService & Universal Model Effort Clamping (V3 · Spec Chapter 8).
  *
- * Clean-room original implementation inspired by multi-tier effort normalization,
+ * Sunny uses Magpie's MIT-licensed nearest-tier rule for multi-tier effort normalization,
  * wanted -> resolved model capability clamping, bounded decision latency budget,
  * and zero-blocking deterministic heuristic fallback.
  */
 
 import crypto from "node:crypto";
+import { nearestEffort } from "../vendor-upstream/magpie/effort.js";
 import type {
   AgentApiFormat,
   AgentModelProvider,
@@ -127,7 +130,12 @@ export function resolveModelEffortCapability(
   magpieInfo?: MagpieModelInfo | null
 ): ModelEffortCapability {
   if (magpieInfo) {
-    if (Array.isArray(magpieInfo.reasoningLevels) && magpieInfo.reasoningLevels.length > 0) {
+    if (Array.isArray(magpieInfo.reasoningLevels)) {
+      const levels = magpieInfo.reasoningLevels.map(level => level.trim().toLowerCase());
+      if (!levels.length) return { kind: "fixed_only", supportedEfforts: [], supportsEffortControl: false, defaultEffort: "auto" };
+      if (levels.includes("on") && levels.every(level => level === "on" || level === "off")) {
+        return { kind: "binary", supportedEfforts: ["off", "on"], supportsEffortControl: true, defaultEffort: "auto" };
+      }
       const normalized = new Set<ResolvedModelEffort>();
       for (const lvl of magpieInfo.reasoningLevels) {
         const n = normalizeResolvedEffort(lvl);
@@ -242,22 +250,8 @@ export function clampEffort(
 
   // Map "on" to medium if clamping onto a multi_tier model
   const target: ResolvedModelEffort = wanted === "on" ? "medium" : wanted;
-  const wantedIdx = ORDERED_MULTI_TIERS.indexOf(target);
-  if (wantedIdx < 0) return capability.supportedEfforts[0] ?? null;
-
-  let best = capability.supportedEfforts[0]!;
-  let bestDist = Number.POSITIVE_INFINITY;
-  for (const candidate of capability.supportedEfforts) {
-    const idx = ORDERED_MULTI_TIERS.indexOf(candidate);
-    if (idx < 0) continue;
-    const dist = Math.abs(idx - wantedIdx);
-    // On tie, prefer the slightly safer / lower inward tier or higher? Prefer closer inward; if equidistant pick higher for quality
-    if (dist < bestDist || (dist === bestDist && idx > ORDERED_MULTI_TIERS.indexOf(best))) {
-      bestDist = dist;
-      best = candidate;
-    }
-  }
-  return best;
+  const nearest = nearestEffort(target, capability.supportedEfforts);
+  return capability.supportedEfforts.find(t => t === nearest) ?? capability.supportedEfforts[0] ?? null;
 }
 
 export interface HeuristicEffortSignals {
@@ -378,6 +372,8 @@ const DECISION_SYSTEM_PROMPT = [
 ].join("\n");
 
 export class DecisionModelService {
+  private catalog?: ModelCatalogService;
+  attachModelCatalog(catalog: ModelCatalogService): void { this.catalog = catalog; }
   private readonly hostStore: MaxminiHostStore;
   private readonly env: Record<string, string | undefined>;
   private readonly fetchImpl: typeof fetch;
@@ -396,7 +392,8 @@ export class DecisionModelService {
     const saved = this.hostStore.getHostConfigValue(HOST_CONFIG_KEY) as Partial<DecisionModelConfig> | null;
     if (!saved || typeof saved !== "object") {
       const initial = createDefaultDecisionConfig();
-      this.hostStore.setHostConfigValue(HOST_CONFIG_KEY, initial, initial.updatedAtMs);
+      this.cache.clear();
+    this.hostStore.setHostConfigValue(HOST_CONFIG_KEY, initial, initial.updatedAtMs);
       return initial;
     }
     const defaults = createDefaultDecisionConfig();
@@ -459,6 +456,7 @@ export class DecisionModelService {
         next.baseUrl = null;
       } else if (typeof patch.baseUrl === "string") {
         const trimmed = patch.baseUrl.trim();
+        if (!publicUrl(trimmed)) throw new Error("Invalid or unsafe model endpoint");
         for (const pat of PLAINTEXT_SECRET_PATTERNS) {
           if (pat.test(trimmed)) throw new DecisionConfigError("baseUrl cannot contain plaintext secrets.");
         }
@@ -496,6 +494,7 @@ export class DecisionModelService {
     }
 
     this.hostStore.setHostConfigValue(HOST_CONFIG_KEY, next, next.updatedAtMs);
+    this.cache.clear();
     return next;
   }
 
@@ -599,7 +598,10 @@ export class DecisionModelService {
       .update(promptTrim.toLowerCase().replace(/\s+/g, " "))
       .digest("hex")
       .slice(0, 16);
-    const cacheKey = `${input.targetModel}|${promptHash}|${attachmentCount > 0 ? 1 : 0}|${toolCountInContext}`;
+    const cfg = this.getConfig();
+    const role = this.catalog?.getRoleBindings().decision;
+    const cacheKey = JSON.stringify([cfg.updatedAtMs, role, input.targetModel, capability.supportedEfforts,
+      promptHash, attachmentCount, toolCountInContext, historyTurns, lastTurnUsedTools, lastTurnHadError]);
     const cached = this.getCache(cacheKey);
     if (cached) {
       const resolved = clampEffort(cached.wanted, capability);
@@ -616,10 +618,10 @@ export class DecisionModelService {
     }
 
     // 4. Tier 2: Lightweight remote Decision model under strict timeout budget (default 650ms)
-    const cfg = this.getConfig();
+    const bound = this.catalog?.hasRoleBinding("decision");
     const rawKey = cfg.apiKeyEnvVar ? this.env[cfg.apiKeyEnvVar]?.trim() || "" : "";
     const keylessLocal = (cfg.provider === "local-proxy" || cfg.allowKeylessLocalBaseUrl) && isLoopbackUrl(cfg.baseUrl);
-    const canCallRemote = cfg.enabled && Boolean(cfg.model.trim()) && (Boolean(rawKey) || keylessLocal);
+    const canCallRemote = role !== "heuristic-local" && cfg.enabled && Boolean(cfg.model.trim()) && (bound || Boolean(rawKey) || keylessLocal);
 
     if (canCallRemote) {
       try {
@@ -647,7 +649,7 @@ export class DecisionModelService {
             this.onDecisionUsage({
               sessionId: input.sessionId,
               model: cfg.model,
-              provider: cfg.provider,
+              provider: this.catalog?.resolveExecutionCandidates("", "decision")[0]?.providerId ?? cfg.provider,
               inputTokens: remote.usage.inputTokens,
               outputTokens: remote.usage.outputTokens,
               latencyMs,
@@ -706,44 +708,12 @@ export class DecisionModelService {
     reason: string;
     usage?: { inputTokens: number; outputTokens: number; totalTokens: number };
   } | null> {
-    const base = (cfg.baseUrl?.trim() || "https://api.openai.com").replace(/\/+$/, "");
-    const endpoint = base.endsWith("/chat/completions")
-      ? base
-      : base.endsWith("/v1")
-        ? `${base}/chat/completions`
-        : `${base}/v1/chat/completions`;
-
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-    };
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`;
-    } else if (isLoopbackUrl(endpoint)) {
-      headers.Authorization = "Bearer magpie-local";
-    }
-
-    const resp = await this.fetchImpl(endpoint, {
-      method: "POST",
-      headers,
-      signal: AbortSignal.timeout(cfg.timeoutMs),
-      body: JSON.stringify({
-        model: cfg.model,
-        temperature: 0,
-        max_tokens: 48,
-        stream: false,
-        messages: [
-          { role: "system", content: DECISION_SYSTEM_PROMPT },
-          { role: "user", content: JSON.stringify(featurePack) },
-        ],
-      }),
-    });
-
-    if (!resp.ok) return null;
-    const json = (await resp.json()) as {
-      choices?: Array<{ message?: { content?: string | null } }>;
-      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
-    };
-    const rawContent = json.choices?.[0]?.message?.content?.trim() ?? "";
+    const signal = AbortSignal.timeout(cfg.timeoutMs);
+    const prompt = redactMetadata(JSON.stringify(featurePack));
+    const response = this.catalog?.hasRoleBinding("decision")
+      ? await this.catalog.runAuxiliary("decision", c => requestModelText(this.fetchImpl, c, DECISION_SYSTEM_PROMPT, prompt, 48, signal))
+      : await requestModelText(this.fetchImpl, { ...cfg, apiKey }, DECISION_SYSTEM_PROMPT, prompt, 48, signal);
+    const rawContent = response.text;
     if (!rawContent) return null;
 
     // Extract single JSON object cleanly even if wrapped in code fences
@@ -760,17 +730,10 @@ export class DecisionModelService {
     if (!wanted) return null;
     const reason =
       typeof parsed.reason === "string" && parsed.reason.trim()
-        ? parsed.reason.trim().slice(0, 24)
+        ? redactMetadata(parsed.reason.trim()).slice(0, 24)
         : "智能判定推理档位";
 
-    const inTok = Number(json.usage?.prompt_tokens ?? 0);
-    const outTok = Number(json.usage?.completion_tokens ?? 0);
-    const totTok = Number(json.usage?.total_tokens ?? inTok + outTok);
-    const usage =
-      inTok > 0 || outTok > 0 || totTok > 0
-        ? { inputTokens: inTok, outputTokens: outTok, totalTokens: totTok }
-        : undefined;
-
+    const usage = response.usage ?? undefined;
     return { wanted, reason, usage };
   }
 }

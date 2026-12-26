@@ -453,7 +453,7 @@ export class PluginHookRunner {
         if (res.exitCode === 2) {
           if (parsedJson) applyJson(parsedJson);
           const reason = outcome.blockReason || stderrTrimmed || `Blocked by plugin '${handler.pluginName}' ${event} hook.`;
-          if (event === "PreToolUse") {
+          if (event === "PreToolUse" || event === "PermissionRequest") {
             outcome.permissionDecision = "deny";
             outcome.blocked = true;
             outcome.permissionDecisionReason = reason;

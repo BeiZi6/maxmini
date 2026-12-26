@@ -131,6 +131,9 @@ if (fs.existsSync(caddyPath)) {
 function walk(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (SKIP_DIRS.has(entry.name)) continue;
+    // Local source checkouts and native audit build caches are not shipped.
+    const relativeDir = path.relative(repoRoot, path.join(dir, entry.name)).split(path.sep).join("/");
+    if (entry.isDirectory() && [".tmp/mcode", ".tmp/compare-magpie-7612/magpie-0.1.7612", ".ui-audit-v3/windows/run/go-build"].includes(relativeDir)) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       walk(full);

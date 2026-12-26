@@ -21,7 +21,7 @@ async function until(predicate: () => boolean, why: string) {
   for (let i = 0; i < 300; ++i) { if (predicate()) return; await delay(15); }
   assert.fail(why);
 }
-async function fixture(t: TestContext, serve: (body: Wire, res: http.ServerResponse) => void) {
+async function fixture(t: TestContext, serve: (body: Wire, res: http.ServerResponse) => void, originReceipts?: import("../src/runtime/local-runtime-host-v2.js").LocalRuntimeHostV2Options["originReceipts"]) {
   const base = path.resolve(".tmp");
   fs.mkdirSync(base, { recursive: true });
   const root = fs.mkdtempSync(path.join(base, "sub-host-"));
@@ -34,7 +34,7 @@ async function fixture(t: TestContext, serve: (body: Wire, res: http.ServerRespo
   const addr = llm.address();
   assert.ok(addr && typeof addr !== "string");
   const baseUrl = `http://127.0.0.1:${addr.port}/v1`;
-  const config = { dataDir: root, workspaceRoot: path.join(root, "work"), host: "127.0.0.1", port: 0, env: {},
+  const config = { originReceipts, dataDir: root, workspaceRoot: path.join(root, "work"), host: "127.0.0.1", port: 0, env: {},
     minimaxHomeDir: path.join(root, "empty"), compatSkillDirs: [], enableCronLoop: false, enableReportSweepLoop: false };
   fs.mkdirSync(config.workspaceRoot);
   let host: LocalRuntimeHostV2;
@@ -377,9 +377,10 @@ test("12: seven wake sources arriving together keep provenance and exactly one d
   const queue=()=>origins.map(origin=>f.host.harness.admitQueuedTurn({sessionId,origin,mode:"next_turn",turnId:`t_${origin}`,clientMsgId:`w_${origin}`,text:`body-${origin}`}));
   assert.deepEqual(queue().map(r=>r.steerOutcome),["merged",...Array(6).fill("waited")]);
   queue();
-  await until(()=>sent.length===7 && !f.host.harness.isSessionBusy(sessionId),"wake lost");
-  assert.deepEqual(sent.map(r=>r.messages.at(-1)?.content),origins.map(o=>`body-${o}`));
-  for(const [i,origin] of origins.entries()) assert.ok(String(sent[i]?.messages[0]?.content).includes(`Wake reason: ${origin}`));
+  await until(()=>sent.length>0 && !f.host.harness.isSessionBusy(sessionId),"wake lost");
+  assert.equal(sent.length,1);
+  assert.deepEqual(sent[0]!.messages.slice(-7).map(m=>m.content),origins.map(o=>`body-${o}`));
+  assert.ok(String(sent[0]!.messages[0]?.content).includes(`Wake reason: ${origins.join(' ')}`));
   assert.deepEqual(queue().map(r=>r.steerOutcome),Array(7).fill("turn_ended"));
   assert.equal(f.host.hostStore.listPendingTurnQueue(sessionId).length,0);
 });
@@ -405,4 +406,60 @@ test("09/12: empty HTTP 200 report response before output must stay pending, ret
   await f.host.stop(); await f.start();
   assert.equal(calls,2);
   assert.equal(f.host.hostStore.listPersistedMessages(sid).filter(m=>m.markdown==="report received").length,1);
+});
+
+test('12: preemption resends the same root turn with both steers, no duplicated user inputs', async t=>{
+  const calls: Wire[]=[];
+  const f=await fixture(t,(body,res)=>{ calls.push(body); if(calls.length>1) reply(res,'done'); });
+  await f.start();f.configure();
+  const sessionId=f.host.bridge.mainSessionId;
+  const send=(id:string)=>f.host.harness.admitQueuedTurn({sessionId,text:id,clientMsgId:id,turnId:id});
+  const first=send('start');
+  await until(()=>calls.length===1,'first request');
+  assert.equal(send('edit1').steerOutcome,'preempted');
+  assert.equal(send('edit2').steerOutcome,'merged');
+  await first.receipt.completion;
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[1]!.messages.slice(-3).map(m=>m.content),['start','edit1','edit2']);
+  assert.equal(f.host.hostStore.listPendingTurnQueue(sessionId).length,0);
+  assert.equal(f.host.hostStore.listPersistedMessages(sessionId).at(-1)?.turnId,'start');
+});
+
+test('09: queued report sweeps do not exhaust the six delivery attempts',async t=>{
+  let held:http.ServerResponse|undefined;
+  const f=await fixture(t,(_,res)=>{held=res});
+  await f.start();f.configure();
+  const sid=f.host.bridge.mainSessionId;
+  const orch=f.host.orchestrator;
+  orch.setReviewer(async()=>({verdict:'partial',revision:1,source:'verifier',evidence:[]}));
+  const {sessionId}=orch.dispatchAsync({assignerSessionId:sid,spaceId:null,title:'queued',objective:'report',reportBack:true,runFn:async()=>({finalText:'ready'})});
+  await until(()=>!!held,'report missing');
+  let calls=0;
+  for(let i=0;i<8;i++) orch.sweepReports(()=>{calls++;return false});
+  assert.equal(calls,0);
+  const report=orch.getAssignmentFacts(sessionId)!.report!;
+  assert.equal(report.attempts,1);
+  assert.equal(orch.retryReport(sessionId,report.reportId).ok,false);
+  reply(held!,'ok');
+  await until(()=>!!orch.getAssignmentFacts(sessionId)?.report?.delivered,'not confirmed');
+});
+
+test('09: wrong original channel receipt cannot settle a report; same delivery key survives restart',async t=>{
+  let calls=0;
+  const keys=new Set<string>();
+  const f=await fixture(t,()=>assert.fail('unexpected model'),new Map([['IM:isolated',input=>{
+    calls++; keys.add(input.key);
+    return {...input,channel:calls===1?'IM:other':input.channel,accepted:true};
+  }]]));
+  await f.start();
+  const owner=f.host.bridge.mainSessionId;
+  const orch=f.host.orchestrator;
+  orch.setReviewer(async()=>({verdict:'partial',revision:1,source:'verifier',evidence:[]}));
+  const {sessionId}=orch.dispatchAsync({assignerSessionId:owner,spaceId:null,title:'receipt',objective:'read',originChannel:'IM:isolated',reportBack:true,runFn:async()=>({finalText:'ready'})});
+  await until(()=>calls===1,'not delivered');
+  assert.equal(orch.getAssignmentFacts(sessionId)?.report?.delivered,false);
+  await f.host.stop();await f.start();
+  assert.equal(f.host.orchestrator.getAssignmentFacts(sessionId)?.report?.delivered,true);
+  await f.host.stop();await f.start();
+  assert.equal(calls,2);assert.equal(keys.size,1);
 });

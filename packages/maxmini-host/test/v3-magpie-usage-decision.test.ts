@@ -71,6 +71,17 @@ async function startMockMagpieGateway(): Promise<{
       return;
     }
 
+    if (req.method === "POST" && req.url === "/mcp/magpie/web-search") {
+      if (parsedBody.method === "notifications/initialized") { res.writeHead(202).end(); return; }
+      const result = parsedBody.method === "initialize" ? { protocolVersion: "2024-11-05", capabilities: { tools: {} } }
+        : parsedBody.method === "tools/list" ? { tools: [{ name: "web_search", inputSchema: {
+            type: "object", properties: { query: { type: "string" } }, required: ["query"],
+          } }] } : null;
+      res.writeHead(result ? 200 : 403, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: parsedBody.id, result }));
+      return;
+    }
+
     if (req.method === "POST" && req.url === "/v1/chat/completions") {
       requests.push({ url: req.url, body: parsedBody, auth: req.headers.authorization });
       const sys = ((parsedBody.messages as Array<{ role: string; content: string }>) ?? []).find(
@@ -427,7 +438,9 @@ test("V3 End-to-End Host Server: zero presets, Magpie probe, effort_decided + th
       windows: { today: { totalTokens: number; turns: number } };
       byModel: Array<{ model: string; totalTokens: number }>;
     };
-    assert.equal(usage.sessionContext.usedTokens, 1900); // 1200 in + 400 cacheRead + 300 out
+    assert.equal(usage.sessionContext.usedTokens, 1500); // provider total: 1200 prompt (including 400 cached) + 300 output
+    const chatUsage = hostStore.db.prepare("SELECT input_tokens, cache_read_tokens, output_tokens FROM usage_events WHERE source_kind='chat' ORDER BY rowid DESC LIMIT 1").get();
+    assert.deepEqual([chatUsage?.input_tokens, chatUsage?.cache_read_tokens, chatUsage?.output_tokens], [800, 400, 300]);
     assert.equal(usage.sessionContext.limitTokens, 922000);
     assert.ok(usage.windows.today.turns >= 2, "Expected chat + decision usage events");
     assert.ok(usage.byModel.length >= 2);

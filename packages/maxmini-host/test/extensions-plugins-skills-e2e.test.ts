@@ -582,6 +582,12 @@ describe("MiniMax Code Plugin V1 & SKILL.md Native Engine", () => {
       res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
       const sendSse = (obj: unknown) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
 
+      if (sysMsg.includes("independent Sunny verifier")) {
+        const output = JSON.stringify({ verdict: "partial", evidence: ["Worker returned its release assessment"], unchecked: ["deployment"] });
+        sendSse({ choices: [{ delta: { content: output }, finish_reason: "stop" }] });
+        res.end("data: [DONE]\n\n");
+        return;
+      }
       // Detect Plugin V1 Subagent execution!
       if (sysMsg.includes("OPS_AUDITOR_PERSONA_4412")) {
         subagentCallSeen = true;
@@ -791,6 +797,11 @@ describe("MiniMax Code Plugin V1 & SKILL.md Native Engine", () => {
       assert.equal(reloaded.status, 200);
       assert.equal((reloaded.json.stats as Record<string, unknown>).mcpServersReady, 2);
 
+      const approvals: string[] = [];
+      bridge.on("permission.ask", req => {
+        approvals.push(req.requestId);
+        bridge.replyPermissions([req.requestId], "allowOnce", `test-${req.requestId}`);
+      });
       // B. Run full live multi-step Agent turn
       const turnRes = await httpJson(
         addr.origin,
@@ -814,6 +825,13 @@ describe("MiniMax Code Plugin V1 & SKILL.md Native Engine", () => {
         await new Promise((r) => setTimeout(r, 60));
       }
       assert.match(finalText, /E2E_EXTENSIONS_COMPLETE/);
+      const dispatched = observedToolResults.map(r => r.content).join("\n").match(/Dispatched async assignment (assign_[\w-]+)/)?.[1];
+      assert.ok(dispatched, "expected a real async receipt");
+      while (Date.now() < deadline && !server.orchestrator.getAssignmentFacts(dispatched)?.verdict) await new Promise(r => setTimeout(r, 20));
+      const facts = server.orchestrator.getAssignmentFacts(dispatched);
+      const verifiedOutput = facts?.outcome?.finalText ?? "";
+      assert.equal(facts?.verdict?.verdict, "partial");
+      assert.equal(facts?.completion, undefined);
       assert.equal(subagentCallSeen, true);
       assert.equal(httpMcpHeaderSeen, "TAG_LIVE_ENV");
 
@@ -826,7 +844,8 @@ describe("MiniMax Code Plugin V1 & SKILL.md Native Engine", () => {
       assert.match(joinedToolResults, /PRE_REWRITE_APPLIED/);
       assert.match(joinedToolResults, /POST_TOOL_AUDIT_OK/);
       assert.match(joinedToolResults, /Denied reading blocked-secret\.txt/);
-      assert.match(joinedToolResults, /AUDITOR_VERDICT_PASS/);
+      assert.match(joinedToolResults, /Dispatched async assignment/);
+      assert.match(verifiedOutput, /AUDITOR_VERDICT_PASS/);
 
       // Wait briefly for post-loop Stop hook & turn completion to flush to <dataDir>/plugin-data/ops-kit/hook-log.jsonl
       const hookLogPath = path.join(dataDir, "plugin-data", "ops-kit", "hook-log.jsonl");

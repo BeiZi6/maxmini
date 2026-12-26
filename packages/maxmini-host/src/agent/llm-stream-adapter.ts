@@ -20,14 +20,7 @@ import {
   type UserContentBlock,
 } from "../vendor-upstream/minimax-code/index.js";
 
-function isLoopbackEndpoint(urlStr: string): boolean {
-  try {
-    const h = new URL(urlStr).hostname.toLowerCase();
-    return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
-  } catch {
-    return false;
-  }
-}
+import { apiEndpoint, checkModelResponse, geminiBaseUrl, isLoopbackUrl, modelError, ModelRequestError, modelId, providerUsage, publicText, publicUrl, safeModelError } from "../models/model-wire.js";
 
 function estimateTokensUtf8(text: string): number {
   if (!text) return 0;
@@ -67,12 +60,7 @@ function resolveApiFormat(model: ModelSpec): Exclude<ModelSpec["apiFormat"], "au
 }
 
 function joinEndpoint(baseUrl: string | null, defaultBase: string, suffix: string): string {
-  const raw = (baseUrl?.trim() || defaultBase).replace(/\/+$/, "");
-  if (raw.endsWith(suffix)) return raw;
-  if (suffix === "/v1/responses" && raw.endsWith("/v1")) return `${raw}/responses`;
-  if (suffix === "/v1/chat/completions" && raw.endsWith("/v1")) return `${raw}/chat/completions`;
-  if (suffix === "/v1/messages" && raw.endsWith("/v1")) return `${raw}/messages`;
-  return `${raw}${suffix}`;
+  return apiEndpoint(baseUrl?.trim() || defaultBase, suffix);
 }
 
 function extractTextFromUserMessage(content: string | UserContentBlock[]): string {
@@ -373,6 +361,7 @@ function finalizeMessage(
   context?: LlmContext,
   reportedUsage?: Partial<UsageMetrics> | null
 ): AssistantMessage {
+  if (!textBuf.trim() && !toolCalls.length) throw new ModelRequestError("模型响应为空");
   const content: AssistantContentBlock[] = [];
   if (thinkingBuf) content.push({ type: "thinking", thinking: thinkingBuf });
   if (textBuf) content.push({ type: "text", text: textBuf });
@@ -442,6 +431,9 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
       stream.push({ type: "start", partial });
 
       try {
+        if (options?.signal?.aborted) throw options.signal.reason;
+        if (!modelId(model.model) || (model.baseUrl && !publicUrl(model.baseUrl))) throw new ModelRequestError("模型或渠道地址无效");
+        if (!options?.apiKey?.trim() && !isLoopbackUrl(model.baseUrl)) throw new ModelRequestError("模型渠道未配置凭据");
         const format = resolveApiFormat(model);
         const apiKey = options?.apiKey?.trim() || null;
 
@@ -449,7 +441,6 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
           const endpoint = joinEndpoint(model.baseUrl, "https://api.openai.com", "/v1/chat/completions");
           const headers: Record<string, string> = { "content-type": "application/json" };
           if (apiKey) headers.authorization = `Bearer ${apiKey}`;
-          else if (isLoopbackEndpoint(endpoint)) headers.authorization = "Bearer magpie-local";
           const body: Record<string, unknown> = {
             model: model.model,
             messages: buildOpenAiChatMessages(context),
@@ -473,14 +464,14 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
           }
 
           const resp = await fetchImpl(endpoint, {
-            method: "POST",
+            method: "POST", redirect: "error",
             headers,
             body: JSON.stringify(body),
             signal: controller.signal,
           });
           if (!resp.ok) {
             const errTxt = await resp.text().catch(() => resp.statusText);
-            throw new Error(`LLM request failed (HTTP ${resp.status}): ${errTxt.slice(0, 400)}`);
+            throw modelError(resp.status, errTxt);
           }
 
           let textBuf = "";
@@ -498,17 +489,8 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
               } catch {
                 continue;
               }
-              if (parsed.usage && typeof parsed.usage === "object") {
-                const u = parsed.usage as Record<string, unknown>;
-                const pd = (u.prompt_tokens_details ?? {}) as Record<string, unknown>;
-                reportedUsage = {
-                  inputTokens: Number(u.prompt_tokens ?? u.input_tokens ?? 0),
-                  outputTokens: Number(u.completion_tokens ?? u.output_tokens ?? 0),
-                  cacheReadTokens: Number(pd.cached_tokens ?? u.cache_read_input_tokens ?? 0),
-                  cacheWriteTokens: Number(u.cache_creation_input_tokens ?? 0),
-                  totalTokens: Number(u.total_tokens ?? 0),
-                };
-              }
+              checkModelResponse(parsed);
+              reportedUsage = providerUsage(parsed.usage) ?? reportedUsage;
               const choices = parsed.choices as Array<Record<string, unknown>> | undefined;
               const delta = (choices?.[0]?.delta ?? {}) as Record<string, unknown>;
               if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
@@ -542,7 +524,7 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
               }
             }
           } else {
-            const data = (await resp.json()) as {
+            const data = (await resp.json()) as { usage?: unknown;
               choices?: Array<{
                 message?: {
                   content?: string | null;
@@ -551,6 +533,8 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
                 };
               }>;
             };
+            checkModelResponse(data);
+            reportedUsage = providerUsage(data.usage) ?? {};
             const msg = data.choices?.[0]?.message;
             if (typeof msg?.reasoning_content === "string" && msg.reasoning_content) {
               thinkingBuf = msg.reasoning_content;
@@ -592,7 +576,6 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
           const endpoint = joinEndpoint(model.baseUrl, "https://api.openai.com", "/v1/responses");
           const headers: Record<string, string> = { "content-type": "application/json" };
           if (apiKey) headers.authorization = `Bearer ${apiKey}`;
-          else if (isLoopbackEndpoint(endpoint)) headers.authorization = "Bearer magpie-local";
           const body: Record<string, unknown> = {
             model: model.model,
             instructions: context.systemPrompt,
@@ -617,14 +600,14 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
           }
 
           const resp = await fetchImpl(endpoint, {
-            method: "POST",
+            method: "POST", redirect: "error",
             headers,
             body: JSON.stringify(body),
             signal: controller.signal,
           });
           if (!resp.ok) {
             const errTxt = await resp.text().catch(() => resp.statusText);
-            throw new Error(`Responses API failed (HTTP ${resp.status}): ${errTxt.slice(0, 400)}`);
+            throw modelError(resp.status, errTxt);
           }
 
           let textBuf = "";
@@ -672,6 +655,7 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
               } catch {
                 continue;
               }
+              checkModelResponse(parsed);
               const type = String(parsed.type ?? evt.event);
               if (type === "response.output_text.delta" && typeof parsed.delta === "string") {
                 textBuf += parsed.delta;
@@ -713,17 +697,7 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
                 toolCallsById.set(callId, existing);
               } else if (type === "response.completed") {
                 const responseObj = parsed.response as Record<string, unknown> | undefined;
-                if (responseObj?.usage && typeof responseObj.usage === "object") {
-                  const u = responseObj.usage as Record<string, unknown>;
-                  const itd = (u.input_tokens_details ?? {}) as Record<string, unknown>;
-                  reportedUsage = {
-                    inputTokens: Number(u.input_tokens ?? 0),
-                    outputTokens: Number(u.output_tokens ?? 0),
-                    cacheReadTokens: Number(itd.cached_tokens ?? 0),
-                    cacheWriteTokens: 0,
-                    totalTokens: Number(u.total_tokens ?? 0),
-                  };
-                }
+                reportedUsage = providerUsage(responseObj?.usage) ?? reportedUsage;
                 if (Array.isArray(responseObj?.output)) {
                   for (const item of responseObj.output as Array<Record<string, unknown>>) {
                     if (item.type === "function_call") {
@@ -742,10 +716,12 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
               }
             }
           } else {
-            const data = (await resp.json()) as {
+            const data = (await resp.json()) as { usage?: unknown;
               output_text?: string;
               output?: Array<Record<string, unknown>>;
             };
+            checkModelResponse(data);
+            reportedUsage = providerUsage(data.usage) ?? {};
             if (typeof data.output_text === "string" && data.output_text) {
               textBuf = data.output_text;
               stream.push({ type: "text_delta", delta: textBuf, partial });
@@ -794,7 +770,6 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
             "anthropic-version": "2023-06-01",
           };
           if (apiKey) headers["x-api-key"] = apiKey;
-          else if (isLoopbackEndpoint(endpoint)) headers["x-api-key"] = "magpie-local";
           let maxTokens = 4096;
           const body: Record<string, unknown> = {
             model: model.model,
@@ -826,19 +801,20 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
           }
 
           const resp = await fetchImpl(endpoint, {
-            method: "POST",
+            method: "POST", redirect: "error",
             headers,
             body: JSON.stringify(body),
             signal: controller.signal,
           });
           if (!resp.ok) {
             const errTxt = await resp.text().catch(() => resp.statusText);
-            throw new Error(`Anthropic API failed (HTTP ${resp.status}): ${errTxt.slice(0, 400)}`);
+            throw modelError(resp.status, errTxt);
           }
 
           let textBuf = "";
           let thinkingBuf = "";
           let reportedUsage: Partial<UsageMetrics> = {};
+          const rawUsage: Record<string, unknown> = {};
           const toolCallsByIdx = new Map<number, { id: string; name: string; argsRaw: string }>();
           const contentType = (resp.headers.get("content-type") ?? "").toLowerCase();
 
@@ -850,20 +826,17 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
               } catch {
                 continue;
               }
+              checkModelResponse(parsed);
               const type = String(parsed.type ?? evt.event);
               if (type === "message_start") {
                 const msgObj = parsed.message as Record<string, unknown> | undefined;
                 const u = msgObj?.usage as Record<string, unknown> | undefined;
-                if (u) {
-                  reportedUsage.inputTokens = Number(u.input_tokens ?? 0);
-                  reportedUsage.cacheReadTokens = Number(u.cache_read_input_tokens ?? 0);
-                  reportedUsage.cacheWriteTokens = Number(u.cache_creation_input_tokens ?? 0);
-                }
+                Object.assign(rawUsage, u);
+                reportedUsage = providerUsage(rawUsage) ?? reportedUsage;
               } else if (type === "message_delta") {
                 const u = parsed.usage as Record<string, unknown> | undefined;
-                if (u) {
-                  reportedUsage.outputTokens = Number(u.output_tokens ?? reportedUsage.outputTokens ?? 0);
-                }
+                Object.assign(rawUsage, u);
+                reportedUsage = providerUsage(rawUsage) ?? reportedUsage;
               } else if (type === "content_block_start") {
                 const idx = Number(parsed.index ?? 0);
                 const block = parsed.content_block as Record<string, unknown> | undefined;
@@ -890,7 +863,9 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
               }
             }
           } else {
-            const data = (await resp.json()) as { content?: Array<Record<string, unknown>> };
+            const data = (await resp.json()) as { usage?: unknown; content?: Array<Record<string, unknown>> };
+            checkModelResponse(data);
+            reportedUsage = providerUsage(data.usage) ?? {};
             (data.content ?? []).forEach((b, idx) => {
               if (b.type === "text" && typeof b.text === "string") {
                 textBuf += b.text;
@@ -925,9 +900,8 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
         }
 
         // Google Gemini GenerateContent
-        const base = (model.baseUrl?.trim() || "https://generativelanguage.googleapis.com").replace(/\/+$/, "");
-        const keySuffix = apiKey ? `&key=${encodeURIComponent(apiKey)}` : "";
-        const endpoint = `${base}/v1beta/models/${encodeURIComponent(model.model)}:streamGenerateContent?alt=sse${keySuffix}`;
+        const base = geminiBaseUrl(model.baseUrl || "https://generativelanguage.googleapis.com");
+        const endpoint = `${base}/models/${encodeURIComponent(model.model)}:streamGenerateContent?alt=sse`;
         const body: Record<string, unknown> = {
           systemInstruction: { parts: [{ text: context.systemPrompt }] },
           contents: buildGeminiContents(context),
@@ -961,14 +935,14 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
           ];
         }
         const resp = await fetchImpl(endpoint, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
+          method: "POST", redirect: "error",
+          headers: { "content-type": "application/json", ...(apiKey ? { "x-goog-api-key": apiKey } : {}) },
           body: JSON.stringify(body),
           signal: controller.signal,
         });
         if (!resp.ok) {
           const errTxt = await resp.text().catch(() => resp.statusText);
-          throw new Error(`Google Gemini API failed (HTTP ${resp.status}): ${errTxt.slice(0, 400)}`);
+          throw modelError(resp.status, errTxt);
         }
 
         let textBuf = "";
@@ -1009,38 +983,23 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
                 candidates?: Array<{ content?: { parts?: Array<Record<string, unknown>> } }>;
                 usageMetadata?: Record<string, unknown>;
               };
-              if (parsed.usageMetadata) {
-                const u = parsed.usageMetadata;
-                reportedUsage = {
-                  inputTokens: Number(u.promptTokenCount ?? 0),
-                  outputTokens: Number(u.candidatesTokenCount ?? 0),
-                  cacheReadTokens: Number(u.cachedContentTokenCount ?? 0),
-                  cacheWriteTokens: 0,
-                  totalTokens: Number(u.totalTokenCount ?? 0),
-                };
-              }
+              checkModelResponse(parsed);
+              reportedUsage = providerUsage(parsed.usageMetadata) ?? reportedUsage;
               for (const cand of parsed.candidates ?? []) {
                 processParts(cand.content?.parts ?? []);
               }
-            } catch {
+            } catch (error) {
+              if (error instanceof ModelRequestError) throw error;
               continue;
             }
           }
         } else {
-          const data = (await resp.json()) as {
+          const data = (await resp.json()) as { usage?: unknown;
             candidates?: Array<{ content?: { parts?: Array<Record<string, unknown>> } }>;
             usageMetadata?: Record<string, unknown>;
           };
-          if (data.usageMetadata) {
-            const u = data.usageMetadata;
-            reportedUsage = {
-              inputTokens: Number(u.promptTokenCount ?? 0),
-              outputTokens: Number(u.candidatesTokenCount ?? 0),
-              cacheReadTokens: Number(u.cachedContentTokenCount ?? 0),
-              cacheWriteTokens: 0,
-              totalTokens: Number(u.totalTokenCount ?? 0),
-            };
-          }
+          checkModelResponse(data);
+          reportedUsage = providerUsage(data.usageMetadata);
           for (const cand of data.candidates ?? []) {
             processParts(cand.content?.parts ?? []);
           }
@@ -1049,14 +1008,14 @@ export function createMultiProviderStreamFn(deps?: { fetchImpl?: typeof fetch })
         const finalMsg = finalizeMessage(model, textBuf, thinkingBuf, toolCalls, context, reportedUsage);
         stream.push({ type: "done", reason: finalMsg.stopReason, message: finalMsg });
       } catch (err) {
-        const aborted = Boolean(options?.signal?.aborted) || (err instanceof Error && err.name === "AbortError");
+        const aborted = Boolean(options?.signal?.aborted);
         const errorMsg: AssistantMessage = {
           role: "assistant",
           content: [],
           provider: model.provider,
           model: model.model,
           stopReason: aborted ? "aborted" : "error",
-          errorMessage: err instanceof Error ? err.message : String(err),
+          errorMessage: aborted ? "已取消" : controller.signal.aborted ? "模型连接超时 (timeout)" : safeModelError(err).message,
           timestamp: Date.now(),
         };
         stream.push({ type: "error", reason: aborted ? "aborted" : "error", error: errorMsg });
@@ -1109,6 +1068,6 @@ export async function probeRuntimeConnection(input: {
     ok: true,
     latencyMs,
     message: `Main model '${input.model.model}' responded in ${latencyMs}ms.`,
-    sampleReply: text.slice(0, 120),
+    sampleReply: publicText(text)?.slice(0, 120),
   };
 }

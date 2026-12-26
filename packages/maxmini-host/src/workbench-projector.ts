@@ -5,6 +5,7 @@
  */
 
 import fs from "node:fs";
+import { AssignmentStore, type AssignmentCompletion } from "./bunny/assignment-store.js";
 import type {
   ActiveTaskNode,
   AssignmentRecord,
@@ -21,7 +22,40 @@ import {
   spaceContextSection,
 } from "./runtime-bridge.js";
 
-const ACTIVE_STATES = new Set<AssignmentState>(["queued", "running", "waiting_approval", "waiting_answer", "stalled"]);
+export interface ProjectedTaskNode extends ActiveTaskNode {
+  taskId?: string;
+  generation?: number;
+  revision?: number;
+  completion?: AssignmentCompletion;
+  reportPending?: boolean;
+  reviewing?: boolean;
+  verdictReviewing?: boolean;
+  awaitingConclusion?: boolean;
+  pendingQuestionCount?: number;
+  stallReason?: string;
+  stopResult?: string;
+  errorMessage?: string;
+  successorSessionId?: string;
+  pendingStart?: boolean;
+  awaitingSync?: boolean;
+}
+
+export interface ProjectedSpaceCard extends SpaceWorkbenchCard {
+  activeTasks: ProjectedTaskNode[];
+  endedTasks: ProjectedTaskNode[];
+  stoppedCount: number;
+  reviewPassedCount: number;
+  releasedCount: number;
+  reviewingCount: number;
+  reportPendingCount: number;
+}
+
+export interface ProjectedWorkbench extends WorkbenchSnapshot {
+  inProgressSpaces: ProjectedSpaceCard[];
+  asOfMs: number;
+  stale?: boolean;
+  partial?: boolean;
+}
 const AWAITING_STATES = new Set<AssignmentState>(["waiting_approval", "waiting_answer"]);
 const FAILED_STATES = new Set<AssignmentState>(["failed", "review_failed"]);
 const ENDED_STATES = new Set<AssignmentState>(["completed", "failed", "review_failed", "stopped", "cancelled", "taken_over"]);
@@ -44,6 +78,7 @@ export function mapAssignmentStateToOrb(state: AssignmentState): OrbState {
     case "stopped":
     case "cancelled":
     case "taken_over":
+    default:
       return "idle";
   }
 }
@@ -62,11 +97,14 @@ export class WorkbenchProjector {
   private readonly bridge: LocalBunnyRuntimeBridge;
   private readonly hostStore: MaxminiHostStore;
   private readonly recentWindowMs: number;
+  private readonly assignments: AssignmentStore;
+  private last?: ProjectedWorkbench;
   private readonly contextCache = new Map<string, CachedContextBrief>();
 
   constructor(bridge: LocalBunnyRuntimeBridge, hostStore: MaxminiHostStore, options?: { recentWindowMs?: number }) {
     this.bridge = bridge;
     this.hostStore = hostStore;
+    this.assignments = new AssignmentStore(bridge, Date.now);
     this.recentWindowMs = options?.recentWindowMs ?? 7 * 24 * 60 * 60 * 1000;
   }
 
@@ -95,7 +133,16 @@ export class WorkbenchProjector {
     return { latestProgress: entry.latestProgress, suggestedNextSteps: entry.suggestedNextSteps };
   }
 
-  projectTaskNode(task: AssignmentRecord): ActiveTaskNode {
+  projectTaskNode(task: AssignmentRecord): ProjectedTaskNode {
+    const facts = this.assignments.get(task.sessionId);
+    const state = facts?.state ?? task.state;
+    const completion = facts?.completion;
+    const reviewing = facts?.review === "reviewing";
+    const verdictReviewing = facts?.review === "verdictReviewing";
+    const awaitingConclusion = facts?.review === "awaitingConclusion";
+    const reportPending = !!facts?.report && !facts.report.delivered;
+    const awaitingSync = !["queued", "running", "stalled"].includes(state) && !AWAITING_STATES.has(state) && !ENDED_STATES.has(state)
+      || (!!facts && state === "completed" && !completion && !reviewing && !verdictReviewing && !awaitingConclusion && !reportPending);
     const latestDeliverable = this.bridge.listArtifacts({
       sessionId: task.sessionId,
       role: "deliverable",
@@ -105,8 +152,16 @@ export class WorkbenchProjector {
       sessionId: task.sessionId,
       assignerSessionId: task.assignerSessionId,
       title: task.title,
-      state: task.state,
-      orbState: mapAssignmentStateToOrb(task.state),
+      state,
+      orbState: completion?.reason === "stalled" ? "error" : awaitingConclusion ? "awaiting" :
+        reviewing || verdictReviewing ? "thinking" : awaitingSync || (reportPending && !completion && state === "completed") ? "idle" : mapAssignmentStateToOrb(state),
+      taskId: facts?.taskId, generation: facts?.generation, revision: facts?.revision, completion,
+      review: facts?.review, verdictResult: facts?.verdict?.verdict, completionReason: completion?.reason,
+      reportPending, reviewing, verdictReviewing, awaitingConclusion, awaitingSync,
+      pendingStart: facts?.pendingStart, successorSessionId: facts?.successorSessionId,
+      pendingQuestionCount: this.bridge.listPendingQuestionnaires().filter(q => q.sessionId === task.sessionId || (facts && q.originTaskId === facts.taskId)).length,
+      stallReason: facts?.stallReason, stopResult: facts?.stopResult,
+      errorMessage: facts?.error ?? facts?.reviewError ?? facts?.report?.lastError,
       model: task.model,
       workspaceDir: task.workspaceDir,
       latestDeliverableName: latestDeliverable?.name ?? null,
@@ -114,26 +169,33 @@ export class WorkbenchProjector {
     };
   }
 
-  projectSpaceCard(spaceId: string): SpaceWorkbenchCard | null {
+  projectSpaceCard(spaceId: string): ProjectedSpaceCard | null {
     const space = this.bridge.listSpaces().find((s) => s.id === spaceId);
     if (!space) return null;
     const tasks = this.bridge.listAssignments({ spaceId });
     const brief = this.extractBilingualContextBrief(space.id, space.name);
-    const activeTasks = tasks.filter((t) => ACTIVE_STATES.has(t.state)).map((t) => this.projectTaskNode(t));
-    const endedTasks = tasks.filter((t) => ENDED_STATES.has(t.state)).map((t) => this.projectTaskNode(t));
-    const runningCount = tasks.filter((t) => t.state === "running" || t.state === "queued").length;
-    const awaitingCount = tasks.filter((t) => AWAITING_STATES.has(t.state)).length;
-    const failedCount = tasks.filter((t) => FAILED_STATES.has(t.state)).length;
-    const stalledCount = tasks.filter((t) => t.state === "stalled").length;
-    // endedCount strictly counts terminal tasks, while failedCount & stalledCount are exposed explicitly
+    const nodes = tasks.map(t => this.projectTaskNode(t));
+    const activeTasks: ProjectedTaskNode[] = [], endedTasks: ProjectedTaskNode[] = [];
+    for (const node of nodes) {
+      // Legacy rows lack closure facts; retain their explicit end states without inventing a reason.
+      const ended = node.completion || node.state === "stopped" || (!node.taskId && ENDED_STATES.has(node.state));
+      (ended ? endedTasks : activeTasks).push(node);
+    }
+    const runningCount = activeTasks.filter(t => t.state === "running" || t.state === "queued").length;
+    const awaitingCount = activeTasks.filter(t => AWAITING_STATES.has(t.state) || t.awaitingConclusion).length;
+    const failedCount = nodes.filter(t => !t.completion && FAILED_STATES.has(t.state)).length;
+    const stalledCount = nodes.filter(t => t.state === "stalled" || t.completion?.reason === "stalled").length;
     const endedCount = endedTasks.length;
+    const latest = nodes.filter(n => n.taskId).sort((a, b) => b.updatedAtMs - a.updatedAtMs)[0];
+    const progress = latest && latest.updatedAtMs >= space.updatedAtMs
+      ? [latest.title, brief.latestProgress].filter(Boolean).join(" · ") : brief.latestProgress;
     const lastActivityAtMs = tasks.reduce((max, t) => Math.max(max, t.updatedAtMs), space.updatedAtMs);
     return {
       spaceId: space.id,
       name: space.name,
       goal: space.goal,
       uiColor: space.uiColor ?? null,
-      latestProgress: brief.latestProgress || space.goal,
+      latestProgress: progress || space.goal,
       suggestedNextSteps: brief.suggestedNextSteps,
       totalTaskCount: tasks.length,
       runningCount,
@@ -141,15 +203,20 @@ export class WorkbenchProjector {
       endedCount,
       failedCount,
       stalledCount,
+      stoppedCount: endedTasks.filter(t => t.state === "stopped").length,
+      releasedCount: endedTasks.filter(t => t.completion?.reason === "stalled").length,
+      reviewPassedCount: endedTasks.filter(t => t.completion?.reason === "review_passed").length,
+      reviewingCount: activeTasks.filter(t => t.reviewing || t.verdictReviewing).length,
+      reportPendingCount: nodes.filter(t => t.reportPending).length,
       activeTasks,
       endedTasks,
       lastActivityAtMs,
     };
   }
 
-  snapshot(asOfSeq: number, nowMs = Date.now()): WorkbenchSnapshot {
+  snapshot(asOfSeq: number, nowMs = Date.now()): ProjectedWorkbench {
     const spaces = this.bridge.listSpaces();
-    const inProgressSpaces: SpaceWorkbenchCard[] = [];
+    const inProgressSpaces: ProjectedSpaceCard[] = [];
     const inactiveSpaces: SpaceCompactItem[] = [];
 
     for (const sp of spaces) {
@@ -187,6 +254,20 @@ export class WorkbenchProjector {
     });
     inactiveSpaces.sort((a, b) => b.lastActivityAtMs - a.lastActivityAtMs);
 
-    return { inProgressSpaces, inactiveSpaces, asOfSeq };
+    return this.last = { inProgressSpaces, inactiveSpaces, asOfSeq, asOfMs: nowMs };
+  }
+
+  async readSnapshot(asOfSeq: number, refresh: () => Promise<ProjectedWorkbench> = async () => this.snapshot(asOfSeq), capMs = 200): Promise<ProjectedWorkbench> {
+    const stale = (): ProjectedWorkbench => this.last ? { ...this.last, stale: true } :
+      { inProgressSpaces: [], inactiveSpaces: [], asOfSeq: 0, asOfMs: 0, stale: true, partial: true };
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const timeout = new Promise<ProjectedWorkbench>(resolve => { timer = setTimeout(() => resolve(stale()), capMs); });
+      const fresh = Promise.resolve().then(refresh).then(value => {
+        if (!value.stale && (!this.last || value.asOfSeq >= this.last.asOfSeq)) this.last = value;
+        return value;
+      });
+      return await Promise.race([fresh, timeout]);
+    } catch { return stale(); } finally { clearTimeout(timer); }
   }
 }

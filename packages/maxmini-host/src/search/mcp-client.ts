@@ -12,6 +12,7 @@ export interface McpToolInfo {
   name: string;
   description?: string;
   inputSchema?: Record<string, unknown>;
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
 }
 
 export interface McpCallOptions {
@@ -230,6 +231,7 @@ export async function callMcpSearchHttp(options: McpCallOptions): Promise<{
 
     const resp = await fetchImpl(url, {
       method: "POST",
+      redirect: "error",
       headers,
       body: JSON.stringify(body),
       signal: controller.signal,
@@ -586,7 +588,7 @@ export class GenericMcpClient {
       timer: ReturnType<typeof setTimeout>;
     }
   >();
-  private disposed = false;
+  private readonly lifetime = new AbortController();
 
   constructor(config: GenericMcpTransportConfig) {
     this.config = config;
@@ -601,10 +603,11 @@ export class GenericMcpClient {
   }
 
   private ensureStdioProcess(): void {
-    if (this.disposed) {
+    if (this.lifetime.signal.aborted) {
       throw new Error("MCP client has been disposed.");
     }
-    if (this.child && !this.child.killed && this.child.exitCode === null) {
+    if (this.child) {
+      if (!this.isRunning()) throw new Error("MCP stdio process disconnected.");
       return;
     }
     const cmd = this.config.command?.trim();
@@ -655,19 +658,17 @@ export class GenericMcpClient {
       }
     });
 
-    child.on("error", (err) => {
-      this.stdioInitialized = false;
-      this.child = null;
-      this.rejectAllPending(new Error(`MCP stdio process failed: ${err.message}`));
-    });
-
-    child.on("exit", (code) => {
-      this.stdioInitialized = false;
-      this.child = null;
-      this.rejectAllPending(
-        new Error(`MCP stdio process exited (${code ?? "signal"})${stderrTail ? `: ${stderrTail.trim()}` : ""}`)
-      );
-    });
+    // A client represents one transport lifetime. Reconnection needs fresh discovery.
+    const disconnect = (reason: Error) => {
+      if (this.child !== child) return;
+      this.rejectAllPending(reason);
+      this.dispose();
+    };
+    child.stdin?.on("error", disconnect);
+    child.on("error", disconnect);
+    child.on("exit", (code) => disconnect(
+      new Error(`MCP stdio process exited (${code ?? "signal"})${stderrTail ? `: ${stderrTail.trim()}` : ""}`)
+    ));
   }
 
   private async sendStdioRpc(
@@ -728,6 +729,8 @@ export class GenericMcpClient {
     signal?: AbortSignal,
     isNotification = false
   ): Promise<Record<string, unknown>> {
+    signal = signal ? AbortSignal.any([this.lifetime.signal, signal]) : this.lifetime.signal;
+    signal.throwIfAborted();
     const url = this.config.url?.trim();
     if (!url) {
       throw new Error("MCP HTTP/SSE URL is not configured.");
@@ -853,13 +856,13 @@ export class GenericMcpClient {
 
   isRunning(): boolean {
     if (this.config.transport === "stdio") {
-      return Boolean(this.child && !this.child.killed && this.child.exitCode === null);
+      return Boolean(this.child && !this.child.killed && this.child.exitCode === null && this.child.signalCode === null);
     }
     return this.httpInitialized;
   }
 
   dispose(): void {
-    this.disposed = true;
+    this.lifetime.abort();
     this.stdioInitialized = false;
     this.httpInitialized = false;
     this.rejectAllPending(new Error("MCP client disposed."));

@@ -3,13 +3,15 @@
  *
  * Security invariants:
  *   - Strictly READ-ONLY on non-sensitive metadata files in `~/.config/magpie`:
- *     ONLY `gateway.json`, `applied.json`, `quotas.json`, `credits-daily.json`.
+ *     ONLY `gateway.json`, `applied.json`, `quotas.json`.
  *   - NEVER reads, logs, persists, or returns `logins.json`, `plugin-auth.json`,
  *     `caller-keys.json`, `redact.key`, emails, or API keys.
  *   - NEVER writes to `~/.config/magpie` or `~/.minimax`.
  */
 
 import fs from "node:fs";
+import { GenericMcpClient } from "../search/mcp-client.js";
+import { declaredEfforts } from "../vendor-upstream/magpie/effort.js";
 import http from "node:http";
 import https from "node:https";
 import os from "node:os";
@@ -23,6 +25,7 @@ import type { AgentRuntimeConfigService } from "../agent/runtime-config.js";
 import type { DecisionModelService } from "../agent/decision-model-service.js";
 import type { SearchPluginRegistry } from "../search/search-registry.js";
 import type { UtilityModelService } from "../utility-model-service.js";
+import { isLoopbackUrl, modelId, publicText, publicUrl } from "../models/model-wire.js";
 
 const DEFAULT_MAGPIE_PORT = 3425;
 const PROBE_TIMEOUT_MS = 1500;
@@ -72,6 +75,8 @@ function parsePortFromAddr(addr: string | undefined): number | null {
 function readJsonFileSafe(filePath: string): Record<string, unknown> | null {
   try {
     if (!fs.existsSync(filePath)) return null;
+    const stat = fs.lstatSync(filePath);
+    if (fs.lstatSync(path.dirname(filePath)).isSymbolicLink() || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 8_388_608) return null;
     const raw = fs.readFileSync(filePath, "utf8");
     const parsed = JSON.parse(raw) as unknown;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -112,8 +117,8 @@ function matchModelId(candidate: string | null, models: MagpieModelInfo[]): stri
   const ci = models.find((m) => m.id.toLowerCase() === lower);
   if (ci) return ci.id;
   // Suffix match (e.g. "gemini-4-neon" matches "agy-cli/gemini-4-neon")
-  const suffix = models.find((m) => m.id.toLowerCase().endsWith("/" + lower));
-  if (suffix) return suffix.id;
+  const suffix = models.filter((m) => m.id.toLowerCase().endsWith("/" + lower));
+  if (suffix.length === 1) return suffix[0]!.id;
   return null;
 }
 
@@ -236,7 +241,7 @@ export class MagpieBridgeService {
   ): Promise<{ status: number; json: { data?: Array<Record<string, unknown>> } }> {
     if (this.fetchImpl) {
       const resp = await this.fetchImpl(urlStr, {
-        method: "GET",
+        method: "GET", redirect: "error",
         headers: { Accept: "application/json" },
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -248,7 +253,7 @@ export class MagpieBridgeService {
       const mod = u.protocol === "https:" ? https : http;
       const req = mod.request(
         {
-          hostname: u.hostname,
+          hostname: u.hostname.replace(/^\[|\]$/g, ""),
           port: u.port ? Number(u.port) : u.protocol === "https:" ? 443 : 80,
           path: u.pathname + u.search,
           method: "GET",
@@ -296,12 +301,30 @@ export class MagpieBridgeService {
     const byNorm = this.modelsById.get(norm);
     if (byNorm) return byNorm;
     const lower = norm.toLowerCase();
-    for (const [id, info] of this.modelsById.entries()) {
-      if (id.toLowerCase() === lower || id.toLowerCase().endsWith("/" + lower)) {
-        return info;
-      }
+    const matches = [...this.modelsById.values()].filter(m => m.id.toLowerCase() === lower || m.id.toLowerCase().endsWith("/" + lower));
+    return matches.length === 1 ? matches[0]! : null;
+  }
+
+  // Magpie v0.1.7612 internal/gateway/search_mcp.go. Only discover capabilities;
+  // do not execute searches, read account state, or follow a gateway redirect.
+  private async hasSearchTool(url: string): Promise<boolean> {
+    const client = new GenericMcpClient({
+      transport: "streamable-http", url, timeoutMs: PROBE_TIMEOUT_MS,
+      fetchImpl: (input, init) => (this.fetchImpl ?? fetch)(input, { ...init, redirect: "error" }),
+    });
+    try {
+      const tools = await client.listTools(AbortSignal.timeout(PROBE_TIMEOUT_MS));
+      const matches = tools.filter(t => t.name === "web_search");
+      if (matches.length !== 1 || matches[0]!.annotations?.destructiveHint) return false;
+      const schema = matches[0]!.inputSchema;
+      const properties = schema?.properties as Record<string, { type?: unknown }> | undefined;
+      return schema?.type === "object" && properties?.query?.type === "string" &&
+        Array.isArray(schema.required) && schema.required.length === 1 && schema.required[0] === "query";
+    } catch {
+      return false;
+    } finally {
+      client.dispose();
     }
-    return null;
   }
 
   async probe(): Promise<MagpieBridgeStatus> {
@@ -315,17 +338,18 @@ export class MagpieBridgeService {
       : null;
 
     const gatewayPort = parsePortFromAddr(gatewayRaw?.addr);
-    const endpoint =
+    const rawEndpoint =
       this.endpointOverride ??
       (gatewayPort
         ? `http://127.0.0.1:${gatewayPort}`
         : this.allowDefaultPortProbe
           ? `http://127.0.0.1:${DEFAULT_MAGPIE_PORT}`
           : null);
-
+    const endpoint = rawEndpoint && isLoopbackUrl(rawEndpoint) && publicUrl(rawEndpoint)?.pathname === "/" ? new URL(rawEndpoint).origin : null;
+    this.modelsById.clear();
     const detected = Boolean(gatewayRaw || this.endpointOverride);
-    const version = typeof gatewayRaw?.version === "string" ? gatewayRaw.version : null;
-    const hostName = typeof gatewayRaw?.host === "string" ? gatewayRaw.host : null;
+    const version = publicText(gatewayRaw?.version) ?? null;
+    const hostName = publicText(gatewayRaw?.host) ?? null;
 
     if (!endpoint) {
       this.lastStatus = {
@@ -369,32 +393,21 @@ export class MagpieBridgeService {
         };
         return this.getStatus();
       }
-      const rawModels = Array.isArray(json?.data) ? json.data : [];
+      if (!Array.isArray(json?.data)) throw new Error("invalid models");
+      const rawModels = json.data;
       const models: MagpieModelInfo[] = [];
       this.modelsById.clear();
 
       for (const m of rawModels) {
-        const id = typeof m.id === "string" ? m.id.trim() : "";
-        if (!id) continue;
+        const id = modelId(m?.id);
+        if (!id || this.modelsById.has(id)) continue;
         const contextWindow =
           parseFiniteNum(m.context_window) ??
           parseFiniteNum(m.context_length) ??
           parseFiniteNum(m.max_input_tokens) ??
           128_000;
-        const displayName =
-          typeof m.display_name === "string" && m.display_name.trim()
-            ? m.display_name.trim()
-            : typeof m.name === "string" && m.name.trim()
-              ? m.name.trim()
-              : id;
-        const rawLevels = Array.isArray(m.supported_reasoning_levels)
-          ? m.supported_reasoning_levels
-          : Array.isArray(m.reasoning_levels)
-            ? m.reasoning_levels
-            : undefined;
-        const reasoningLevels = rawLevels
-          ? rawLevels.filter((x): x is string => typeof x === "string")
-          : undefined;
+        const displayName = publicText(m.display_name) ?? publicText(m.name) ?? id;
+        const reasoningLevels = declaredEfforts(m);
         const maxOutputTokens =
           parseFiniteNum(m.max_output_tokens) ??
           parseFiniteNum(m.max_completion_tokens) ??
@@ -412,14 +425,14 @@ export class MagpieBridgeService {
         ) as MagpieModelInfo["modalities"];
         const isGroup = id.startsWith("group/");
         const groupMembers = Array.isArray(m.members)
-          ? m.members.filter((x): x is string => typeof x === "string")
+          ? m.members.map(modelId).filter((x): x is string => Boolean(x))
           : undefined;
         const pricingObj =
           m.pricing && typeof m.pricing === "object" ? (m.pricing as Record<string, unknown>) : null;
         const info: MagpieModelInfo = {
           id,
           displayName,
-          ownedBy: typeof m.owned_by === "string" ? m.owned_by : undefined,
+          ownedBy: modelId(m.owned_by),
           contextWindow,
           maxOutputTokens,
           modalities,
@@ -443,7 +456,8 @@ export class MagpieBridgeService {
       const routedPrimaryModel = pickPrimaryModel(appliedRaw, models);
       const routedUtilityModel = pickFastLightweightModel(models, routedPrimaryModel);
       const routedDecisionModel = routedUtilityModel;
-      const mcpSearchUrl = `${endpoint}/mcp/magpie/tools`;
+      const searchUrl = `${endpoint}/mcp/magpie/web-search`;
+      const mcpSearchReady = await this.hasSearchTool(searchUrl);
 
       this.lastStatus = {
         detected: true,
@@ -455,14 +469,15 @@ export class MagpieBridgeService {
         routedPrimaryModel,
         routedUtilityModel,
         routedDecisionModel,
-        mcpSearchReady: true,
-        mcpSearchUrl,
+        mcpSearchReady,
+        mcpSearchUrl: mcpSearchReady ? searchUrl : null,
         modelCount: models.length,
         models,
         checkedAtMs,
       };
       return this.getStatus();
-    } catch (err) {
+    } catch {
+      this.modelsById.clear();
       this.lastStatus = {
         detected,
         online: false,
@@ -478,10 +493,23 @@ export class MagpieBridgeService {
         modelCount: 0,
         models: [],
         checkedAtMs,
-        error: err instanceof Error ? err.message : String(err),
+        error: "本机 Magpie 网关探测失败",
       };
       return this.getStatus();
     }
+  }
+
+  bindSearchIfUnset(registry: SearchPluginRegistry, force = false): boolean {
+    const { online, mcpSearchReady, mcpSearchUrl } = this.getStatus();
+    if (!online || !mcpSearchReady || !mcpSearchUrl) return false;
+    const { enabled, localMcp } = registry.getConfig();
+    if (!force && (!enabled || !localMcp.enabled || localMcp.url || localMcp.command || localMcp.headersEnvVar ||
+        localMcp.args.length || localMcp.toolName !== "auto" || localMcp.queryArgName !== "query")) return false;
+    registry.updateConfig({ enabled: true, localMcp: {
+      ...localMcp, enabled: true, transport: "http", url: mcpSearchUrl,
+      command: "", args: [], headersEnvVar: null, toolName: "web_search", queryArgName: "query",
+    }});
+    return true;
   }
 
   async probeAndBind(targets: MagpieBindTargets): Promise<MagpieBindResult> {
@@ -505,13 +533,7 @@ export class MagpieBridgeService {
 
     if (targets.runtimeConfigService && status.routedPrimaryModel) {
       const cur = targets.runtimeConfigService.getConfig();
-      const curCreds = targets.runtimeConfigService.resolveCredentials();
-      const alreadyExternalReady =
-        !targets.force &&
-        cur.provider !== "local-proxy" &&
-        curCreds.apiKeyConfigured &&
-        Boolean(cur.model);
-      if (!alreadyExternalReady) {
+      if (targets.force || (!cur.model && !cur.baseUrl && cur.mode === "live")) {
         targets.runtimeConfigService.updateConfig({
           provider: "local-proxy",
           apiFormat: "openai-chat",
@@ -525,15 +547,7 @@ export class MagpieBridgeService {
 
     if (targets.utilityService && status.routedUtilityModel) {
       const curUtil = targets.utilityService.getConfigView();
-      const utilBase = curUtil.baseUrl ?? "";
-      const alreadyExternalUtil =
-        !targets.force &&
-        curUtil.provider !== "local-fallback" &&
-        curUtil.apiKeyConfigured &&
-        utilBase.length > 0 &&
-        !utilBase.includes("127.0.0.1") &&
-        !utilBase.includes("localhost");
-      if (!alreadyExternalUtil) {
+      if (targets.force || (!curUtil.model && !curUtil.baseUrl && curUtil.provider === "local-fallback")) {
         targets.utilityService.updateConfig({
           provider: "openai-compatible",
           model: status.routedUtilityModel,
@@ -545,15 +559,7 @@ export class MagpieBridgeService {
 
     if (targets.decisionService && status.routedDecisionModel) {
       const curDec = targets.decisionService.getConfig();
-      const decBase = curDec.baseUrl ?? "";
-      const alreadyExternalDec =
-        !targets.force &&
-        curDec.provider !== "local-proxy" &&
-        Boolean(curDec.model) &&
-        decBase.length > 0 &&
-        !decBase.includes("127.0.0.1") &&
-        !decBase.includes("localhost");
-      if (!alreadyExternalDec) {
+      if (targets.force || (curDec.enabled && !curDec.model && !curDec.baseUrl)) {
         targets.decisionService.updateConfig({
           enabled: true,
           provider: "local-proxy",
@@ -566,23 +572,7 @@ export class MagpieBridgeService {
       }
     }
 
-    if (targets.searchRegistry && status.mcpSearchUrl) {
-      const curSearch = targets.searchRegistry.getConfig();
-      if (targets.force || !curSearch.localMcp.enabled || !curSearch.localMcp.url) {
-        targets.searchRegistry.updateConfig({
-          enabled: true,
-          localMcp: {
-            ...curSearch.localMcp,
-            enabled: true,
-            transport: "http",
-            url: status.mcpSearchUrl,
-            toolName: curSearch.localMcp.toolName || "magpie-gemini-app_gemini_search",
-            queryArgName: curSearch.localMcp.queryArgName || "query",
-          },
-        });
-        boundMcpSearch = true;
-      }
-    }
+    if (targets.searchRegistry) boundMcpSearch = this.bindSearchIfUnset(targets.searchRegistry, targets.force);
 
     return {
       status,
@@ -601,9 +591,8 @@ export class MagpieBridgeService {
     const raw = readJsonFileSafe(path.join(this.configDir, "quotas.json"));
     if (!raw) return [];
 
-    // Group freshest record per provider so stale accounts never pollute current view
-    const bestByProvider = new Map<string, { atMs: number; quota: Record<string, unknown> }>();
-
+    const slots = new Map<string, number>();
+    const pools: QuotaPoolSummary[] = [];
     for (const [entryKey, value] of Object.entries(raw)) {
       if (!value || typeof value !== "object") continue;
       const rec = value as Record<string, unknown>;
@@ -611,13 +600,8 @@ export class MagpieBridgeService {
       if (!quota || typeof quota !== "object") continue;
 
       // Strictly strip everything after "/" in entryKey (often user email) and NEVER read quota.user
-      const rawLeft = entryKey.split("/")[0]?.trim() || "";
-      const providerCandidate =
-        typeof quota.provider === "string" && quota.provider.trim()
-          ? quota.provider.trim().split("/")[0]!.trim()
-          : rawLeft;
-      const providerRaw = providerCandidate.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/g, "").trim();
-      if (!providerRaw || isRedactedSensitiveKey(providerRaw)) continue;
+      const provider = modelId(entryKey.split("/", 1)[0]);
+      if (!provider || isRedactedSensitiveKey(provider)) continue;
 
       const atStr = typeof rec.at === "string" ? rec.at : typeof quota.readAt === "string" ? quota.readAt : "";
       const atMs = atStr ? Date.parse(atStr) : 0;
@@ -625,24 +609,9 @@ export class MagpieBridgeService {
         continue;
       }
 
-      const prev = bestByProvider.get(providerRaw);
-      if (!prev || atMs > prev.atMs) {
-        bestByProvider.set(providerRaw, { atMs: Number.isFinite(atMs) ? atMs : 0, quota });
-      }
-    }
-
-    const pools: QuotaPoolSummary[] = [];
-    const seenIds = new Set<string>();
-
-    for (const [provider, { quota }] of bestByProvider.entries()) {
-      const sanitizeStr = (v: unknown): string | null => {
-        if (typeof v !== "string") return null;
-        const clean = v.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/g, "").trim();
-        return clean || null;
-      };
-      const plan = sanitizeStr(quota.plan);
-      const balance = sanitizeStr(quota.balance);
-      const windows = Array.isArray(quota.windows) ? (quota.windows as Array<Record<string, unknown>>) : [];
+      const plan = publicText(quota.plan) ?? null;
+      const balance = publicText(quota.balance) ?? null;
+      const windows = Array.isArray(quota.windows) ? quota.windows.filter(w => w && typeof w === "object") as Record<string, unknown>[] : [];
 
       if (windows.length === 0) continue;
 
@@ -653,20 +622,21 @@ export class MagpieBridgeService {
       // Deduplicate by (provider, pool || name) keeping the window with the longest reset or highest usage
       const byPoolKey = new Map<string, Record<string, unknown>>();
       for (const w of selected) {
-        const wPool = typeof w.pool === "string" && w.pool.trim() ? w.pool.trim() : "";
-        const wName = typeof w.name === "string" && w.name.trim() ? w.name.trim() : "主额度";
+        const wPool = publicText(w.pool) ?? "";
+        const wName = publicText(w.name) ?? "主额度";
         const dedupKey = wPool ? `${wPool}::${wName}` : wName;
         if (!byPoolKey.has(dedupKey)) {
           byPoolKey.set(dedupKey, w);
         }
       }
 
-      for (const [dedupKey, w] of byPoolKey.entries()) {
+      for (const w of byPoolKey.values()) {
         const usedRaw = parseFiniteNum(w.used);
         if (usedRaw === undefined) continue;
         const usedPercent = Number(Math.max(0, Math.min(100, usedRaw)).toFixed(1));
         const remainingPercent = Number(Math.max(0, 100 - usedPercent).toFixed(1));
-        const resetsAt = typeof w.resetsAt === "string" && w.resetsAt.trim() ? w.resetsAt.trim() : null;
+        const date = Date.parse(publicText(w.resetsAt) ?? "");
+        const resetsAt = Number.isFinite(date) ? new Date(date).toISOString() : null;
         let resetInSeconds: number | null = null;
         if (resetsAt) {
           const resetMs = Date.parse(resetsAt);
@@ -674,12 +644,12 @@ export class MagpieBridgeService {
             resetInSeconds = Math.max(0, Math.round((resetMs - nowMs) / 1000));
           }
         }
-        const wPool = typeof w.pool === "string" && w.pool.trim() ? w.pool.trim() : "";
-        const wName = typeof w.name === "string" && w.name.trim() ? w.name.trim() : "";
+        const wPool = publicText(w.pool) ?? "";
+        const wName = publicText(w.name) ?? "";
         const poolDisplay = wPool && wName && wPool !== wName ? `${wPool} (${wName})` : wPool || wName || "主额度";
-        const id = `${provider}:${dedupKey.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
-        if (seenIds.has(id)) continue;
-        seenIds.add(id);
+        const slot = (slots.get(provider) ?? 0) + 1;
+        slots.set(provider, slot);
+        const id = `${provider}-${slot}`;
 
         pools.push({
           id,
@@ -695,6 +665,6 @@ export class MagpieBridgeService {
       }
     }
 
-    return pools.slice(0, 8);
+    return pools;
   }
 }

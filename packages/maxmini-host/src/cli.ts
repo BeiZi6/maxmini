@@ -11,7 +11,7 @@
  *   maxmini start [--data-dir <dir>] [--host <ip>] [--port <n>]
  */
 
-import path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   getAgentSetupPrompt,
   runConfigAuto,
@@ -66,7 +66,7 @@ export async function runCli(argv: string[]): Promise<number> {
         skipRelayProbe: hasFlag(argv, "--skip-relay-probe"),
       });
       const lines = [
-        `Maxmini Doctor (host v${report.hostVersion}, protocol v${report.protocolVersion})`,
+        `Sunny 宿主机检查（v${report.hostVersion}，协议 v${report.protocolVersion}）`,
         ...report.checks.map((c) => `  [${c.status.toUpperCase()}] ${c.label}: ${c.detail}${c.hint ? ` (${c.hint})` : ""}`),
       ];
       emit(report, lines.join("\n"));
@@ -87,7 +87,7 @@ export async function runCli(argv: string[]): Promise<number> {
       });
       emit(
         result,
-        `Maxmini setup ${result.idempotentReused ? "verified (reused existing keys)" : "initialized"}: deviceId=${result.deviceId}, dataDir=${result.dataDir}, listen=${result.host}:${result.port}`
+        `Sunny ${result.idempotentReused ? "已复用现有配置" : "初始化完成"}，设备 ${result.deviceId}，数据目录 ${result.dataDir}，监听 ${result.host}:${result.port}`
       );
       return result.ok ? 0 : 1;
     }
@@ -192,7 +192,7 @@ export async function runCli(argv: string[]): Promise<number> {
         lanAddress: parseFlag(argv, "--lan"),
       });
       const human = [
-        `Maxmini Pairing Ready (${res.hostName} / ${res.deviceId})`,
+        `Sunny 配对已就绪（${res.hostName} / ${res.deviceId}）`,
         `6-Digit Magnet Short Code: ${res.formattedShortCode} (valid ${Math.round(res.ttlSeconds / 60)} min)`,
         `LAN Direct: http://${res.lanAddress ?? "127.0.0.1:18788"}`,
         `Deep Link: ${res.pairingUri}`,
@@ -296,6 +296,8 @@ export async function runCli(argv: string[]): Promise<number> {
       const portRaw = parseFlag(argv, "--port");
       await startHostDaemon({
         dataDir,
+        workspaceRoot: parseFlag(argv, "--workspace"),
+        enableMagpieDiscovery: !hasFlag(argv, "--no-magpie-probe"),
         host: parseFlag(argv, "--host"),
         port: portRaw ? Number(portRaw) : undefined,
         primaryRelay: parseFlag(argv, "--relay") ?? parseFlag(argv, "--relay-primary"),
@@ -322,7 +324,7 @@ export async function runCli(argv: string[]): Promise<number> {
           "maxmini start [--data-dir <dir>] [--host <ip>] [--port <n>]",
         ],
       },
-      "Maxmini CLI — commands: doctor, setup, config get|set, plugins, skills, pair, prompt, start"
+      "Sunny CLI 可用命令 doctor, setup, config get|set, plugins, skills, pair, prompt, start"
     );
     return 0;
   } catch (err) {
@@ -331,18 +333,14 @@ export async function runCli(argv: string[]): Promise<number> {
     if (asJson) {
       process.stdout.write(`${JSON.stringify({ ok: false, error: { code, message } }, null, 2)}\n`);
     } else {
-      process.stderr.write(`[maxmini] Error (${code}): ${message}\n`);
+      process.stderr.write(`[Sunny] 错误 (${code}) ${message}\n`);
     }
     return 1;
   }
 }
 
-const isMain =
-  process.argv[1] &&
-  import.meta.url.endsWith(path.resolve(process.argv[1]).replace(/\\/g, "/"));
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
   const code = await runCli(process.argv.slice(2));
-  if (process.argv[2] !== "start") {
-    process.exit(code);
-  }
+  if (process.argv[2] !== "start" || code !== 0) process.exit(code);
 }

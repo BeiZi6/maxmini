@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { declaredEfforts } from "../vendor-upstream/magpie/effort.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,7 +22,8 @@ import type {
   ThinkingEffortPreference,
 } from "../../../../protocol/types.js";
 import type { AgentRuntimeConfigService } from "../agent/runtime-config.js";
-import { DecisionModelService, resolveModelEffortCapability } from "../agent/decision-model-service.js";
+import { clampEffort, DecisionModelService, normalizeThinkingEffortPreference, resolveModelEffortCapability } from "../agent/decision-model-service.js";
+import { geminiBaseUrl, isLoopbackUrl, modelId as safeId, publicText, publicUrl, retryableModelError, safeModelError } from "./model-wire.js";
 import type { MaxminiHostStore } from "../db/host-store.js";
 import type { MagpieBridgeService } from "../magpie/magpie-bridge.js";
 import type { UtilityModelService } from "../utility-model-service.js";
@@ -39,14 +41,17 @@ export class ModelCatalogValidationError extends Error {
   }
 }
 
-function isLoopbackUrl(urlStr: string): boolean {
-  try {
-    const h = new URL(urlStr).hostname.toLowerCase();
-    return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
-  } catch {
-    return false;
-  }
+function checkEffort(value: unknown): ThinkingEffortPreference {
+  const effort = normalizeThinkingEffortPreference(value);
+  if (effort === "auto" && value !== "auto") throw new ModelCatalogValidationError("思考档位无效");
+  return effort;
 }
+
+function checkIds(ids: string[]): string[] {
+  if (!Array.isArray(ids) || ids.some(id => !safeId(id))) throw new ModelCatalogValidationError("模型引用无效");
+  return [...new Set(ids.map(id => id.trim()))];
+}
+
 
 function maskSecretTail(raw: string): string {
   const trimmed = raw.trim();
@@ -159,18 +164,26 @@ export interface ResolvedExecutionTarget {
   apiFormat: AgentApiFormat;
   baseUrl: string | null;
   apiKey: string | null;
+  modelInfo: MagpieModelInfo;
+  apiKeyEnvVar: string | null;
   fallbackChain: ResolvedExecutionTarget[];
   sinkOnRateLimit: boolean;
   groupId?: string;
 }
 
+export type ExecutionCandidate = Omit<ResolvedExecutionTarget, "modelRef" | "modelId" | "fallbackChain" | "groupId"> & {
+  ref: string;
+  model: string;
+  groupId: string | null;
+};
+
 export class ModelCatalogService {
   private readonly hostStore: MaxminiHostStore;
   private readonly vault: LocalCredentialVault;
   private readonly magpieBridge: MagpieBridgeService;
-  private readonly runtimeConfigService?: AgentRuntimeConfigService;
+  private runtimeConfigService?: AgentRuntimeConfigService;
   private readonly utilityService?: UtilityModelService;
-  private readonly decisionService?: DecisionModelService;
+  private decisionService?: DecisionModelService;
   private readonly env: Record<string, string | undefined>;
   private readonly fetchImpl: typeof fetch;
   private readonly cooldownUntilMs = new Map<string, number>();
@@ -186,6 +199,7 @@ export class ModelCatalogService {
     this.env = options.env ?? process.env;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.ensureBuiltinMagpieProvider();
+    this.attachRuntimeServices(options.runtimeConfigService, options.decisionService);
   }
 
   private ensureBuiltinMagpieProvider(): void {
@@ -212,17 +226,31 @@ export class ModelCatalogService {
     }
   }
 
-  async syncMagpie(options?: { autoBindIfEmpty?: boolean }): Promise<{ catalog: ModelCatalogSnapshot; addedCount: number; groupCount: number }> {
+  attachRuntimeServices(runtimeCfg?: AgentRuntimeConfigService, decisionSvc?: DecisionModelService): void {
+    this.runtimeConfigService = runtimeCfg;
+    this.decisionService = decisionSvc;
+    runtimeCfg?.attachModelCatalog(this);
+    decisionSvc?.attachModelCatalog(this);
+    this.utilityService?.attachModelCatalog(this);
+  }
+
+  async syncMagpie(options?: { autoBindIfEmpty?: boolean; reuseProbe?: boolean }): Promise<{ catalog: ModelCatalogSnapshot; addedCount: number; groupCount: number }> {
     const started = Date.now();
-    const st = await this.magpieBridge.probe();
-    const latencyMs = Math.max(1, Date.now() - started);
+    const st = options?.reuseProbe ? this.magpieBridge.getStatus() : await this.magpieBridge.probe();
+    const latencyMs = options?.reuseProbe ? null : Math.max(1, Date.now() - started);
     const existing = this.hostStore.getModelProviderRow("magpie-local");
-    const prevEnabled = existing ? (JSON.parse(String(existing.enabled_models_json || "[]")) as string[]) : [];
-    const prevSet = new Set(prevEnabled);
-    const groupModels = st.models.filter((m) => m.id.startsWith("group/"));
-    const allIds = st.models.map((m) => m.id);
-    const addedCount = allIds.filter((id) => !prevSet.has(id)).length;
+    if (!st.online) return { catalog: this.getCatalogSnapshot(), addedCount: 0, groupCount: 0 };
+    const prevEnabled = JSON.parse(String(existing?.enabled_models_json || "[]")) as string[];
+    const last = JSON.parse(String(existing?.picked_from_json || "[]")) as MagpieModelInfo[];
+    const prevSet = new Set(last.map(m => m.id));
+    const groupModels = st.models.filter(m => m.id.startsWith("group/"));
+    const allIds = st.models.map(m => m.id);
+    const addedCount = allIds.filter(id => !prevSet.has(id)).length;
     const sortedIds = [...allIds].sort((a, b) => this.gptPriorityRank(a) - this.gptPriorityRank(b));
+    // A deliberately empty selection is different from first discovery.
+    const first = !last.length && !prevEnabled.length && !this.hostStore.getHostConfigValue<boolean>("magpie.discovered");
+    const enabledIds = first ? sortedIds : prevEnabled;
+    const delisted = enabledIds.filter(id => !allIds.includes(id));
     const baseUrl = st.endpoint ? `${st.endpoint}/v1` : "http://127.0.0.1:3425/v1";
 
     this.hostStore.upsertModelProviderRow({
@@ -235,18 +263,21 @@ export class ModelCatalogService {
         gemini: st.endpoint ? `${st.endpoint}/v1beta` : null,
       }),
       authMode: "magpie-bridge", apiKeyEnvVar: null, vaultKeyRef: null, maskedTail: null,
-      enabled: true, builtin: true, priceRate: 1.0,
-      fallbackRefsJson: existing ? String(existing.fallback_refs_json || "[]") : "[]",
-      enabledModelsJson: JSON.stringify(sortedIds),
-      pickedFromJson: JSON.stringify(st.models),
-      delistedModelsJson: "[]",
-      lastLatencyMs: st.online ? latencyMs : null,
-      lastTestedAtMs: Date.now(),
-      lastTestError: st.online ? null : (st.error ?? "本机 Magpie 未运行"),
-      sortOrder: 0, updatedAtMs: Date.now(),
+      enabled: !existing || Number(existing.enabled) === 1, builtin: true, priceRate: Number(existing?.price_rate ?? 1),
+      fallbackRefsJson: String(existing?.fallback_refs_json ?? "[]"),
+      enabledModelsJson: JSON.stringify(enabledIds), pickedFromJson: JSON.stringify(st.models),
+      delistedModelsJson: JSON.stringify(delisted), lastLatencyMs: latencyMs,
+      lastTestedAtMs: st.checkedAtMs, lastTestError: null,
+      sortOrder: Number(existing?.sort_order ?? 0), updatedAtMs: Date.now(),
     });
+    if (first && allIds.length) this.hostStore.setHostConfigValue("magpie.discovered", true);
 
+    const groups = this.hostStore.listModelRoutingGroups();
+    for (const group of groups) {
+      if (group.source === "magpie" && !allIds.includes(group.ref)) this.hostStore.deleteModelRoutingGroup(group.id);
+    }
     for (const gm of groupModels) {
+      if (groups.some(g => g.source === "local" && g.ref === gm.id)) continue;
       const slug = gm.id.replace(/^group\//, "");
       const orderedMembers = [...(gm.groupMembers ?? [])].sort((a, b) => this.gptPriorityRank(a) - this.gptPriorityRank(b));
       this.hostStore.upsertModelRoutingGroup({
@@ -256,13 +287,14 @@ export class ModelCatalogService {
       });
     }
 
-    if (options?.autoBindIfEmpty && st.online && st.models.length > 0) {
-      const curRoles = this.getRoleBindings();
-      if (!curRoles.primary) {
-        const primary = st.routedPrimaryModel ?? sortedIds[0] ?? "";
-        const utility = st.routedUtilityModel ?? primary;
-        const decision = st.routedDecisionModel ?? utility;
-        this.updateRoleBindings({ primary, subtask: primary, utility, decision, defaultEffort: "auto" });
+    if (options?.autoBindIfEmpty && !this.getRoleBindings().primary && enabledIds.length && !this.hostStore.getHostConfigValue(ROLE_BINDINGS_CONFIG_KEY)) {
+      const allowed = (id?: string | null) => id && enabledIds.includes(id) && this.resolveExecutionTarget(id)?.providerId === "magpie-local" ? id : undefined;
+      const primary = allowed(st.routedPrimaryModel) ?? enabledIds.find(id => allowed(id));
+      if (primary) {
+        const utility = allowed(st.routedUtilityModel) ?? primary;
+        this.updateRoleBindings({ primary, subtask: primary,
+          ...(!this.utilityService?.getConfig().model && !this.utilityService?.getConfig().baseUrl ? {utility} : {}),
+          ...(!this.decisionService?.getConfig().model && this.decisionService?.getConfig().enabled !== false ? {decision: allowed(st.routedDecisionModel) ?? utility} : {}) });
       }
     }
     return { catalog: this.getCatalogSnapshot(), addedCount, groupCount: groupModels.length };
@@ -293,12 +325,17 @@ export class ModelCatalogService {
 
   updateRoleBindings(patch: Partial<RoleModelBindings>): RoleModelBindings {
     const cur = this.getRoleBindings();
+    for (const role of ["primary", "subtask", "utility", "decision"] as const) {
+      const ref = patch[role];
+      if (ref === undefined || ref === "" || (role === "decision" && ref === "heuristic-local")) continue;
+      if (!safeId(ref) || !this.resolveExecutionTarget(ref)) throw new ModelCatalogValidationError("所选模型不存在、已停用或渠道不可用");
+    }
     const next: RoleModelBindings = {
       primary: patch.primary !== undefined ? patch.primary.trim() : cur.primary,
       subtask: patch.subtask !== undefined ? patch.subtask.trim() : cur.subtask,
       utility: patch.utility !== undefined ? patch.utility.trim() : cur.utility,
       decision: patch.decision !== undefined ? patch.decision.trim() : cur.decision,
-      defaultEffort: patch.defaultEffort ?? cur.defaultEffort ?? "auto",
+      defaultEffort: checkEffort(patch.defaultEffort ?? cur.defaultEffort ?? "auto"),
       updatedAtMs: Date.now(),
     };
     this.hostStore.setHostConfigValue(ROLE_BINDINGS_CONFIG_KEY, next, next.updatedAtMs);
@@ -312,7 +349,8 @@ export class ModelCatalogService {
       if (target) {
         this.runtimeConfigService.updateConfig({
           mode: "live", provider: target.provider, apiFormat: target.apiFormat, model: target.modelId,
-          baseUrl: target.baseUrl, allowKeylessLocalBaseUrl: target.baseUrl ? isLoopbackUrl(target.baseUrl) : false, effort: roles.defaultEffort,
+          baseUrl: target.baseUrl, apiKeyEnvVar: target.apiKeyEnvVar ?? "MAXMINI_AGENT_API_KEY",
+          allowKeylessLocalBaseUrl: !target.apiKey && isLoopbackUrl(target.baseUrl), effort: roles.defaultEffort,
         });
       }
     }
@@ -321,7 +359,7 @@ export class ModelCatalogService {
       if (target) {
         this.utilityService.updateConfig({
           provider: target.provider === "local-proxy" ? "openai-compatible" : target.provider,
-          model: target.modelId, baseUrl: target.baseUrl,
+          model: target.modelId, baseUrl: target.baseUrl, apiKeyEnvVar: target.apiKeyEnvVar ?? "MAXMINI_UTILITY_API_KEY",
         });
       }
     }
@@ -333,7 +371,8 @@ export class ModelCatalogService {
         if (target) {
           this.decisionService.updateConfig({
             enabled: true, provider: target.provider, apiFormat: target.apiFormat, model: target.modelId,
-            baseUrl: target.baseUrl, allowKeylessLocalBaseUrl: target.baseUrl ? isLoopbackUrl(target.baseUrl) : false,
+            baseUrl: target.baseUrl, apiKeyEnvVar: target.apiKeyEnvVar ?? "MAXMINI_DECISION_API_KEY",
+            allowKeylessLocalBaseUrl: !target.apiKey && isLoopbackUrl(target.baseUrl),
           });
         }
       }
@@ -345,33 +384,39 @@ export class ModelCatalogService {
   }
 
   setSessionModelOverride(sessionId: string, input: { modelRef: string; effort?: ThinkingEffortPreference; applyGlobally?: boolean }): { sessionId: string; modelRef: string; effort: ThinkingEffortPreference; supportedEfforts: ConcreteEffortTier[] } {
-    const modelRef = input.modelRef.trim();
-    if (!modelRef) throw new ModelCatalogValidationError("modelRef is required");
-    const snap = this.getCatalogSnapshot();
-    const entry = snap.models.find((m) => m.ref === modelRef || m.modelId === modelRef);
-    const supported = entry?.supportedEfforts ?? [];
-    let eff: ThinkingEffortPreference = input.effort ?? this.getRoleBindings().defaultEffort ?? "auto";
-    if (eff !== "auto" && supported.length > 0 && !supported.includes(eff as ConcreteEffortTier)) {
-      eff = (supported[supported.length - 1] as ThinkingEffortPreference) ?? "auto";
-    }
+    const modelRef = safeId(input.modelRef);
+    const target = modelRef && this.resolveExecutionTarget(modelRef);
+    if (!target) throw new ModelCatalogValidationError("所选模型不存在、已停用或渠道不可用");
+    const capability = resolveModelEffortCapability(target.modelId, target.modelInfo);
+    const supported = capability.supportedEfforts.filter(e => e !== "on") as ConcreteEffortTier[];
+    const previous = this.getSessionModelOverride(sessionId);
+    const group = this.hostStore.listModelRoutingGroups().find(g => g.ref === modelRef);
+    const wanted = checkEffort(input.effort ?? (previous?.modelRef === modelRef ? previous.effort : undefined) ?? group?.defaultEffort ?? this.getRoleBindings().defaultEffort);
+    const clamped = wanted === "auto" ? null : clampEffort(wanted, capability);
+    const eff = clamped === "on" ? wanted : clamped ?? "auto";
+    if (input.applyGlobally === true) this.updateRoleBindings({ primary: modelRef, defaultEffort: eff });
     this.hostStore.setHostConfigValue(`${SESSION_MODEL_PREFIX}${sessionId}`, { modelRef, effort: eff });
-    if (input.applyGlobally !== false) {
-      this.updateRoleBindings({ primary: modelRef, defaultEffort: eff });
-    }
     return { sessionId, modelRef, effort: eff, supportedEfforts: supported };
   }
 
   upsertProvider(input: ModelProviderUpsertInput): ModelProviderRecord {
-    const name = input.name?.trim();
-    const baseUrl = input.baseUrl?.trim();
-    if (!name) throw new ModelCatalogValidationError("渠道名称不能为空");
-    if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) throw new ModelCatalogValidationError("Base URL 必须以 http:// 或 https:// 开头");
+    const name = publicText(input.name);
+    const baseUrl = publicText(input.baseUrl);
+    if (!name || (input.id && !safeId(input.id)) || (input.iconKey && !safeId(input.iconKey)) || (input.preset && !safeId(input.preset))) throw new ModelCatalogValidationError("渠道名称或标识无效");
+    if (!baseUrl || !publicUrl(baseUrl)) throw new ModelCatalogValidationError("渠道地址必须为不含凭据的 HTTP(S) URL");
+    if (!["env", "loopback-none", "os-vault"].includes(input.authMode) || input.preset === "magpie-local" || !["openai-chat", "openai-responses", "google-gemini", "anthropic-messages"].includes(input.protocol)) throw new ModelCatalogValidationError("渠道认证或协议无效");
     if (input.authMode === "loopback-none" && !isLoopbackUrl(baseUrl)) throw new ModelCatalogValidationError("回环免密模式仅允许 127.0.0.1 / localhost 地址");
-    if (input.authMode === "env" && (!input.apiKeyEnvVar || !/^[A-Z0-9_]{2,64}$/.test(input.apiKeyEnvVar.trim()))) throw new ModelCatalogValidationError("环境变量名须为大写字母/数字/下划线");
+    if (input.authMode === "env" && (!input.apiKeyEnvVar || !/^[A-Z][A-Z0-9_]{1,63}$/.test(input.apiKeyEnvVar.trim()))) throw new ModelCatalogValidationError("环境变量名须以大写字母开头");
 
     const id = input.id?.trim() ? slugifyId(input.id) : slugifyId(name) || `prov-${crypto.randomUUID().slice(0, 6)}`;
     const existing = this.hostStore.getModelProviderRow(id);
-    const isBuiltin = existing ? Number(existing.builtin) === 1 : id === "magpie-local";
+    if (!id || id === "group" || id === "magpie-local" || Number(existing?.builtin) === 1) throw new ModelCatalogValidationError("渠道标识保留");
+    const endpoints = input.endpoints ?? JSON.parse(String(existing?.endpoints_json || "{}"));
+    for (const [key, value] of Object.entries(endpoints)) {
+      if (!["chat", "responses", "anthropic", "gemini"].includes(key) || (value != null && publicUrl(value)?.origin !== publicUrl(baseUrl)?.origin)) throw new ModelCatalogValidationError("渠道端点必须与渠道地址同源");
+    }
+    const fallbackRefs = checkIds(input.fallbackRefs ?? JSON.parse(String(existing?.fallback_refs_json || "[]")));
+    const enabledModels = checkIds(input.enabledModels ?? JSON.parse(String(existing?.enabled_models_json || "[]")));
     let vaultKeyRef = existing?.vault_key_ref ? String(existing.vault_key_ref) : null;
     let maskedTail = existing?.masked_tail ? String(existing.masked_tail) : null;
     if (input.authMode === "os-vault" && typeof input.rawApiKey === "string" && input.rawApiKey.trim()) {
@@ -383,12 +428,12 @@ export class ModelCatalogService {
       id, name, preset: input.preset ?? (existing ? String(existing.preset) : "custom"),
       iconKey: input.iconKey ?? (existing ? String(existing.icon_key) : "relay"),
       protocol: input.protocol, baseUrl: baseUrl.replace(/\/+$/, ""),
-      endpointsJson: JSON.stringify(input.endpoints ?? (existing ? JSON.parse(String(existing.endpoints_json || "{}")) : {})),
+      endpointsJson: JSON.stringify(endpoints),
       authMode: input.authMode, apiKeyEnvVar: input.authMode === "env" ? (input.apiKeyEnvVar?.trim() ?? null) : null,
       vaultKeyRef, maskedTail, enabled: input.enabled ?? (existing ? Number(existing.enabled) === 1 : true),
-      builtin: isBuiltin, priceRate: typeof input.priceRate === "number" && input.priceRate > 0 ? input.priceRate : existing ? Number(existing.price_rate) : 1.0,
-      fallbackRefsJson: JSON.stringify(input.fallbackRefs ?? (existing ? JSON.parse(String(existing.fallback_refs_json || "[]")) : [])),
-      enabledModelsJson: JSON.stringify(input.enabledModels ?? (existing ? JSON.parse(String(existing.enabled_models_json || "[]")) : [])),
+      builtin: false, priceRate: typeof input.priceRate === "number" && input.priceRate > 0 ? input.priceRate : existing ? Number(existing.price_rate) : 1.0,
+      fallbackRefsJson: JSON.stringify(fallbackRefs),
+      enabledModelsJson: JSON.stringify(enabledModels),
       pickedFromJson: existing ? String(existing.picked_from_json || "[]") : "[]",
       delistedModelsJson: existing ? String(existing.delisted_models_json || "[]") : "[]",
       lastLatencyMs: existing?.last_latency_ms == null ? null : Number(existing.last_latency_ms),
@@ -423,7 +468,7 @@ export class ModelCatalogService {
     if (mode === "magpie-bridge" || mode === "loopback-none") return null;
     if (mode === "env") {
       const envVar = row.api_key_env_var ? String(row.api_key_env_var) : "";
-      return envVar && this.env[envVar] ? String(this.env[envVar]) : null;
+      return /^[A-Z][A-Z0-9_]{1,63}$/.test(envVar) ? this.env[envVar]?.trim() || null : null;
     }
     if (mode === "os-vault" && row.vault_key_ref) return this.vault.get(String(row.vault_key_ref));
     return null;
@@ -432,6 +477,7 @@ export class ModelCatalogService {
   async fetchProviderModels(providerId: string): Promise<{ pickedFromCount: number; newModels: string[]; delistedModels: string[]; models: ModelCatalogEntry[] }> {
     if (providerId === "magpie-local") {
       const res = await this.syncMagpie({ autoBindIfEmpty: false });
+      if (!res.catalog.magpieStatus.online) throw new ModelCatalogValidationError("本机 Magpie 不可用", 502);
       const models = res.catalog.models.filter((m) => m.providerId === "magpie-local");
       return { pickedFromCount: models.length, newModels: [], delistedModels: [], models };
     }
@@ -440,7 +486,8 @@ export class ModelCatalogService {
     const baseUrl = String(row.base_url).replace(/\/+$/, "");
     const protocol = String(row.protocol) as ModelProtocolKind;
     const apiKey = this.resolveProviderApiKey(row);
-    const url = protocol === "google-gemini" ? `${baseUrl}/models` : baseUrl.endsWith("/v1") ? `${baseUrl}/models` : `${baseUrl}/v1/models`;
+    if (!publicUrl(baseUrl) || (!apiKey && !(row.auth_mode === "loopback-none" && isLoopbackUrl(baseUrl)))) throw new ModelCatalogValidationError("渠道凭据或地址不可用");
+    const url = protocol === "google-gemini" ? `${geminiBaseUrl(baseUrl)}/models` : baseUrl.endsWith("/v1") ? `${baseUrl}/models` : `${baseUrl}/v1/models`;
     const headers: Record<string, string> = { Accept: "application/json" };
     if (apiKey) {
       if (protocol === "anthropic-messages") { headers["x-api-key"] = apiKey; headers["anthropic-version"] = "2023-06-01"; }
@@ -448,18 +495,21 @@ export class ModelCatalogService {
       else { headers.Authorization = `Bearer ${apiKey}`; }
     }
     const started = Date.now();
-    const resp = await this.fetchImpl(url, { method: "GET", headers, signal: AbortSignal.timeout(8_000) });
+    const resp = await this.fetchImpl(url, { method: "GET", redirect: "error", headers, signal: AbortSignal.timeout(8_000) }).catch(() => { throw new ModelCatalogValidationError("无法连接模型渠道", 502); });
     const latencyMs = Math.max(1, Date.now() - started);
     if (!resp.ok) throw new ModelCatalogValidationError(`拉取远端模型失败: HTTP ${resp.status}`, 502);
-    const json = (await resp.json()) as { data?: Array<Record<string, unknown>>; models?: Array<Record<string, unknown>> };
+    const json = (await resp.json().catch(() => null)) as { data?: Array<Record<string, unknown>>; models?: Array<Record<string, unknown>> } | null;
+    if (!json || !(Array.isArray(json.data) || Array.isArray(json.models))) throw new ModelCatalogValidationError("渠道模型列表格式无效", 502);
     const list = Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : [];
     const parsed: MagpieModelInfo[] = [];
     for (const item of list) {
-      const id = String(item.id ?? item.name ?? "").replace(/^models\//, "").trim();
+      const rawId = safeId(item?.id ?? item?.name);
+      const id = protocol === "google-gemini" ? rawId?.replace(/^models\//, "") : rawId;
       if (!id) continue;
       parsed.push({
-        id, displayName: String(item.display_name ?? item.displayName ?? id),
-        ownedBy: typeof item.owned_by === "string" ? item.owned_by : undefined,
+        id, displayName: publicText(item.display_name ?? item.displayName) ?? id,
+        ownedBy: safeId(item.owned_by),
+        reasoningLevels: declaredEfforts(item),
         contextWindow: Number(item.context_window ?? item.inputTokenLimit ?? 128_000) || 128_000,
         maxOutputTokens: Number(item.max_output_tokens ?? item.outputTokenLimit ?? 16_384) || 16_384,
         reasoning: typeof item.reasoning === "boolean" ? item.reasoning : undefined,
@@ -470,7 +520,9 @@ export class ModelCatalogService {
     const fetchedSet = new Set(parsed.map((m) => m.id));
     const prevPickedSet = new Set(prevPicked);
     const newModels = parsed.map((m) => m.id).filter((id) => !prevPickedSet.has(id));
-    const delistedModels = prevEnabled.filter((id) => !fetchedSet.has(id));
+    const previouslyDelisted = JSON.parse(String(row.delisted_models_json || "[]")) as string[];
+    const delistedModels = prevEnabled.filter(id => !fetchedSet.has(id) && (prevPickedSet.has(id) || previouslyDelisted.includes(id)));
+    if (this.hostStore.getModelProviderRow(providerId)?.updated_at_ms !== row.updated_at_ms) throw new ModelCatalogValidationError("渠道配置已变更，请重新拉取", 409);
     this.hostStore.upsertModelProviderRow({
       id: String(row.id), name: String(row.name), preset: String(row.preset), iconKey: String(row.icon_key),
       protocol: String(row.protocol), baseUrl: String(row.base_url), endpointsJson: String(row.endpoints_json || "{}"),
@@ -488,16 +540,9 @@ export class ModelCatalogService {
   updateProviderEnabledModels(providerId: string, enabledModels: string[], customAdditions: string[] = []): ModelProviderRecord {
     const row = this.hostStore.getModelProviderRow(providerId);
     if (!row) throw new ModelCatalogValidationError("渠道不存在", 404);
-    const merged = [...new Set([...enabledModels, ...customAdditions].map((s) => s.trim()).filter(Boolean))];
+    const merged = checkIds([...enabledModels, ...customAdditions]);
     const picked = JSON.parse(String(row.picked_from_json || "[]")) as MagpieModelInfo[];
-    const pickedSet = new Set(picked.map((m) => m.id));
-    for (const add of customAdditions) {
-      const clean = add.trim();
-      if (clean && !pickedSet.has(clean)) {
-        picked.push({ id: clean, displayName: clean, contextWindow: 128_000, maxOutputTokens: 16_384 });
-        pickedSet.add(clean);
-      }
-    }
+    if (providerId === "magpie-local" && merged.some(id => !picked.some(m => m.id === id))) throw new ModelCatalogValidationError("本机网关未提供该模型");
     this.hostStore.upsertModelProviderRow({
       id: String(row.id), name: String(row.name), preset: String(row.preset), iconKey: String(row.icon_key),
       protocol: String(row.protocol), baseUrl: String(row.base_url), endpointsJson: String(row.endpoints_json || "{}"),
@@ -521,12 +566,14 @@ export class ModelCatalogService {
       return { ok: true, latencyMs: Math.max(1, Date.now() - started), statusCode: 200 };
     } catch (err) {
       const latencyMs = Math.max(1, Date.now() - started);
-      return { ok: false, latencyMs, statusCode: 502, error: err instanceof Error ? err.message : String(err) };
+      return { ok: false, latencyMs, statusCode: 502, error: err instanceof ModelCatalogValidationError ? err.message : "无法连接模型渠道" };
     }
   }
 
   upsertOverride(ov: Omit<ModelCapabilityOverride, "updatedAtMs">): ModelCapabilityOverride {
-    const full: ModelCapabilityOverride = { ...ov, updatedAtMs: Date.now() };
+    if (!safeId(ov.providerId) || !safeId(ov.modelId) || (ov.note && !publicText(ov.note)) || (ov.displayName && !publicText(ov.displayName)) ||
+        ov.supportedEfforts?.some(e => !["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(e)) || ov.modalities?.some(e => !["text", "image", "audio", "video", "pdf"].includes(e))) throw new ModelCatalogValidationError("模型能力无效");
+    const full: ModelCapabilityOverride = { providerId: ov.providerId, modelId: ov.modelId, displayName: ov.displayName, contextWindow: ov.contextWindow, maxOutputTokens: ov.maxOutputTokens, modalities: ov.modalities, reasoning: ov.reasoning, supportedEfforts: ov.supportedEfforts, note: ov.note, updatedAtMs: Date.now() };
     this.hostStore.upsertModelOverride(full);
     return full;
   }
@@ -539,7 +586,11 @@ export class ModelCatalogService {
     const id = slugifyId(input.id.replace(/^group\//, ""));
     if (!id) throw new ModelCatalogValidationError("路由组 ID 不能为空");
     const ref = `group/${id}`;
-    const members = [...new Set(input.members.map((m) => m.trim()).filter(Boolean))];
+    if (input.source !== "local" || !safeId(input.id) || !publicText(input.name) || (input.note && !publicText(input.note)) || this.hostStore.listModelRoutingGroups().some(g => g.ref === ref && g.source === "magpie")) throw new ModelCatalogValidationError("路由组标识无效或已保留");
+    const members = checkIds(input.members);
+    const disabledMembers = checkIds(input.disabledMembers ?? []);
+    if (input.manualPick && !members.includes(input.manualPick)) throw new ModelCatalogValidationError("无效手动成员");
+    checkEffort(input.defaultEffort ?? "auto");
     if (members.length === 0) throw new ModelCatalogValidationError("路由组至少包含 1 个成员模型");
     const groupMap = new Map<string, string[]>();
     for (const g of this.hostStore.listModelRoutingGroups()) groupMap.set(g.ref, g.members);
@@ -555,13 +606,15 @@ export class ModelCatalogService {
       visited.add(node);
     };
     dfs(ref);
-    const full: ModelRoutingGroup = { ...input, id, ref, members, disabledMembers: input.disabledMembers ?? [], updatedAtMs: Date.now() };
+    const full: ModelRoutingGroup = { ...input, id, ref, members, disabledMembers, updatedAtMs: Date.now() };
     this.hostStore.upsertModelRoutingGroup(full);
     return full;
   }
 
   deleteRoutingGroup(id: string): boolean {
-    return this.hostStore.deleteModelRoutingGroup(id.replace(/^group\//, ""));
+    const slug = id.replace(/^group\//, "");
+    if (this.hostStore.listModelRoutingGroups().some(g => g.id === slug && g.source === "magpie")) throw new ModelCatalogValidationError("不可删除网关路由组");
+    return this.hostStore.deleteModelRoutingGroup(slug);
   }
 
   markMemberRateLimited(modelRef: string, cooldownMs = DEFAULT_COOLDOWN_MS): void {
@@ -577,102 +630,88 @@ export class ModelCatalogService {
   }
 
   resolveExecutionTarget(modelRef: string): ResolvedExecutionTarget | null {
-    const ref = modelRef.trim();
-    if (!ref) return null;
-    const now = Date.now();
-    if (ref.startsWith("group/")) {
-      const group = this.hostStore.listModelRoutingGroups().find((g) => g.ref === ref);
-      if (group && group.source === "local" && group.members.length > 0) {
-        const disabled = new Set(group.disabledMembers);
-        let activeRefs = group.members.filter((m) => !disabled.has(m));
-        if (group.routing === "manual" && group.manualPick && activeRefs.includes(group.manualPick)) {
-          activeRefs = [group.manualPick, ...activeRefs.filter((m) => m !== group.manualPick)];
-        } else {
-          const healthy = activeRefs.filter((m) => !this.isMemberCoolingDown(m, now));
-          const cooled = activeRefs.filter((m) => this.isMemberCoolingDown(m, now));
-          activeRefs = [...healthy, ...cooled];
-        }
-        const resolved = activeRefs.map((m) => this.resolveDirectTarget(m)).filter((x): x is ResolvedExecutionTarget => x !== null);
-        if (resolved.length > 0) {
-          return { ...resolved[0]!, groupId: group.id, sinkOnRateLimit: group.sinkOnRateLimit, fallbackChain: resolved.slice(1) };
-        }
-      }
-    }
-    return this.resolveDirectTarget(ref);
-  }
-
-  private resolveDirectTarget(ref: string): ResolvedExecutionTarget | null {
+    const ref = safeId(modelRef);
+    if (!ref || ref === "heuristic-local") return null;
     const rows = this.hostStore.listModelProviderRows();
-    for (const row of rows) {
-      const pid = String(row.id);
-      if (pid === "magpie-local") continue;
-      if (ref.startsWith(`${pid}/`)) {
-        const modelId = ref.slice(pid.length + 1);
-        const protocol = String(row.protocol) as ModelProtocolKind;
-        const preset = String(row.preset) as ProviderPresetId;
-        const fallbackRefs = JSON.parse(String(row.fallback_refs_json || "[]")) as string[];
-        return {
-          modelRef: ref, providerId: pid, modelId,
-          provider: mapPresetToAgentProvider(preset, protocol),
-          apiFormat: mapProtocolToAgentFormat(protocol),
-          baseUrl: String(row.base_url), apiKey: this.resolveProviderApiKey(row),
-          fallbackChain: fallbackRefs.map((f) => this.resolveDirectTarget(f)).filter((x): x is ResolvedExecutionTarget => x !== null),
-          sinkOnRateLimit: true,
-        };
+    const groups = new Map(this.hostStore.listModelRoutingGroups().map(g => [g.ref, g]));
+    const overrides = this.hostStore.listModelOverrides();
+    const visited = new Set<string>();
+    const targets: ResolvedExecutionTarget[] = [];
+    const visit = (key: string, group?: ModelRoutingGroup) => {
+      if (visited.has(key) || visited.size >= 256) return;
+      visited.add(key);
+      const nested = groups.get(key);
+      if (nested?.source === "local") {
+        const members = nested.members.filter(m => !nested.disabledMembers.includes(m));
+        if (nested.routing === "manual" && nested.manualPick) {
+          if (members.includes(nested.manualPick)) visit(nested.manualPick, group ?? nested);
+        } else {
+          for (const member of members) visit(member, group ?? nested);
+        }
+        return;
       }
-    }
-    const magRow = this.hostStore.getModelProviderRow("magpie-local");
-    const baseUrl = magRow ? String(magRow.base_url) : "http://127.0.0.1:3425/v1";
-    return {
-      modelRef: ref, providerId: "magpie-local", modelId: ref, provider: "local-proxy",
-      apiFormat: /codex|astra/i.test(ref) ? "openai-responses" : "openai-chat",
-      baseUrl, apiKey: null, fallbackChain: [], sinkOnRateLimit: true,
+      const row = rows.find(r => r.id !== "magpie-local" && key.startsWith(`${r.id}/`)) ?? rows.find(r => r.id === "magpie-local");
+      if (!row || !Number(row.enabled)) return;
+      const providerId = String(row.id);
+      const builtin = providerId === "magpie-local";
+      const modelId = builtin ? key : key.slice(providerId.length + 1);
+      if (!safeId(modelId) || !JSON.parse(String(row.enabled_models_json)).includes(modelId) || JSON.parse(String(row.delisted_models_json)).includes(modelId)) return;
+      const protocol = String(row.protocol) as ModelProtocolKind;
+      const endpoints = JSON.parse(String(row.endpoints_json || "{}"));
+      const endpoint = protocol === "google-gemini" ? endpoints.gemini : protocol === "anthropic-messages" ? endpoints.anthropic : protocol === "openai-responses" ? endpoints.responses : endpoints.chat;
+      const baseUrl = String(endpoint ?? row.base_url);
+      if (!publicUrl(baseUrl) || publicUrl(baseUrl)?.origin !== publicUrl(row.base_url)?.origin) return;
+      const apiKey = this.resolveProviderApiKey(row);
+      if (builtin) {
+        const status = this.magpieBridge.getStatus();
+        if (!status.online || !isLoopbackUrl(baseUrl) || status.endpoint !== publicUrl(baseUrl)?.origin || !status.models.some(m => m.id === modelId)) return;
+      } else if (!apiKey && !(row.auth_mode === "loopback-none" && isLoopbackUrl(baseUrl))) return;
+      const info = (JSON.parse(String(row.picked_from_json)) as MagpieModelInfo[]).find(m => m.id === modelId) ?? { id: modelId, displayName: modelId, contextWindow: 128_000 };
+      const ov = overrides.find(o => o.providerId === providerId && o.modelId === modelId);
+      const modelInfo: MagpieModelInfo = { ...info, contextWindow: ov?.contextWindow ?? info.contextWindow,
+        maxOutputTokens: ov?.maxOutputTokens ?? info.maxOutputTokens, modalities: ov?.modalities ?? info.modalities,
+        reasoning: ov?.reasoning ?? info.reasoning, reasoningLevels: ov?.reasoning === false ? [] : ov?.supportedEfforts ?? info.reasoningLevels };
+      targets.push({ modelRef: key, providerId, modelId, modelInfo, provider: mapPresetToAgentProvider(row.preset as ProviderPresetId, protocol),
+        apiFormat: mapProtocolToAgentFormat(protocol), baseUrl, apiKey, apiKeyEnvVar: row.api_key_env_var ? String(row.api_key_env_var) : null,
+        fallbackChain: [], groupId: group?.id, sinkOnRateLimit: group?.sinkOnRateLimit ?? !builtin });
+      if (!builtin) for (const next of JSON.parse(String(row.fallback_refs_json || "[]"))) visit(next, group);
     };
+    visit(ref);
+    targets.sort((a, b) => Number(this.isMemberCoolingDown(a.modelRef)) - Number(this.isMemberCoolingDown(b.modelRef)));
+    const [first, ...fallbackChain] = targets;
+    return first ? { ...first, fallbackChain } : null;
   }
 
   markMemberCooldown(modelRef: string, _groupId?: string | null, cooldownMs = DEFAULT_COOLDOWN_MS): void {
     this.markMemberRateLimited(modelRef, cooldownMs);
   }
 
-  resolveExecutionCandidates(
-    sessionId: string,
-    role: "primary" | "subtask" | "utility" | "decision" = "primary"
-  ): Array<{
-    ref: string;
-    providerId: string;
-    provider: AgentModelProvider;
-    apiFormat: AgentApiFormat;
-    model: string;
-    baseUrl: string | null;
-    apiKey: string | null;
-    groupId: string | null;
-    sinkOnRateLimit: boolean;
-  }> {
+  hasRoleBinding(role: keyof Pick<RoleModelBindings, "primary" | "subtask" | "utility" | "decision">): boolean {
+    return Boolean(this.hostStore.getHostConfigValue<RoleModelBindings>(ROLE_BINDINGS_CONFIG_KEY)?.[role]);
+  }
+
+  resolveExecutionCandidates(sessionId: string, role: "primary" | "subtask" | "utility" | "decision" = "primary", explicitRef?: string): ExecutionCandidate[] {
     const override = role === "primary" ? this.getSessionModelOverride(sessionId) : null;
     const roles = this.getRoleBindings();
-    const primaryRef = override?.modelRef || roles[role] || roles.primary;
-    if (!primaryRef) return [];
-    const groupId = primaryRef.startsWith("group/") ? primaryRef.slice(6) : null;
-    const target = this.resolveExecutionTarget(primaryRef);
+    const ref = explicitRef ?? (override?.modelRef || roles[role] || (role === "subtask" ? roles.primary : ""));
+    const target = this.resolveExecutionTarget(ref);
     if (!target) return [];
-    const toCand = (t: ResolvedExecutionTarget) => ({
-      ref: t.modelRef,
-      providerId: t.providerId,
-      provider: t.provider,
-      apiFormat: t.apiFormat,
-      model: t.modelId,
-      baseUrl: t.baseUrl,
-      apiKey: t.apiKey,
-      groupId,
-      sinkOnRateLimit: true,
-    });
-    const out = [toCand(target)];
-    for (const fbTarget of target.fallbackChain) {
-      if (fbTarget && !out.some((x) => x.ref === fbTarget.modelRef)) {
-        out.push(toCand(fbTarget));
+    return [target, ...target.fallbackChain].map(({ modelRef, modelId, groupId, fallbackChain, ...rest }) => ({
+      ...rest, ref: modelRef, model: modelId, groupId: groupId ?? null,
+    }));
+  }
+
+  async runAuxiliary<T>(role: "utility" | "decision", invoke: (candidate: ExecutionCandidate) => Promise<T>): Promise<T> {
+    const candidates = this.resolveExecutionCandidates("", role);
+    for (const candidate of candidates) {
+      try { return await invoke(candidate); }
+      catch (error) {
+        const safe = safeModelError(error);
+        if (!retryableModelError(safe)) throw safe;
+        if (candidate.sinkOnRateLimit) this.markMemberCooldown(candidate.ref, candidate.groupId);
       }
     }
-    return out;
+    throw new ModelCatalogValidationError("角色渠道不可用");
   }
 
   getProviderSheet(providerId: string): { providerId: string; pickedFrom: ModelCatalogEntry[]; enabledIds: string[]; overrides: Record<string, ModelCapabilityOverride> } {
@@ -685,7 +724,8 @@ export class ModelCatalogService {
     const delistedSet = new Set(JSON.parse(String(row.delisted_models_json || "[]")) as string[]);
     const pickedRaw = JSON.parse(String(row.picked_from_json || "[]")) as MagpieModelInfo[];
     const quotas = this.magpieBridge.readQuotaPools();
-    const pickedFrom = pickedRaw.map((m) => this.buildCatalogEntry(row, m, enabledIds.includes(m.id), delistedSet.has(m.id), overrides[m.id], quotas));
+    const manual = enabledIds.filter(id => !pickedRaw.some(m => m.id === id)).map(id => ({ id, displayName: id, contextWindow: 128_000 }));
+    const pickedFrom = [...pickedRaw, ...manual].map(m => ({ ...this.buildCatalogEntry(row, m, enabledIds.includes(m.id), delistedSet.has(m.id), overrides[m.id], quotas), customAdded: !pickedRaw.includes(m) && !delistedSet.has(m.id) }));
     return { providerId, pickedFrom, enabledIds, overrides };
   }
 
@@ -705,14 +745,16 @@ export class ModelCatalogService {
     const seenRefs = new Set<string>();
     for (const g of groups) {
       if (seenRefs.has(g.ref)) continue;
+      const target = this.resolveExecutionTarget(g.ref);
+      if (!target || (g.source === "magpie" && target.providerId !== "magpie-local")) continue;
+      const source = rows.find(row => row.id === target.providerId);
+      if (!source) continue;
+      const entry = this.buildCatalogEntry(source, target.modelInfo, true, false,
+        ovMap.get(`${target.providerId}::${target.modelId}`), quotaPools);
       seenRefs.add(g.ref);
-      models.push({
-        ref: g.ref, providerId: "group", providerName: g.source === "magpie" ? "智能路由组 (Magpie)" : "智能路由组 (自建)",
-        subProvider: g.source, modelId: g.ref, displayName: g.name, isGroup: true, enabled: true,
-        customAdded: g.source === "local", delisted: false, protocol: "openai-chat", contextWindow: 922_000,
-        maxOutputTokens: 64_000, modalities: ["text", "image"], reasoning: true, supportedEfforts: ["low", "medium", "high", "xhigh"],
-        hasOverride: false, note: g.note ?? `${g.members.length} 节点自动回退`, quotaRemainingPercent: quotaPools[0]?.remainingPercent ?? null,
-      });
+      models.push({ ...entry, ref: g.ref, providerId: "group", providerName: g.source === "magpie" ? "智能路由组 (Magpie)" : "智能路由组 (自建)",
+        subProvider: g.source, modelId: g.ref, displayName: g.name, isGroup: true,
+        customAdded: g.source === "local", note: g.note ?? null });
     }
     for (const row of rows) {
       if (Number(row.enabled) !== 1) continue;

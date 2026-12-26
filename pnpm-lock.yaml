@@ -20,12 +20,13 @@ importers:
 
   packages/maxmini-host:
     dependencies:
+      ws:
+        specifier: 8.23.4
+        version: 8.23.4
+    devDependencies:
       '@maxmini/relay':
         specifier: workspace:*
         version: link:../../services/maxmini-relay
-      ws:
-        specifier: ^8.18.1
-        version: 8.23.4
 
   services/maxmini-relay:
     dependencies:

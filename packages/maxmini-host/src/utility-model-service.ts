@@ -1,3 +1,5 @@
+import type { ModelCatalogService } from "./models/model-catalog-service.js";
+import { requestModelText, publicUrl, redactMetadata } from "./models/model-wire.js";
 /**
  * Maxmini Utility / Helper Model Service (M2).
  *
@@ -130,6 +132,7 @@ export function createDefaultUtilityModelConfig(): UtilityModelConfig {
 }
 
 interface ResolvedEndpoint {
+  catalogRole?: boolean;
   provider: UtilityModelProvider;
   model: string;
   baseUrl: string | null;
@@ -147,6 +150,8 @@ export interface UtilityModelServiceOptions {
 }
 
 export class UtilityModelService {
+  private catalog?: ModelCatalogService;
+  attachModelCatalog(catalog: ModelCatalogService): void { this.catalog = catalog; }
   private readonly hostStore: MaxminiHostStore;
   private readonly env: Record<string, string | undefined>;
   private readonly fetchImpl: typeof fetch;
@@ -734,6 +739,7 @@ export class UtilityModelService {
     if (raw === null) return null;
     const trimmed = String(raw).trim();
     if (!trimmed) return null;
+    if (!publicUrl(trimmed)) throw new UtilityConfigValidationError("Invalid or unsafe model endpoint");
     try {
       const parsed = new URL(trimmed);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -760,6 +766,11 @@ export class UtilityModelService {
         timeoutMs: cfg.timeoutMs,
         thinkingMode: cfg.thinkingMode,
       };
+    }
+    if (this.catalog?.hasRoleBinding("utility")) {
+      const c = this.catalog.resolveExecutionCandidates("", "utility")[0];
+      return { thinkingMode: cfg.thinkingMode, catalogRole: true, provider: cfg.provider, model: c?.model ?? "", baseUrl: c?.baseUrl ?? null,
+        apiKey: c?.apiKey ?? null, apiKeyEnvVar: cfg.apiKeyEnvVar, timeoutMs: cfg.timeoutMs };
     }
     const apiKey = this.hasEnvSecret(cfg.apiKeyEnvVar) ? this.env[cfg.apiKeyEnvVar]!.trim() : null;
     return {
@@ -822,12 +833,13 @@ export class UtilityModelService {
           spaceId: null,
           turnId: null,
           sourceKind: "utility",
-          provider: ep.provider,
-          model: ep.model,
+          provider: res.providerId ?? ep.provider,
+          model: res.model ?? ep.model,
           inputTokens: inTok,
           outputTokens: outTok,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
+          cacheReadTokens: res.usage?.cacheReadTokens ?? 0,
+          cacheWriteTokens: res.usage?.cacheWriteTokens ?? 0,
+          reasoningTokens: res.usage?.reasoningTokens ?? 0,
           estimatedCostUsd: 0,
           contextFillTokens: 0,
           contextWindowLimit: 0,
@@ -847,90 +859,15 @@ export class UtilityModelService {
     systemPrompt: string,
     userPrompt: string,
     maxTokens: number
-  ): Promise<{ text: string | null; error: string | null; inputTokens?: number; outputTokens?: number }> {
+  ) {
     try {
       const signal = AbortSignal.timeout(ep.timeoutMs);
-      if (ep.provider === "anthropic") {
-        const base = ep.baseUrl ?? "https://api.anthropic.com/v1";
-        const resp = await this.fetchImpl(`${base}/messages`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-api-key": ep.apiKey!,
-            "anthropic-version": "2023-06-01",
-          },
-          body: JSON.stringify({
-            model: ep.model,
-            max_tokens: maxTokens,
-            system: systemPrompt,
-            messages: [{ role: "user", content: userPrompt }],
-          }),
-          signal,
-        });
-        if (!resp.ok) return { text: null, error: `anthropic_http_${resp.status}` };
-        const json = (await resp.json()) as { content?: Array<{ type?: string; text?: string }> };
-        const text = json.content?.find((c) => c.type === "text")?.text?.trim() ?? null;
-        return text ? { text, error: null } : { text: null, error: "empty_response" };
-      }
-
-      if (ep.provider === "google") {
-        const base = ep.baseUrl ?? "https://generativelanguage.googleapis.com/v1beta";
-        const resp = await this.fetchImpl(
-          `${base}/models/${encodeURIComponent(ep.model)}:generateContent?key=${encodeURIComponent(ep.apiKey!)}`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: systemPrompt }] },
-              contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-              generationConfig: { maxOutputTokens: maxTokens, temperature: 0.2 },
-            }),
-            signal,
-          }
-        );
-        if (!resp.ok) return { text: null, error: `google_http_${resp.status}` };
-        const json = (await resp.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        const text = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? null;
-        return text ? { text, error: null } : { text: null, error: "empty_response" };
-      }
-
-      const base = ep.baseUrl ?? "https://api.openai.com/v1";
-      const url = base.endsWith("/chat/completions") ? base : `${base}/chat/completions`;
-      const authHeader = ep.apiKey ? `Bearer ${ep.apiKey}` : isLoopbackBaseUrl(url) ? "Bearer magpie-local" : "";
-      const headers: Record<string, string> = { "content-type": "application/json" };
-      if (authHeader) headers.authorization = authHeader;
-      const resp = await this.fetchImpl(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model: ep.model,
-          max_tokens: maxTokens,
-          temperature: 0.2,
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userPrompt },
-          ],
-        }),
-        signal,
-      });
-      if (!resp.ok) return { text: null, error: `openai_http_${resp.status}` };
-      const json = (await resp.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number };
-      };
-      const text = json.choices?.[0]?.message?.content?.trim() ?? null;
-      return text
-        ? {
-            text,
-            error: null,
-            inputTokens: json.usage?.prompt_tokens,
-            outputTokens: json.usage?.completion_tokens,
-          }
-        : { text: null, error: "empty_response" };
-    } catch (err) {
-      return { text: null, error: err instanceof Error ? err.message : "network_error" };
+      const res = ep.catalogRole && this.catalog
+        ? await this.catalog.runAuxiliary("utility", async c => ({ ...await requestModelText(this.fetchImpl, c, systemPrompt, userPrompt, maxTokens, signal), providerId: c.providerId, model: c.model }))
+        : { ...await requestModelText(this.fetchImpl, ep, systemPrompt, userPrompt, maxTokens, signal), providerId: ep.provider, model: ep.model };
+      return { ...res, inputTokens: res.usage?.inputTokens, outputTokens: res.usage?.outputTokens, text: res.text || null, error: res.text ? null : "empty_response" };
+    } catch {
+      return { text: null, error: "utility_request_failed" };
     }
   }
 }

@@ -1,3 +1,5 @@
+import type { ModelCatalogService } from "../models/model-catalog-service.js";
+import { requestModelText, publicUrl, redactMetadata } from "../models/model-wire.js";
 /**
  * Agent Runtime Configuration Service (BYOK env-var only, default mode = "live").
  * Strictly rejects plaintext API keys and reports real readiness / missing-key guidance.
@@ -104,6 +106,8 @@ export interface AgentRuntimeConfigServiceOptions {
 }
 
 export class AgentRuntimeConfigService {
+  private catalog?: ModelCatalogService;
+  attachModelCatalog(catalog: ModelCatalogService): void { this.catalog = catalog; }
   private readonly hostStore: MaxminiHostStore;
   private readonly env: Record<string, string | undefined>;
   private readonly defaultMode: AgentRuntimeMode;
@@ -175,6 +179,7 @@ export class AgentRuntimeConfigService {
         next.baseUrl = null;
       } else if (typeof patch.baseUrl === "string") {
         const trimmed = patch.baseUrl.trim();
+        if (!publicUrl(trimmed)) throw new Error("Invalid or unsafe model endpoint");
         for (const pat of PLAINTEXT_SECRET_PATTERNS) {
           if (pat.test(trimmed)) {
             throw new AgentRuntimeConfigError("baseUrl cannot contain plaintext credentials.");
@@ -247,7 +252,7 @@ export class AgentRuntimeConfigService {
     return this.getConfigView(loadedTools);
   }
 
-  resolveCredentials(): ResolvedAgentCredentials {
+  resolveCredentials(sessionId = ""): ResolvedAgentCredentials {
     const config = this.getConfig();
     if (config.mode === "contract") {
       return {
@@ -258,6 +263,12 @@ export class AgentRuntimeConfigService {
       };
     }
 
+    if (this.catalog && (this.catalog.hasRoleBinding("primary") || (sessionId && this.catalog.getSessionModelOverride(sessionId)))) {
+      const candidate = this.catalog.resolveExecutionCandidates(sessionId, "primary")[0];
+      if (!candidate) return { config, ready: false, apiKeyConfigured: false, apiKey: null, missingReason: "主模型渠道不可用" };
+      return { config: { ...config, provider: candidate.provider, apiFormat: candidate.apiFormat, baseUrl: candidate.baseUrl, model: candidate.model },
+        apiKey: candidate.apiKey, ready: true, apiKeyConfigured: Boolean(candidate.apiKey) };
+    }
     const rawKey = config.apiKeyEnvVar ? this.env[config.apiKeyEnvVar]?.trim() : "";
     const apiKey = rawKey || null;
     const apiKeyConfigured = Boolean(apiKey);

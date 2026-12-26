@@ -3,17 +3,14 @@
  * Always uses an isolated data directory (never touches active ~/.minimax protected state).
  */
 
-import os from "node:os";
+import fs from "node:fs";
 import path from "node:path";
-import { mintPairingBundle, resolveIsolatedDataDir, runSetup } from "./cli-commands.js";
-import { MaxminiHostStore } from "./db/host-store.js";
-import { MaxminiHostServer } from "./http-ws-router.js";
+import { pathToFileURL } from "node:url";
+import { mintPairingBundle, resolveIsolatedDataDir } from "./cli-commands.js";
 import { detectLanIpv4Addresses, MaxminiLanDiscoveryBroadcaster } from "./lan-discovery.js";
-import { MaxminiRealtimeOutlet } from "./realtime-outlet.js";
 import { MaxminiRelayAgent, type RelayEndpointConfig } from "./relay-agent.js";
-import { LocalBunnyRuntimeBridge } from "./runtime-bridge.js";
 import { discoverScreenBinary, ScreenSupervisor } from "./screen-supervisor.js";
-import { WorkbenchProjector } from "./workbench-projector.js";
+import { createLocalRuntimeHostV2 } from "./runtime/local-runtime-host-v2.js";
 
 export * from "./db/bunny-schema.js";
 export * from "./db/host-store.js";
@@ -38,6 +35,8 @@ export * from "./magpie/magpie-bridge.js";
 
 export interface StartHostDaemonOptions {
   dataDir?: string;
+  workspaceRoot?: string;
+  enableMagpieDiscovery?: boolean;
   host?: string;
   port?: number;
   primaryRelay?: string;
@@ -54,75 +53,60 @@ export interface StartHostDaemonOptions {
 
 export async function startHostDaemon(options: StartHostDaemonOptions = {}): Promise<void> {
   const dataDir = resolveIsolatedDataDir(options.dataDir);
-  const setupRes = await runSetup({
-    dataDir,
+  let shutdownHandler: (() => Promise<void>) | undefined;
+  let screenSupervisor: ScreenSupervisor | undefined;
+  // The desktop launches cli.js inside the installation directory. Do not make
+  // the bundled runtime the default writable workspace for model tools.
+  const workspaceRoot = options.workspaceRoot ?? (options.shutdownOnStdinEof ? path.join(dataDir, "workspace") : process.cwd());
+  if (!options.workspaceRoot && options.shutdownOnStdinEof) fs.mkdirSync(workspaceRoot, { recursive: true });
+  if (!fs.statSync(workspaceRoot).isDirectory()) throw new Error("Sunny 工作目录不可用");
+  const listenAddr = options.screenListenAddr ?? process.env.MAXMINI_SCREEN_LISTEN?.trim();
+  const localAuthToken = options.screenAuthToken ?? process.env.MAXMINI_SCREEN_TOKEN?.trim();
+  const internalShutdownToken = options.internalShutdownToken ?? process.env.MAXMINI_INTERNAL_SHUTDOWN_TOKEN?.trim();
+  // Never pass desktop IPC credentials through to hooks, tools or other subprocesses.
+  delete process.env.MAXMINI_INTERNAL_SHUTDOWN_TOKEN;
+  delete process.env.MAXMINI_SCREEN_TOKEN;
+  const external = options.screenExternal ?? Boolean(listenAddr && localAuthToken);
+  if (external && (!localAuthToken || !listenAddr || !/^(?:127\.0\.0\.1|\[::1\]):\d{1,5}$/.test(listenAddr)
+    || Number(listenAddr.split(":").at(-1)) < 1 || Number(listenAddr.split(":").at(-1)) > 65535)) {
+    throw new Error("Sunny 内置画面服务的本机地址或授权不可用");
+  }
+  const discoveredBin = external ? null : discoverScreenBinary(options.screenBin);
+  if (discoveredBin || external) {
+    screenSupervisor = new ScreenSupervisor({ binaryPath: discoveredBin ?? undefined, listenAddr, localAuthToken, external });
+  }
+  const runtimeHost = await createLocalRuntimeHostV2({
+    dataDir, workspaceRoot,
     host: options.host,
     port: options.port,
-    primaryRelayOrigin: options.primaryRelay,
-    backupRelayOrigin: options.backupRelay,
-    skipRelayProbe: true,
-    skipPortProbe: true,
-  });
-
-  const host = options.host ?? setupRes.host;
-  const port = options.port ?? setupRes.port;
-  const bridge = new LocalBunnyRuntimeBridge({ bunnyDataDir: path.join(dataDir, "bunny-data") });
-  const hostStore = new MaxminiHostStore(path.join(dataDir, "host-data"));
-  const projector = new WorkbenchProjector(bridge, hostStore);
-  const outlet = new MaxminiRealtimeOutlet(hostStore);
-  const envScreenListen = process.env.MAXMINI_SCREEN_LISTEN?.trim();
-  const envScreenToken = process.env.MAXMINI_SCREEN_TOKEN?.trim();
-  const useExternalScreen = Boolean(options.screenExternal || (envScreenListen && envScreenToken));
-  const discoveredScreenBin = useExternalScreen ? null : discoverScreenBinary(options.screenBin);
-  const screenSupervisor = useExternalScreen
-    ? new ScreenSupervisor({
-        external: true,
-        listenAddr: options.screenListenAddr ?? envScreenListen ?? "127.0.0.1:18789",
-        localAuthToken: options.screenAuthToken ?? envScreenToken,
-      })
-    : discoveredScreenBin
-      ? new ScreenSupervisor({
-          binaryPath: discoveredScreenBin,
-          listenAddr: options.screenListenAddr ?? "127.0.0.1:18789",
-          localAuthToken: options.screenAuthToken,
-        })
-      : undefined;
-  if (screenSupervisor) {
-    const h = await screenSupervisor.startAndWaitReady();
-    if (!h.ok) {
-      console.warn(`[maxmini-host] maxmini-screen sidecar standby: ${h.error ?? "unavailable"}`);
-    }
-  }
-
-  const internalShutdownToken =
-    options.internalShutdownToken ?? process.env.MAXMINI_INTERNAL_SHUTDOWN_TOKEN?.trim() ?? undefined;
-
-  let shutdownHandler: (() => Promise<void>) | null = null;
-  const server = new MaxminiHostServer({
-    host,
-    port,
-    hostName: setupRes.hostName,
-    dataDir,
-    bridge,
-    hostStore,
-    projector,
-    outlet,
-    allowMagpieDefaultPortProbe: true,
-    screenSupervisor,
-    ownScreenSupervisor: Boolean(screenSupervisor) && !useExternalScreen,
-    internalShutdownToken,
-    onShutdownRequested: () => {
-      if (shutdownHandler) {
-        void shutdownHandler();
-      }
+    primaryRelay: options.primaryRelay,
+    backupRelay: options.backupRelay,
+    deviceId: options.deviceId,
+    allowMagpieDefaultPortProbe: options.enableMagpieDiscovery !== false,
+    extraServerOptions: {
+      screenSupervisor,
+      ownScreenSupervisor: Boolean(screenSupervisor && !external),
+      internalShutdownToken,
+      onShutdownRequested: () => { void shutdownHandler?.(); },
     },
   });
-
-  const magpieRes = await server.probeAndBindMagpie({ autoBind: true }).catch(() => null);
-  if (magpieRes?.status.online) {
-    console.log(`[maxmini-host] Magpie auto-bridge online (${magpieRes.status.endpoint}, primary=${magpieRes.boundPrimaryModel ?? server.agentRuntime.configService.getConfig().model})`);
+  const { hostStore, server, setup: setupRes } = runtimeHost;
+  if (screenSupervisor && !external) {
+    const health = await screenSupervisor.startAndWaitReady();
+    if (!health.ok) console.warn("[Sunny] 画面服务暂不可用");
   }
-  const listening = await server.listen();
+  if (options.enableMagpieDiscovery !== false) {
+    try {
+      const bound = await server.probeAndBindMagpie({ autoBind: false });
+      if (bound.status.online) {
+        await runtimeHost.modelCatalog.syncMagpie({ reuseProbe: true, autoBindIfEmpty: true });
+        runtimeHost.magpieBridge.bindSearchIfUnset(runtimeHost.searchRegistry);
+      }
+    } catch {
+      console.warn("[Sunny] 本机 Magpie 暂不可用，保留已保存的渠道设置");
+    }
+  }
+  const listening = await runtimeHost.start();
   const device = hostStore.listPairedDevices()[0];
   const deviceId = options.deviceId ?? device?.deviceId ?? setupRes.deviceId;
 
@@ -169,7 +153,7 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
     listening.host === "0.0.0.0" || listening.host === "::"
       ? (detectLanIpv4Addresses()[0] ?? "127.0.0.1")
       : listening.host;
-  const bundle = mintPairingBundle(hostStore, {
+  mintPairingBundle(hostStore, {
     hostName: setupRes.hostName,
     primaryRelayOrigin: primaryRelay,
     backupRelayOrigin: backupRelay,
@@ -177,8 +161,6 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
   });
 
   console.log(`[maxmini-host] listening on ${listening.origin} (steward=Sunny, version=${setupRes.hostVersion}, dataDir=${dataDir})`);
-  console.log(`[maxmini-host] 6-digit magnet code: ${bundle.formattedCode}`);
-  console.log(`[maxmini-host] pairing URI: ${bundle.pairingUri}`);
 
   let shuttingDown = false;
   const shutdown = async () => {
@@ -187,10 +169,7 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
     try {
       await lanDiscovery?.stop();
       await relayAgent?.stop();
-      await server.close();
-      outlet.dispose();
-      hostStore.close();
-      bridge.close();
+      await runtimeHost.stop();
     } finally {
       process.exit(0);
     }
@@ -210,11 +189,13 @@ function parseArg(flag: string): string | undefined {
   return idx >= 0 ? process.argv[idx + 1] : undefined;
 }
 
-const isMain = process.argv[1] && import.meta.url.endsWith(path.resolve(process.argv[1]).replace(/\\/g, "/"));
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
   const portRaw = parseArg("--port");
   await startHostDaemon({
-    dataDir: parseArg("--data-dir") ?? path.join(os.tmpdir(), "maxmini-host-isolated"),
+    dataDir: parseArg("--data-dir"),
+    workspaceRoot: parseArg("--workspace"),
+    enableMagpieDiscovery: !process.argv.includes("--no-magpie-probe"),
     host: parseArg("--host") ?? "0.0.0.0",
     port: portRaw ? Number(portRaw) : 18788,
     primaryRelay: parseArg("--relay-primary"),
@@ -225,4 +206,8 @@ if (isMain) {
 }
 export * from "./models/model-catalog-service.js";
 export * from "./bunny/bunny-orchestrator.js";
-
+export * from "./runtime/local-runtime-host-v2.js";
+export * from "./runtime/worktree-service.js";
+export * from "./runtime/cron-scheduler.js";
+export * from "./runtime/background-subagent.js";
+export * from "./runtime/history-compaction.js";

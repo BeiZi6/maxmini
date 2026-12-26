@@ -195,6 +195,7 @@ export function getAgentSetupPrompt(): {
   sourcePath: string | null;
 } {
   const candidates = [
+    path.resolve(__dirname, "../../../docs/AGENT_SETUP_PROMPT.md"),
     path.resolve(__dirname, "../../../../docs/AGENT_SETUP_PROMPT.md"),
     path.resolve(__dirname, "../../../../../docs/AGENT_SETUP_PROMPT.md"),
     path.resolve(process.cwd(), "docs/AGENT_SETUP_PROMPT.md"),
@@ -211,7 +212,7 @@ export function getAgentSetupPrompt(): {
       };
     }
   }
-  const fallback = "Install and run Maxmini host via: maxmini setup --non-interactive --json && maxmini doctor --json && maxmini pair --qr --json";
+  const fallback = "配置 Sunny 宿主机请运行 maxmini setup --non-interactive --json && maxmini doctor --json && maxmini pair --qr --json";
   return {
     version: AGENT_SETUP_PROMPT_VERSION,
     markdown: fallback,
@@ -308,6 +309,7 @@ export async function runDoctor(options: {
   primaryRelayOrigin?: string;
   skipRelayProbe?: boolean;
   skipPortProbe?: boolean;
+  skipMagpieProbe?: boolean;
   hostStore?: MaxminiHostStore;
   screenBinaryPath?: string;
   screenListenAddr?: string;
@@ -320,13 +322,14 @@ export async function runDoctor(options: {
   try {
     const checks: DoctorCheckItem[] = [];
 
-    const major = Number(process.versions.node.split(".")[0] ?? "0");
+    const [major = 0, minor = 0] = process.versions.node.split(".").map(Number);
+    const supported = (major === 22 && minor >= 19) || (major === 24 && minor >= 2) || major === 25 || major === 26;
     checks.push({
       id: "node",
       label: "Node.js Runtime",
-      status: major >= 22 ? "ok" : "fail",
-      detail: `Node.js v${process.versions.node} (requires >= 22.0.0)`,
-      hint: major >= 22 ? undefined : "Upgrade Node.js to v22 LTS or newer.",
+      status: supported ? "ok" : "fail",
+      detail: `Node.js v${process.versions.node} (>=22.19 <23 || >=24.2 <27)`,
+      hint: supported ? undefined : "请使用 Sunny 随包提供的 Node.js 24 运行时。",
     });
 
     let gitVersion: string | null = null;
@@ -512,19 +515,21 @@ export async function runDoctor(options: {
       if (ownsExt) extReg.dispose();
     }
 
-    const magpieBridge = new MagpieBridgeService({ allowDefaultPortProbe: !options.skipRelayProbe });
-    const magpieStatus = await magpieBridge.probe();
-    checks.push({
-      id: "magpie_bridge",
-      label: "Local Magpie Read-Only Bridge",
-      status: magpieStatus.online ? "ok" : "warn",
-      detail: magpieStatus.online
-        ? `Magpie v${magpieStatus.version ?? "local"} online at ${magpieStatus.endpoint} (${magpieStatus.modelCount} models, primary=${magpieStatus.routedPrimaryModel ?? "none"}, utility=${magpieStatus.routedUtilityModel ?? "none"}, mcp=${magpieStatus.mcpSearchReady}).`
-        : `Local Magpie gateway not detected/online (${magpieStatus.error ?? "standby"}). BYOK env-var routing remains available.`,
-      hint: magpieStatus.online
-        ? undefined
-        : "Start local Magpie or run 'maxmini config auto --json' after Magpie is online.",
-    });
+    if (!options.skipMagpieProbe) {
+      const magpieBridge = new MagpieBridgeService({ allowDefaultPortProbe: !options.skipRelayProbe });
+      const magpieStatus = await magpieBridge.probe();
+      checks.push({
+        id: "magpie_bridge",
+        label: "Local Magpie Read-Only Bridge",
+        status: magpieStatus.online ? "ok" : "warn",
+        detail: magpieStatus.online
+          ? `Magpie v${magpieStatus.version ?? "local"} online at ${magpieStatus.endpoint} (${magpieStatus.modelCount} models, primary=${magpieStatus.routedPrimaryModel ?? "none"}, utility=${magpieStatus.routedUtilityModel ?? "none"}, mcp=${magpieStatus.mcpSearchReady}).`
+          : `Local Magpie gateway not detected/online (${magpieStatus.error ?? "standby"}). BYOK env-var routing remains available.`,
+        hint: magpieStatus.online
+          ? undefined
+          : "Start local Magpie or run 'maxmini config auto --json' after Magpie is online.",
+      });
+    }
 
     const lanIps = detectLanIpv4Addresses();
     checks.push({
@@ -577,6 +582,10 @@ export async function runSetup(options: {
   primaryRelayOrigin?: string;
   backupRelayOrigin?: string;
   rotateSecret?: boolean;
+  skipMagpieProbe?: boolean;
+  minimaxHomeDir?: string;
+  workspaceRoot?: string;
+  compatSkillDirs?: string[];
   skipRelayProbe?: boolean;
   skipPortProbe?: boolean;
 } = {}): Promise<SetupCommandResult> {
@@ -635,6 +644,10 @@ export async function runSetup(options: {
       dataDir,
       port,
       hostStore,
+      workspaceRoot: options.workspaceRoot,
+      minimaxHomeDir: options.minimaxHomeDir,
+      compatSkillDirs: options.compatSkillDirs,
+      skipMagpieProbe: options.skipMagpieProbe,
       skipRelayProbe: options.skipRelayProbe ?? true,
       skipPortProbe: options.skipPortProbe,
     });

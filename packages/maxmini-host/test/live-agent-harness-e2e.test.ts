@@ -123,6 +123,7 @@ test("Live Agent Harness Full Multi-Step E2E: SSE streaming + MCP web_search + w
   // 3. Local OpenAI-Compatible Streaming SSE LLM Server driving real multi-step tool loop
   let mainLlmRound = 0;
   let subLlmCalls = 0;
+  let reviewCalls = 0;
   let sendToUserDispatchedAtMs = 0;
   const observedToolResultNames: string[] = [];
 
@@ -154,10 +155,20 @@ test("Live Agent Harness Full Multi-Step E2E: SSE streaming + MCP web_search + w
     }
 
     // Delegated Bunny worker turn (distinct system prompt)
-    if (sys.includes("delegated Maxmini worker")) {
+    if (sys.includes("independent Sunny verifier")) {
+      reviewCalls++;
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const delta = toolMsgs.length ? { content: JSON.stringify({ verdict: "pass", evidence: ["Read deliverable-report.md and matched FACT_TOKEN_9482"] }) } :
+        { tool_calls: [{ index: 0, id: "review_read", function: { name: "read_file", arguments: JSON.stringify({ path: "deliverable-report.md" }) } }] };
+      if (toolMsgs.length) assert.match(String(toolMsgs[0]?.content), /FACT_TOKEN_9482/);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: toolMsgs.length ? "stop" : "tool_calls" }] })}\n\n`);
+      res.end("data: [DONE]\n\n");
+      return;
+    }
+    if (sys.includes("autonomous Sunny sub-agent")) {
       subLlmCalls += 1;
       res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
-      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Subtask verified report and workspace integrity." } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Subtask inspected deliverable-report.md and identified FACT_TOKEN_9482." } }] })}\n\n`);
       res.write("data: [DONE]\n\n");
       res.end();
       return;
@@ -400,6 +411,9 @@ test("Live Agent Harness Full Multi-Step E2E: SSE streaming + MCP web_search + w
     // 4. Wait for turn completion
     await waitForEvent(events, (e) => e.type === "bunny.turn.ended" && e.payload.turnId === postRes.turnId);
 
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && reviewCalls < 2) await new Promise(r => setTimeout(r, 20));
+    assert.equal(reviewCalls, 2, "Independent verifier must read the deliverable before closure");
     // Verify real side effects across every layer:
     assert.equal(mcpSearchCalls, 1, "MCP search server should have been invoked by web_search");
     assert.equal(subLlmCalls, 1, "Delegated Bunny subtask should have run a real sub-turn");

@@ -136,7 +136,10 @@ export interface ExtensionRegistryOptions {
   fetchImpl?: typeof fetch;
 }
 
-export function createDefaultExtensionsConfig(): ExtensionsConfig {
+type StoredExtensionsConfig = ExtensionsConfig & { mcpOverrides: Record<string, boolean> };
+type ExtensionSwitches = Pick<ExtensionsConfig, "compatibilityReadOnlyEnabled" | "includeCompatSkillDirs" | "mcpEnabled" | "hooksEnabled" | "allowReadOnlyPluginHooks">;
+
+export function createDefaultExtensionsConfig(): StoredExtensionsConfig {
   return {
     compatibilityReadOnlyEnabled: true,
     includeCompatSkillDirs: true,
@@ -145,6 +148,7 @@ export function createDefaultExtensionsConfig(): ExtensionsConfig {
     allowReadOnlyPluginHooks: false,
     pluginOverrides: {},
     skillOverrides: {},
+    mcpOverrides: {},
     updatedAtMs: Date.now(),
   };
 }
@@ -307,6 +311,11 @@ function parseSkillFile(
 }
 
 export class ExtensionRegistry {
+  private readonly policyListeners = new Set<() => void>();
+  onPolicyChange(listener: () => void): () => void {
+    this.policyListeners.add(listener);
+    return () => { this.policyListeners.delete(listener); };
+  }
   private readonly hostStore?: MaxminiHostStore;
   private readonly dataDir: string;
   private readonly workspaceRoot: string;
@@ -316,7 +325,8 @@ export class ExtensionRegistry {
   private readonly mcpManager: PluginMcpManager;
   private readonly hookRunner: PluginHookRunner;
 
-  private config: ExtensionsConfig;
+  private config: StoredExtensionsConfig;
+  private disposed = false;
   private plugins = new Map<string, LoadedPluginRecord>();
   private skills = new Map<string, LoadedSkillRecord>();
   private subagents = new Map<string, LoadedPluginSubagent>();
@@ -349,9 +359,9 @@ export class ExtensionRegistry {
     this.scanAllSourcesSync();
   }
 
-  private loadPersistedConfig(): ExtensionsConfig {
+  private loadPersistedConfig(): StoredExtensionsConfig {
     const defaults = createDefaultExtensionsConfig();
-    const saved = this.hostStore?.getHostConfigValue<Partial<ExtensionsConfig>>(HOST_CONFIG_KEY);
+    const saved = this.hostStore?.getHostConfigValue<Partial<StoredExtensionsConfig>>(HOST_CONFIG_KEY);
     if (!saved || typeof saved !== "object") return defaults;
     return {
       compatibilityReadOnlyEnabled:
@@ -380,13 +390,11 @@ export class ExtensionRegistry {
               Object.entries(saved.skillOverrides).filter(([, v]) => typeof v === "boolean")
             )
           : {},
+      mcpOverrides: saved.mcpOverrides && typeof saved.mcpOverrides === "object" && !Array.isArray(saved.mcpOverrides)
+        ? Object.fromEntries(Object.entries(saved.mcpOverrides).filter(([, v]) => typeof v === "boolean"))
+        : {},
       updatedAtMs: typeof saved.updatedAtMs === "number" ? saved.updatedAtMs : defaults.updatedAtMs,
     };
-  }
-
-  private persistConfig(): void {
-    this.config.updatedAtMs = Date.now();
-    this.hostStore?.setHostConfigValue(HOST_CONFIG_KEY, this.config, this.config.updatedAtMs);
   }
 
   private resolvePluginDataDir(pluginName: string): string {
@@ -473,6 +481,7 @@ export class ExtensionRegistry {
   }
 
   private applyEnablementAndSyncManagers(): void {
+    for (const listener of this.policyListeners) listener();
     this.subagents.clear();
     this.hooks = [];
 
@@ -515,7 +524,7 @@ export class ExtensionRegistry {
       }
 
       for (const mcpDef of plugin.mcpServers) {
-        mcpDefs.push({ def: mcpDef, enabled: pluginEnabled });
+        mcpDefs.push({ def: mcpDef, enabled: pluginEnabled && this.config.mcpOverrides[mcpDef.id] !== false });
       }
     }
 
@@ -1103,11 +1112,12 @@ export class ExtensionRegistry {
     });
   }
 
-  getConfig(): ExtensionsConfig {
+  getConfig(): StoredExtensionsConfig {
     return {
       ...this.config,
       pluginOverrides: { ...this.config.pluginOverrides },
       skillOverrides: { ...this.config.skillOverrides },
+      mcpOverrides: { ...this.config.mcpOverrides },
     };
   }
 
@@ -1153,58 +1163,60 @@ export class ExtensionRegistry {
   }
 
   updateConfig(
-    patch: Partial<Pick<ExtensionsConfig, "compatibilityReadOnlyEnabled" | "includeCompatSkillDirs" | "mcpEnabled" | "hooksEnabled" | "allowReadOnlyPluginHooks">>
+    patch: Partial<ExtensionSwitches>,
+    overrides: Partial<Pick<StoredExtensionsConfig, "pluginOverrides" | "skillOverrides" | "mcpOverrides">> = {},
+    dynamic?: { store: MaxminiHostStore; moduleId: string; state: Record<string, boolean | string | number> }
   ): ExtensionsSnapshot {
-    let needsRescan = false;
-    if (typeof patch.compatibilityReadOnlyEnabled === "boolean") {
-      if (this.config.compatibilityReadOnlyEnabled !== patch.compatibilityReadOnlyEnabled) needsRescan = true;
-      this.config.compatibilityReadOnlyEnabled = patch.compatibilityReadOnlyEnabled;
+    if (this.disposed) throw new ExtensionValidationError("Extension registry is disposed.");
+    const next = this.getConfig();
+    for (const key of ["compatibilityReadOnlyEnabled", "includeCompatSkillDirs", "mcpEnabled", "hooksEnabled", "allowReadOnlyPluginHooks"] as const) {
+      if (typeof patch[key] === "boolean") next[key] = patch[key];
     }
-    if (typeof patch.includeCompatSkillDirs === "boolean") {
-      if (this.config.includeCompatSkillDirs !== patch.includeCompatSkillDirs) needsRescan = true;
-      this.config.includeCompatSkillDirs = patch.includeCompatSkillDirs;
+    const serverIds = new Set(this.mcpManager.listSummaries().map(s => s.id));
+    for (const [kind, ids] of [["pluginOverrides", this.plugins], ["skillOverrides", this.skills], ["mcpOverrides", serverIds]] as const) {
+      for (const [id, enabled] of Object.entries(overrides[kind] ?? {})) {
+        if (!ids.has(id)) throw new ExtensionNotFoundError(`Unknown ${kind.replace("Overrides", "")} '${id}'.`);
+        if (typeof enabled !== "boolean") throw new ExtensionValidationError(`Expected boolean for '${id}'.`);
+        next[kind][id] = enabled;
+      }
     }
-    if (typeof patch.mcpEnabled === "boolean") {
-      this.config.mcpEnabled = patch.mcpEnabled;
-    }
-    if (typeof patch.hooksEnabled === "boolean") {
-      this.config.hooksEnabled = patch.hooksEnabled;
-    }
-    if (typeof patch.allowReadOnlyPluginHooks === "boolean") {
-      this.config.allowReadOnlyPluginHooks = patch.allowReadOnlyPluginHooks;
-    }
-    this.persistConfig();
-    if (needsRescan) {
-      this.scanAllSourcesSync();
+    const rescan = next.compatibilityReadOnlyEnabled !== this.config.compatibilityReadOnlyEnabled ||
+      next.includeCompatSkillDirs !== this.config.includeCompatSkillDirs;
+    next.updatedAtMs = Date.now();
+    if (dynamic) {
+      // Commit both views before revoking approvals or disposing any running clients.
+      const { store, moduleId, state } = dynamic;
+      if (this.hostStore && this.hostStore !== store) throw new ExtensionValidationError("Extension stores differ.");
+      store.db.exec("BEGIN IMMEDIATE");
+      try {
+        store.setHostConfigValue(HOST_CONFIG_KEY, next, next.updatedAtMs);
+        store.saveDynamicModuleState(moduleId, state, next.updatedAtMs);
+        store.db.exec("COMMIT");
+      } catch (err) {
+        store.db.exec("ROLLBACK");
+        throw err;
+      }
     } else {
-      this.applyEnablementAndSyncManagers();
+      this.hostStore?.setHostConfigValue(HOST_CONFIG_KEY, next, next.updatedAtMs);
     }
+    this.config = next;
+    if (rescan) this.scanAllSourcesSync();
+    else this.applyEnablementAndSyncManagers();
     return this.getSnapshot();
   }
 
   setPluginEnabled(pluginId: string, enabled: boolean): ExtensionsSnapshot {
-    if (!this.plugins.has(pluginId)) {
-      throw new ExtensionNotFoundError(`Unknown plugin '${pluginId}'.`);
-    }
-    this.config.pluginOverrides[pluginId] = enabled;
-    this.persistConfig();
-    this.applyEnablementAndSyncManagers();
-    return this.getSnapshot();
+    return this.updateConfig({}, { pluginOverrides: { [pluginId]: enabled } });
   }
 
   setSkillEnabled(skillId: string, enabled: boolean): ExtensionsSnapshot {
-    if (!this.skills.has(skillId)) {
-      throw new ExtensionNotFoundError(`Unknown skill '${skillId}'.`);
-    }
-    this.config.skillOverrides[skillId] = enabled;
-    this.persistConfig();
-    this.applyEnablementAndSyncManagers();
-    return this.getSnapshot();
+    return this.updateConfig({}, { skillOverrides: { [skillId]: enabled } });
   }
 
   async reload(options?: { discoverMcp?: boolean; signal?: AbortSignal }): Promise<ExtensionsSnapshot> {
+    if (this.disposed) throw new ExtensionValidationError("Extension registry is disposed.");
     this.mcpManager.dispose();
-    this.config = this.loadPersistedConfig();
+    if (this.hostStore) this.config = this.loadPersistedConfig();
     this.scanAllSourcesSync();
     if (options?.discoverMcp) {
       await this.mcpManager.ensureToolsDiscovered(options.signal, true);
@@ -1318,8 +1330,9 @@ export class ExtensionRegistry {
   async getMcpAgentTools(
     options?: { allowServers?: string[]; disallowedTools?: string[]; signal?: AbortSignal; forceDiscover?: boolean }
   ): Promise<AgentTool[]> {
-    if (!this.config.mcpEnabled) return [];
-    await this.mcpManager.ensureToolsDiscovered(options?.signal, options?.forceDiscover ?? false);
+    if (this.disposed || !this.config.mcpEnabled || options?.signal?.aborted) return [];
+    await this.mcpManager.ensureToolsDiscovered(options?.signal, options?.forceDiscover ?? false, options?.allowServers);
+    if (options?.signal?.aborted) return [];
     return this.mcpManager.getAgentTools({
       allowServers: options?.allowServers,
       disallowedTools: options?.disallowedTools,
@@ -1354,6 +1367,14 @@ export class ExtensionRegistry {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const listener of this.policyListeners) listener();
+    this.policyListeners.clear();
+    this.plugins.clear();
+    this.skills.clear();
+    this.subagents.clear();
+    this.hooks.length = 0;
     this.mcpManager.dispose();
   }
 }

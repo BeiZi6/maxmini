@@ -199,3 +199,64 @@ test('06: PostCompact failure cannot turn a durable answer into a failed turn',a
   assert.equal(events.filter(e=>e.type==='bunny.turn.committed').length,1);
   assert.equal(events.filter(e=>e.type==='bunny.hook.post_compact_failed').length,1);
 });
+
+test('12: failed provider abort keeps the original call live and consumes the steer at the next safe point', async t => {
+  const {host,send,sid,requests,wires,store,origin,post}=await start(t,true);
+  const events=await watch(t,origin);
+  await send('owner');
+  await until(()=>requests.length===1);
+  const abort=AbortController.prototype.abort;
+  let failures=0;
+  const fault=t.mock.method(AbortController.prototype,'abort',function(this:AbortController, reason?:unknown) {
+    if (reason instanceof Error && reason.message==='LLM call preempted by new user input') {
+      failures++; throw new Error('provider rejected cancellation');
+    }
+    abort.call(this,reason);
+  });
+  const ack=await (await post('messages',{clientMsgId:'after-fault',text:'not lost',mode:'preempt',autoGenerateTitle:false})).json() as {steerOutcome:string};
+  fault.mock.restore();
+  assert.equal(failures,1);
+  assert.equal(ack.steerOutcome,'preempt_failed');
+  assert.equal(requests[0]!.destroyed,false);
+  finish(requests[0]!,'first answer');
+  await until(()=>requests.length===2);
+  assert.equal(wires[1]!.messages.filter(m=>m.content==='not lost').length,1);
+  finish(requests[1]!,'second answer');
+  await until(()=>!host.harness.isSessionBusy(sid));
+  assert.equal(events.filter(e=>e.type==='bunny.assistant.response_discarded').length,0);
+  assert.equal(store.listPendingTurnQueue(sid).length,0);
+  assert.equal(store.readSessionHistory<{content:string}>(sid)!.filter(m=>m.content==='not lost').length,1);
+});
+
+test('12: simultaneous preempted + merged inputs reuse one request; incompatible effort is handed_back once',async t=>{
+  const {host,send,requests,wires,sid,store}=await start(t,true);
+  await send('first'); await until(()=>requests.length===1);
+  const steer=(text:string,effort:'low'|'high')=>host.harness.admitQueuedTurn({sessionId:sid,clientMsgId:text,text,turnId:`turn_${text}`,mode:'preempt',effort});
+  assert.equal(steer('a-input','low').steerOutcome,'preempted');
+  assert.equal(steer('b-input','low').steerOutcome,'merged');
+  assert.equal(steer('c-input','high').steerOutcome,'handed_back');
+  await until(()=>requests.length===2);
+  assert.deepEqual(wires[1]!.messages.filter(m=>m.role==='user').map(m=>m.content),['hello','a-input','b-input']);
+  finish(requests[1]!,'first answer');
+  await until(()=>requests.length===3);
+  assert.equal(wires[2]!.messages.at(-1)?.content,'c-input');
+  finish(requests[2]!,'second answer');
+  await until(()=>!host.harness.isSessionBusy(sid));
+  assert.deepEqual(store.readSessionHistory<{role:string;content:string}>(sid)!.filter(m=>m.role==='user').map(m=>m.content),['hello','a-input','b-input','c-input']);
+  assert.equal(store.listPendingTurnQueue(sid).length,0);
+});
+
+test('12: turn_ended while cancellation unwinds releases the next human input to exactly one successor',async t=>{
+  const {host,send,requests,wires,sid,store}=await start(t,true);
+  const id=await send('first'); await until(()=>requests.length===1);
+  assert.equal(host.harness.cancelTurn(sid,id),true);
+  const next={sessionId:sid,clientMsgId:'successor',text:'after-cancel',turnId:'turn_after',mode:'preempt' as const};
+  assert.equal(host.harness.admitQueuedTurn(next).steerOutcome,'turn_ended');
+  await until(()=>requests.length===2);
+  assert.equal(wires[1]!.messages.at(-1)?.content,'after-cancel');
+  finish(requests[1]!,'received'); await until(()=>!host.harness.isSessionBusy(sid));
+  assert.equal(host.harness.admitQueuedTurn(next).steerOutcome,'turn_ended');
+  assert.equal(requests.length,2);
+  assert.equal(store.listPendingTurnQueue(sid).length,0);
+  assert.equal(store.readSessionHistory<{content:string}>(sid)!.filter(m=>m.content==='after-cancel').length,1);
+});

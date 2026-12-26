@@ -99,6 +99,11 @@ export interface ArtifactRecord {
 }
 
 export interface ActiveTaskNode {
+  review?: string;
+  verdictResult?: string;
+  completionReason?: string;
+  reportPending?: boolean;
+  awaitingSync?: boolean;
   sessionId: string;
   assignerSessionId: string;
   title: string;
@@ -1219,6 +1224,8 @@ export interface MessageAttachmentRecord {
 
 export interface ChatSessionSummary {
   sessionId: string;
+  modelRef?: string;
+  effort?: ThinkingEffortPreference;
   title: string;
   spaceId: string | null;
   isPrimary: boolean;
@@ -1448,6 +1455,7 @@ export type SteerOutcome =
   | "turn_ended";
 
 export interface QueuedTurnMessage {
+  turnId?: string;
   messageId: string;
   clientMsgId: string;
   sessionId: string;

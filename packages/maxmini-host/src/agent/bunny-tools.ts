@@ -7,6 +7,7 @@
  *   - manage_space, working_state, delegate_assignment, record_deliverable (live Bunny orchestration & Workbench sync)
  */
 
+import { prepareCronJob } from "../runtime/cron-scheduler.js";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -18,6 +19,10 @@ import type {
   WorkingStateKind,
 } from "../../../../protocol/types.js";
 import type { ExtensionRegistry } from "../extensions/extension-registry.js";
+import type { BunnyOrchestrator, AssignmentDispatchReceipt } from "../bunny/bunny-orchestrator.js";
+import type { MaxminiHostStore } from "../db/host-store.js";
+import type { BackgroundSubagentManager } from "../runtime/background-subagent.js";
+import type { WorktreeExecutionService } from "../runtime/worktree-service.js";
 import type { LocalBunnyRuntimeBridge } from "../runtime-bridge.js";
 import type { SearchPluginRegistry } from "../search/search-registry.js";
 import {
@@ -26,6 +31,18 @@ import {
   type AgentTool,
   type SendToUserDelivery,
 } from "../vendor-upstream/minimax-code/index.js";
+
+export interface AsyncDelegateRequest {
+  requestId?: string;
+  title: string;
+  objective: string;
+  spaceId: string | null;
+  workspaceDir?: string;
+  agentType?: string;
+  worktree?: boolean;
+  model?: string;
+  attachments?: string[];
+}
 
 export interface DelegateSubtaskRequest {
   title: string;
@@ -54,6 +71,14 @@ export interface BunnyToolFactoryDeps {
   isSubtask?: boolean;
   onSendToUser?: (toolCallId: string, delivery: SendToUserDelivery) => Promise<void>;
   onDeliverableRecorded?: (artifact: ArtifactRecord) => void;
+  hostStore?: MaxminiHostStore;
+  orchestrator?: BunnyOrchestrator;
+  worktreeService?: WorktreeExecutionService;
+  subagentManager?: BackgroundSubagentManager;
+  onSpawnSubagent?: (input: { title: string; objective: string; model?: string; maxSteps?: number; maxTokens?: number; timeoutMs?: number }) => ReturnType<BackgroundSubagentManager["spawnSubagent"]>;
+  onAsyncDelegateSubtask?: (req: AsyncDelegateRequest) => Promise<AssignmentDispatchReceipt>;
+  onSubmitVerdict?: (verdict: { passed: boolean; notes: string; evidencePaths?: string[] }) => void;
+  onPtcInvokeTool?: (toolName: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<{ content: string; isError: boolean }>;
   onDelegateSubtask?: (req: DelegateSubtaskRequest, signal?: AbortSignal) => Promise<DelegateSubtaskResult>;
 }
 
@@ -63,7 +88,17 @@ function resolveWorkspacePath(workspaceRoot: string, rawPath: string, allowedExt
   const roots = [root, ...allowedExtraRoots.filter(Boolean).map((r) => path.resolve(r))];
   for (const allowed of roots) {
     const rel = path.relative(allowed, candidate);
-    if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
+    if (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
+      const physicalRoot = fs.realpathSync(allowed);
+      let cursor = allowed;
+      for (const part of rel.split(path.sep).filter(Boolean)) {
+        cursor = path.join(cursor, part);
+        const entry = fs.lstatSync(cursor, { throwIfNoEntry: false });
+        if (!entry) break;
+        if (entry.isSymbolicLink()) throw new Error("Workspace link traversal is not permitted");
+        const physical = path.relative(physicalRoot, fs.realpathSync(cursor));
+        if (physical === ".." || physical.startsWith(`..${path.sep}`) || path.isAbsolute(physical)) throw new Error("Path outside workspace");
+      }
       return candidate;
     }
   }
@@ -353,6 +388,7 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
       properties: {
         command: { type: "string", description: "Shell command line to execute." },
         timeout_ms: { type: "number", description: "Optional timeout in ms (default 30000)." },
+        background: { type: "boolean", description: "Start a tracked background command and return its task ID." },
       },
       required: ["command"],
     },
@@ -362,6 +398,11 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
         return { content: [{ type: "text", text: "Command must not be empty." }], isError: true };
       }
       const timeoutMs = Math.min(120_000, Math.max(1000, Number(params.timeout_ms ?? 30_000)));
+      if (params.background === true) {
+        if (!deps.subagentManager || deps.isSubtask || signal?.aborted) return { isError: true, content: [{ type: "text", text: "Background execution unavailable" }] };
+        const result = deps.subagentManager.spawnBackgroundCommand({ ownerSessionId: deps.sessionId, command, cwd: deps.workspaceRoot, timeoutMs });
+        return { isError: !result.ok, content: [{ type: "text", text: JSON.stringify(result) }] };
+      }
       const shellCmd = process.platform === "win32" ? "powershell.exe" : "/bin/sh";
       const shellArgs =
         process.platform === "win32"
@@ -437,6 +478,7 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
     parameters: {
       type: "object",
       properties: {
+        async: { type: "boolean", description: "Queue an answer for a later turn without suspending this one." },
         title: { type: "string", description: "Short questionnaire title." },
         steps: {
           type: "array",
@@ -464,6 +506,16 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
           : [],
       }));
 
+      if (!steps.length || steps.length > 4 || new Set(steps.map(s => s.id)).size !== steps.length ||
+          steps.some(s => !s.question.trim() || s.options.length < 2 || new Set(s.options.map(o => o.id)).size !== s.options.length)) {
+        return { content: [{ type: "text", text: "Invalid questionnaire steps or options." }], isError: true };
+      }
+      if (params.async === true) {
+        deps.bridge.askQuestionnaire({ requestId, agentName: deps.bridge.internalAgentName,
+          sessionId: deps.sessionId, spaceId: deps.spaceId, title: String(params.title || "Sunny"), steps,
+          async: true, originTaskId: deps.isSubtask ? deps.sessionId : null });
+        return { content: [{ type: "text", text: JSON.stringify({ requestId, pending: true }) }] };
+      }
       const existingAssignment = deps.isSubtask ? deps.bridge.getAssignment(deps.sessionId) : null;
       if (existingAssignment && existingAssignment.state === "running") {
         deps.bridge.upsertAssignment({ ...existingAssignment, state: "waiting_answer", updatedAtMs: Date.now() });
@@ -543,26 +595,41 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
     },
   });
 
-  // Bunny Space & context.md orchestration
+  // Bunny Space & context.md orchestration (partial-section merge preserves untouched sections!)
   tools.push({
     name: "manage_space",
     label: "Manage Bunny Space",
-    description: "Create a Bunny task Space or update a Space's context.md (drives Workbench cards in real time).",
+    description:
+      "List, read, create, update context.md (partial-section merge with 12-char SHA-256 optimistic concurrency), or govern (archive/restore/migrate/merge/split) a Bunny Space.",
     riskLevel: "low",
     parameters: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["create", "update_context"], description: "Operation to perform." },
-        space_id: { type: "string", description: "Target space ID for update_context." },
+        action: {
+          type: "string",
+          enum: ["list", "create", "context_read", "update_context", "govern"],
+          description: "Operation to perform.",
+        },
+        space_id: { type: "string", description: "Target space ID." },
+        target_space_id: { type: "string", description: "Target space ID for migrate/merge governance." },
+        gov_op: { type: "string", enum: ["archive", "restore", "migrate", "merge", "split"] },
+        operation_id: { type: "string" },
+        force: { type: "boolean" },
         name: { type: "string", description: "Space name when creating." },
         goal: { type: "string", description: "Space goal when creating." },
         latest_progress: { type: "string", description: "Latest progress summary for context.md." },
         suggested_next_steps: { type: "string", description: "Suggested next steps for context.md." },
+        sections: { type: "object", description: "Partial section map to merge without wiping untouched sections." },
+        expected_revision: { type: "string", description: "Optional 12-char revision hash for optimistic concurrency." },
       },
       required: ["action"],
     },
     execute: async (_toolCallId, params) => {
       const action = String(params.action ?? "");
+      if (action === "list") {
+        const spaces = deps.bridge.listSpaces();
+        return { content: [{ type: "text", text: JSON.stringify(spaces, null, 2) }], details: { count: spaces.length } };
+      }
       if (action === "create") {
         const name = String(params.name ?? "Untitled Space").trim();
         const goal = String(params.goal ?? "").trim();
@@ -580,18 +647,44 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
       }
       const targetId = String(params.space_id ?? deps.spaceId ?? "").trim();
       if (!targetId) {
-        return { content: [{ type: "text", text: "space_id is required for update_context." }], isError: true };
+        return { content: [{ type: "text", text: "space_id is required." }], isError: true };
       }
+      if (action === "context_read") {
+        const doc = deps.bridge.readSpaceContext(targetId);
+        return { content: [{ type: "text", text: JSON.stringify(doc, null, 2) }], details: { revision: doc.revision } };
+      }
+      if (action === "govern" && deps.orchestrator) {
+        const opKind = (params.gov_op as "archive" | "restore" | "migrate" | "merge" | "split") ?? "archive";
+        const operationId = typeof params.operation_id === "string" && params.operation_id.trim()
+          ? params.operation_id.trim()
+          : `gov_${crypto.randomUUID().slice(0, 8)}`;
+        const res = deps.orchestrator.governSpace({
+          operationId,
+          opKind,
+          sourceSpaceId: targetId,
+          targetSpaceId: typeof params.target_space_id === "string" ? params.target_space_id : null,
+          force: params.force === true,
+        });
+        return { content: [{ type: "text", text: JSON.stringify(res) }], details: res as unknown as Record<string, unknown>, isError: !res.ok };
+      }
+      // Partial-section merge preserves all other sections in context.md!
       const current = deps.bridge.readSpaceContext(targetId);
-      const space = deps.bridge.listSpaces().find((s) => s.id === targetId);
-      const title = space?.name ?? targetId;
-      const latest = String(params.latest_progress ?? current.sections["Latest Progress"] ?? current.sections["最新进展"] ?? "").trim();
-      const next = String(params.suggested_next_steps ?? current.sections["Suggested Next Steps"] ?? current.sections["推进建议"] ?? "").trim();
-      const updated = deps.bridge.writeSpaceContext(
-        targetId,
-        `# ${title}\n\n## Latest Progress\n${latest}\n\n## Suggested Next Steps\n${next}\n`,
-        current.revision
-      );
+      const expectedRev = typeof params.expected_revision === "string" && params.expected_revision.trim()
+        ? params.expected_revision.trim()
+        : current.revision;
+      const patchSections: Record<string, string> = {};
+      if (params.sections && typeof params.sections === "object" && !Array.isArray(params.sections)) {
+        for (const [k, v] of Object.entries(params.sections as Record<string, unknown>)) {
+          if (typeof v === "string") patchSections[k] = v;
+        }
+      }
+      if (typeof params.latest_progress === "string") {
+        patchSections["Latest Progress"] = params.latest_progress.trim();
+      }
+      if (typeof params.suggested_next_steps === "string") {
+        patchSections["Suggested Next Steps"] = params.suggested_next_steps.trim();
+      }
+      const updated = deps.bridge.writeSpaceContext(targetId, { sections: patchSections }, expectedRev);
       return {
         content: [{ type: "text", text: `Updated context.md for Space ${targetId} (revision=${updated.revision}).` }],
         details: { spaceId: targetId, revision: updated.revision },
@@ -599,19 +692,20 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
     },
   });
 
-  // Bunny working_state ledger tool
-  tools.push({
+  // Workers receive the bounded global excerpt, never direct access to the coordinator ledger.
+  if (!deps.isSubtask && deps.sessionId === deps.bridge.mainSessionId) tools.push({
     name: "working_state",
     label: "Working State Ledger",
-    description: "Add or close a durable working_state entry (correction, constraint, open_question, context_gap).",
+    description: "Manage durable working_state entries: add, list, history, supersede, withdraw, or close.",
     riskLevel: "low",
     parameters: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["add", "close", "list"] },
+        action: { type: "string", enum: ["add", "close", "list", "history", "supersede", "withdraw"] },
         kind: { type: "string", enum: ["correction", "constraint", "open_question", "context_gap"] },
         content: { type: "string" },
         entry_id: { type: "string" },
+        reason: { type: "string" },
       },
       required: ["action"],
     },
@@ -623,6 +717,26 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
         if (!content) return { content: [{ type: "text", text: "content is required." }], isError: true };
         const entry = deps.bridge.addWorkingState(kind, content);
         return { content: [{ type: "text", text: `Added working_state ${entry.id} (${entry.kind}).` }], details: { entry } };
+      }
+      if (action === "supersede") {
+        const replacement = deps.bridge.supersedeWorkingState(
+          String(params.entry_id ?? ""),
+          String(params.content ?? "").trim(),
+          params.kind as WorkingStateKind | undefined
+        );
+        return {
+          content: [{ type: "text", text: replacement ? `Superseded with ${replacement.id}` : "Entry not found." }],
+          details: replacement ? { replacement } : undefined,
+          isError: !replacement,
+        };
+      }
+      if (action === "withdraw") {
+        const ok = deps.bridge.withdrawWorkingState(String(params.entry_id ?? ""), String(params.reason ?? "withdrawn"));
+        return { content: [{ type: "text", text: ok ? "Withdrew working_state entry." : "Entry not found." }], isError: !ok };
+      }
+      if (action === "history") {
+        const hist = deps.bridge.listWorkingStateHistory(50);
+        return { content: [{ type: "text", text: JSON.stringify(hist, null, 2) }], details: { count: hist.length } };
       }
       if (action === "close") {
         const ok = deps.bridge.closeWorkingState(String(params.entry_id ?? ""));
@@ -655,9 +769,11 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
     execute: async (_toolCallId, params) => {
       const resolved = resolveWorkspacePath(deps.workspaceRoot, String(params.path ?? ""));
       const stat = fs.existsSync(resolved) ? fs.statSync(resolved) : null;
+      if (!stat?.isFile()) return { content: [{ type: "text", text: "Artifact must be a readable file." }], isError: true };
+      fs.accessSync(resolved, fs.constants.R_OK);
       const name = String(params.name ?? path.basename(resolved));
       const role = params.role === "evidence" ? "evidence" : "deliverable";
-      const artifact = deps.bridge.recordArtifact({
+      const artifact = deps.bridge.captureArtifact({
         spaceId: deps.spaceId,
         sessionId: deps.sessionId,
         turnId: deps.turnId,
@@ -734,24 +850,25 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
     });
   }
 
-  // Real Bunny coordinator delegation tool (spawns real sub-agent turn & updates Workbench tree!)
-  if (!deps.isSubtask && deps.onDelegateSubtask) {
+  // Real Bunny coordinator async delegation tool (B2: non-blocking via BunnyOrchestrator + H8 worktree support)
+  if (!deps.isSubtask && (deps.onAsyncDelegateSubtask || deps.onDelegateSubtask)) {
     tools.push({
       name: "delegate_assignment",
-      label: "Delegate Bunny Sub-Task",
+      label: "Delegate Bunny Sub-Task (Async)",
       description:
-        "Create and execute a real delegated Bunny assignment under a Space. Optionally pass `agent_type` (`<pluginName>:<agentName>`) to invoke a specialized Plugin V1 subagent.",
+        "Asynchronously dispatch a delegated Bunny assignment under a Space. Returns immediately with assignment sessionId, state (running/queued), generation, and queuePosition so the root conversation can continue. Set worktree=true on Git repos for isolated execution.",
       riskLevel: "low",
       parameters: {
         type: "object",
         properties: {
+          request_id: { type: "string", description: "Optional idempotency key for deduplicated dispatch." },
           title: { type: "string", description: "Concise assignment title shown in Workbench card." },
           objective: { type: "string", description: "Detailed instructions for the delegated sub-agent." },
           space_id: { type: "string", description: "Target Bunny Space ID (defaults to current space)." },
-          agent_type: {
-            type: "string",
-            description: "Optional scoped Plugin V1 subagent ID (`<pluginName>:<agentName>`) from Available Plugin Subagents.",
-          },
+          agent_type: { type: "string", description: "Optional scoped Plugin V1 subagent ID (<pluginName>:<agentName>)." },
+          worktree: { type: "boolean", description: "Create an isolated Git worktree (requires Git repo; default false)." },
+          model: { type: "string", description: "Optional explicit model ref override for this assignment." },
+          attachment_ids: { type: "array", items: { type: "string" }, description: "IDs of uploaded attachments from this conversation." },
         },
         required: ["title", "objective"],
       },
@@ -764,25 +881,344 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
         const agentType = typeof params.agent_type === "string" && params.agent_type.trim()
           ? params.agent_type.trim()
           : undefined;
+        const worktree = params.worktree === true;
+        const model = typeof params.model === "string" && params.model.trim() ? params.model.trim() : undefined;
+        const requestId = typeof params.request_id === "string" && params.request_id.trim() ? params.request_id.trim() : undefined;
+
+        if (deps.onAsyncDelegateSubtask) {
+          try {
+            const ids = params.attachment_ids ?? [];
+            if (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !id.trim())) throw new Error("invalid_attachment_ids");
+            const receipt = await deps.onAsyncDelegateSubtask({
+              attachments: [...new Set<string>(ids)],
+              requestId: requestId ?? `${deps.turnId}:${_toolCallId}`,
+              title,
+              objective,
+              spaceId: targetSpaceId,
+              workspaceDir: deps.workspaceRoot,
+              agentType,
+              worktree,
+              model,
+            });
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `Dispatched async assignment ${receipt.sessionId} (state=${receipt.state}, gen=${receipt.generation}, queuePos=${receipt.queuePosition}${receipt.deduplicated ? ", deduplicated" : ""}). Root conversation remains non-blocking.`,
+                },
+              ],
+              details: receipt as unknown as Record<string, unknown>,
+            };
+          } catch (err) {
+            return {
+              content: [{ type: "text", text: `Failed to dispatch assignment: ${err instanceof Error ? err.message : String(err)}` }],
+              isError: true,
+            };
+          }
+        }
+
         const result = await deps.onDelegateSubtask!(
-          {
-            title,
-            objective,
-            spaceId: targetSpaceId,
-            workspaceDir: deps.workspaceRoot,
-            agentType,
-          },
+          { title, objective, spaceId: targetSpaceId, workspaceDir: deps.workspaceRoot, agentType },
           signal
         );
         return {
-          content: [
-            {
-              type: "text",
-              text: `Assignment ${result.sessionId} finished with state=${result.state}. Verdict: ${result.verdict}`,
-            },
-          ],
+          content: [{ type: "text", text: `Assignment ${result.sessionId} finished with state=${result.state}. Verdict: ${result.verdict}` }],
           details: result as unknown as Record<string, unknown>,
           isError: result.state === "failed",
+        };
+      },
+    });
+  }
+
+  // B3: Formal assignment lifecycle tools (append / takeover / cancel / stop)
+  if (!deps.isSubtask && deps.orchestrator) {
+    tools.push({
+      name: "manage_assignment",
+      label: "Manage Bunny Assignment Lifecycle",
+      description: "Append instructions (rework/supplement/decision/next_turn), stop, cancel, or take over an existing Bunny assignment.",
+      riskLevel: "low",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["append", "stop", "cancel", "takeover"] },
+          assignment_id: { type: "string" },
+          request_id: { type: "string" },
+          attachment_ids: { type: "array", items: { type: "string" } },
+          reason: { type: "string", enum: ["rework", "supplement", "decision", "next_turn"] },
+          text: { type: "string" },
+          title: { type: "string" },
+        },
+        required: ["action", "assignment_id"],
+      },
+      execute: async (_toolCallId, params) => {
+        const action = String(params.action ?? "");
+        const id = String(params.assignment_id ?? "").trim();
+        if (action === "append") {
+          const reason = (params.reason as "rework" | "supplement" | "decision" | "next_turn") ?? "supplement";
+          const ids = params.attachment_ids ?? [];
+          if (!Array.isArray(ids) || ids.some(a => typeof a !== "string" || !a.trim())) return { isError: true, content: [{ type: "text", text: "invalid_attachment_ids" }] };
+          const requestId = typeof params.request_id === "string" && params.request_id.trim() ? params.request_id.trim() : `${deps.turnId}:${_toolCallId}`;
+          const out = deps.orchestrator!.appendToAssignment(id, { assignerSessionId: deps.sessionId, requestId, attachments: [...new Set<string>(ids)], reason, text: String(params.text ?? "") });
+          return { content: [{ type: "text", text: JSON.stringify(out) }], details: out as unknown as Record<string, unknown>, isError: !out.ok };
+        }
+        if (action === "cancel") {
+          const out = deps.orchestrator!.cancelAssignment(id, deps.sessionId);
+          return { content: [{ type: "text", text: JSON.stringify(out) }], details: out as unknown as Record<string, unknown>, isError: !out.ok };
+        }
+        if (action === "stop") {
+          const stopped = deps.orchestrator!.stopAssignment(id, deps.sessionId).ok;
+          return { content: [{ type: "text", text: stopped ? `Stopped ${id}` : "Assignment not found or terminal." }], isError: !stopped };
+        }
+        if (action === "takeover") {
+          const prev = deps.bridge.getAssignment(id);
+          const out = deps.orchestrator!.takeoverAssignment(id, {
+            assignerSessionId: deps.sessionId,
+            spaceId: prev?.spaceId ?? deps.spaceId,
+            title: String(params.title ?? prev?.title ?? "Takeover Task"),
+            objective: String(params.text ?? prev?.title ?? ""),
+            model: prev?.model,
+            workspaceDir: prev?.workspaceDir,
+            modelRef: deps.orchestrator!.getAssignmentFacts(id)?.spec.modelRef,
+          });
+          return { content: [{ type: "text", text: JSON.stringify(out) }], details: out as unknown as Record<string, unknown>, isError: !out.ok };
+        }
+        return { content: [{ type: "text", text: `Unsupported action: ${action}` }], isError: true };
+      },
+    });
+  }
+
+  // B5: Structured Verdict submission tool for subtasks (prevents raw last text from substituting verdict)
+  if (deps.isSubtask && deps.onSubmitVerdict) {
+    tools.push({
+      name: "submit_verdict",
+      label: "Submit Structured Task Verdict",
+      description: "Submit a structured verification verdict (passed/failed + notes + evidence paths) for independent review. This does not close the assignment.",
+      riskLevel: "low",
+      parameters: {
+        type: "object",
+        properties: {
+          passed: { type: "boolean" },
+          notes: { type: "string" },
+          evidence_paths: { type: "array", items: { type: "string" } },
+        },
+        required: ["passed", "notes"],
+      },
+      execute: async (_toolCallId, params) => {
+        const passed = params.passed === true;
+        const notes = String(params.notes ?? "").trim();
+        const evidencePaths = Array.isArray(params.evidence_paths) ? params.evidence_paths.map(String) : [];
+        deps.onSubmitVerdict!({ passed, notes, evidencePaths });
+        return {
+          content: [{ type: "text", text: `Structured verdict recorded (passed=${passed}).` }],
+          details: { passed, notes, evidencePaths },
+        };
+      },
+    });
+  }
+
+  // B7 & B6: Formal Cron scheduling & Memory search/save tools
+  if (deps.hostStore) {
+    tools.push({
+      name: "schedule_cron",
+      label: "Schedule Cron / Reminder",
+      description: "Create, list, or delete persistent cron jobs and one-shot self-reminders bound to the origin channel.",
+      riskLevel: "low",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["list", "create", "delete"] },
+          name: { type: "string" },
+          cron_expression: { type: "string" },
+          run_at_ms: { type: "number" },
+          prompt: { type: "string" },
+          job_id: { type: "string" },
+        },
+        required: ["action"],
+      },
+      execute: async (_toolCallId, params) => {
+        const action = String(params.action ?? "list");
+        if (action === "list") {
+          return { content: [{ type: "text", text: JSON.stringify(deps.hostStore!.listCronJobs().filter(j => j.sessionId === deps.sessionId), null, 2) }] };
+        }
+        if (action === "delete") {
+          const ok = deps.hostStore!.listCronJobs().some(j => j.sessionId === deps.sessionId && j.jobId === params.job_id) && deps.hostStore!.deleteCronJob(String(params.job_id ?? ""));
+          return { content: [{ type: "text", text: ok ? "Deleted cron job." : "Job not found." }], isError: !ok };
+        }
+        const nowMs = Date.now();
+        const job = {
+          jobId: `cron_${crypto.randomUUID().slice(0, 8)}`,
+          name: String(params.name ?? "定时任务"),
+          cronExpression: typeof params.cron_expression === "string" ? params.cron_expression : null,
+          runAtMs: typeof params.run_at_ms === "number" ? params.run_at_ms : null,
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+          sessionId: deps.sessionId,
+          spaceId: deps.spaceId,
+          prompt: String(params.prompt ?? ""),
+          originChannel: "sunny",
+          enabled: true,
+          lastRunAtMs: null,
+          nextRunAtMs: null,
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+        };
+        const scheduled = prepareCronJob(job, nowMs);
+        deps.hostStore!.upsertCronJob(scheduled);
+        return { content: [{ type: "text", text: `Scheduled job ${job.jobId}` }], details: { job: scheduled } };
+      },
+    });
+
+    tools.push({
+      name: "memory_store",
+      label: "Persistent Memory Store",
+      description: "Save or search durable global/space/session memories.",
+      riskLevel: "low",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["search", "save"] },
+          query: { type: "string" },
+          title: { type: "string" },
+          content: { type: "string" },
+          scope: { type: "string", enum: ["global", "space", "session"] },
+          tags: { type: "array", items: { type: "string" } },
+        },
+        required: ["action"],
+      },
+      execute: async (_toolCallId, params) => {
+        if (params.action === "save") {
+          const nowMs = Date.now();
+          const entry = {
+            id: `mem_${crypto.randomUUID().slice(0, 8)}`,
+            scope: (params.scope as "global" | "space" | "session") ?? "global",
+            spaceId: deps.spaceId,
+            sessionId: deps.sessionId,
+            title: String(params.title ?? "记忆"),
+            content: String(params.content ?? ""),
+            sourceSessionId: deps.sessionId,
+            tags: Array.isArray(params.tags) ? params.tags.map(String) : [],
+            createdAtMs: nowMs,
+            updatedAtMs: nowMs,
+          };
+          deps.hostStore!.upsertMemoryEntry(entry);
+          return { content: [{ type: "text", text: `Saved memory ${entry.id}` }], details: { entry } };
+        }
+        const hits = deps.hostStore!.searchMemoryEntries(String(params.query ?? ""), deps.spaceId);
+        return { content: [{ type: "text", text: JSON.stringify(hits, null, 2) }], details: { count: hits.length } };
+      },
+    });
+  }
+
+  // H9: Independent subagent / background command management tools (distinct sub_ / bg_ namespaces)
+  if (deps.subagentManager) {
+    tools.push({
+      name: "task_manage",
+      label: "Manage Background Tasks & Subagents",
+      description: "Spawn a bounded read-only subagent for an objective, list, query, read output (from_offset), append text with a stable request_id, or stop an owned sub_ / bg_ task. Use delegate_assignment for tracked work or edits.",
+      riskLevel: "low",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: [...(deps.onSpawnSubagent ? ["spawn"] : []), "list", "query", "output", "append", "stop"] },
+          title: { type: "string" }, objective: { type: "string" }, model: { type: "string" },
+          request_id: { type: "string" },
+          max_steps: { type: "integer", minimum: 1, maximum: 12 },
+          max_tokens: { type: "integer", minimum: 1, maximum: 120000 },
+          timeout_ms: { type: "integer", minimum: 1, maximum: 600000 },
+          task_id: { type: "string" },
+          from_offset: { type: "number" },
+          text: { type: "string" },
+        },
+        required: ["action"],
+      },
+      execute: async (_toolCallId, params, signal) => {
+        const action = String(params.action ?? "list");
+        const id = String(params.task_id ?? "");
+        const requestId = typeof params.request_id === "string" && params.request_id.trim()
+          ? params.request_id.trim() : `${deps.turnId}:${_toolCallId}`;
+        if (action === "spawn" && deps.onSpawnSubagent && !signal?.aborted) {
+          const objective = typeof params.objective === "string" ? params.objective.trim() : "";
+          const title = typeof params.title === "string" ? params.title.trim() : "";
+          const model = typeof params.model === "string" ? params.model.trim() : undefined;
+          const budget = (value: unknown, max: number) => value === undefined ? max :
+            typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= max ? value : 0;
+          const maxSteps = budget(params.max_steps, 12), maxTokens = budget(params.max_tokens, 120000), timeoutMs = budget(params.timeout_ms, 600000);
+          if (!objective || !title || !maxSteps || !maxTokens || !timeoutMs || (params.model != null && !model)) {
+            return { isError: true, content: [{ type: "text", text: "invalid_subagent_request" }] };
+          }
+          const r = deps.onSpawnSubagent({ title, objective, model, maxSteps, maxTokens, timeoutMs });
+          return { content: [{ type: "text", text: JSON.stringify(r) }], isError: !r.ok };
+        }
+        if (action === "list") {
+          return { content: [{ type: "text", text: JSON.stringify(deps.subagentManager!.listTasks(deps.sessionId)) }] };
+        }
+        if (action === "query") {
+          const r = deps.subagentManager!.queryTask(id, deps.sessionId);
+          return { content: [{ type: "text", text: JSON.stringify(r) }], isError: !r.ok };
+        }
+        if (action === "output") {
+          const r = deps.subagentManager!.readOutputIncremental(id, deps.sessionId, Number(params.from_offset ?? 0));
+          return { content: [{ type: "text", text: JSON.stringify(r) }], isError: !r.ok };
+        }
+        if (action === "append") {
+          const r = deps.subagentManager!.appendToTask(id, deps.sessionId, String(params.text ?? ""), requestId);
+          return { content: [{ type: "text", text: JSON.stringify(r) }], isError: !r.ok };
+        }
+        if (action === "stop") {
+          const r = deps.subagentManager!.stopTask(id, deps.sessionId);
+          return { content: [{ type: "text", text: JSON.stringify(r) }], isError: !r.ok };
+        }
+        return { content: [{ type: "text", text: "unknown_action" }], isError: true };
+      },
+    });
+  }
+
+  // H6: Bounded Programmatic Tool Calling (PTC) batch executor: every inner call traverses the exact same permission gate & budget
+  if (deps.onPtcInvokeTool) {
+    tools.push({
+      name: "run_ptc_batch",
+      label: "Run Programmatic Tool Call Batch",
+      description: "Execute a bounded batch of tool calls programmatically; every call enforces the exact same permission gate and max-call budget (<= 20).",
+      riskLevel: "medium",
+      parameters: {
+        type: "object",
+        properties: {
+          calls: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                tool: { type: "string" },
+                args: { type: "object" },
+              },
+              required: ["tool"],
+            },
+          },
+        },
+        required: ["calls"],
+      },
+      execute: async (_toolCallId, params, signal) => {
+        const calls = Array.isArray(params.calls) ? (params.calls as Array<{ tool: string; args?: Record<string, unknown> }>) : [];
+        const MAX_PTC_CALLS = 20;
+        if (calls.length > MAX_PTC_CALLS) {
+          return {
+            content: [{ type: "text", text: `PTC_TOOL_CALL_LIMIT_EXCEEDED: max ${MAX_PTC_CALLS} calls per batch (got ${calls.length}).` }],
+            isError: true,
+          };
+        }
+        const results: Array<{ tool: string; ok: boolean; output: string }> = [];
+        for (const call of calls) {
+          if (call.tool === "run_ptc_batch") {
+            results.push({ tool: call.tool, ok: false, output: "PTC_NESTING_FORBIDDEN" });
+            continue;
+          }
+          const r = await deps.onPtcInvokeTool!(call.tool, call.args ?? {}, signal);
+          results.push({ tool: call.tool, ok: !r.isError, output: r.content });
+        }
+        const anyErr = results.some((r) => !r.ok);
+        return {
+          content: [{ type: "text", text: JSON.stringify(results, null, 2) }],
+          details: { count: results.length, anyErr },
+          isError: anyErr,
         };
       },
     });

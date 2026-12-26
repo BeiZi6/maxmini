@@ -1196,6 +1196,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     let retryWake = false;
     const steering = new TurnSteering(input.spaceId ?? null, input.turnId, input.effort, () => {
       lastAssistantText = '';
+      streamed = false;
       this.onRuntimeEvent?.('bunny.assistant.response_discarded', {sessionId:input.sessionId,turnId:input.turnId});
     });
     this.steering.set(input.sessionId, steering);
@@ -1387,7 +1388,9 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       const prompts = members.length ? members.map(promptFor) : [promptFor(input)];
       const getSteeringMessages = async () => {
         const accepted: Linked[] = [];
-        while (steering.pending.length && !controller.signal.aborted) {
+        // Bound a single poll: input arriving inside a hook belongs to the next safe point.
+        let remaining = steering.pending.length;
+        while (remaining-- > 0 && steering.pending.length && !controller.signal.aborted) {
           const row = steering.pending[0]!;
           const hook = await this.extensionRegistry?.runHooks('UserPromptSubmit', {session_id:input.sessionId, cwd:this.workspaceRoot, turn_id:input.turnId, model:cfg.model, permission_mode:cfg.permissionMode, prompt:row.text}, controller.signal);
           if (controller.signal.aborted) break;
@@ -1461,9 +1464,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
 
       const onEvent = (event: AgentEvent) => {
         if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta" && event.assistantMessageEvent.delta) {
-          if (!streamed && isWake && input.queueMessageId) {
-            acknowledge();
-          }
+          // Deltas are provisional until the answer commits. A later steer can discard them.
           streamed = true;
         }
         if (event.type === "tool_execution_start") {
@@ -1615,7 +1616,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         }
       }
 
-      if (isWake && input.queueMessageId && !usedToolsThisTurn && !streamed && !lastAssistantText &&
+      if (isWake && input.queueMessageId && !usedToolsThisTurn && !lastAssistantText &&
           (terminalError || controller.signal.aborted)) {
         retryWake = true;
         return;
@@ -1633,7 +1634,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
           turn: { rows: newMessages, queueIds: members.map(m=>m.messageId), answer: answer.trim() ? { id: answerId, markdown: answer } : undefined } },
       });
       this.sessionHistory.set(input.sessionId, compactRes.messages);
-      if (!streamed && !usedToolsThisTurn && !terminalError && !controller.signal.aborted) acknowledge();
+      if (!terminalError && !controller.signal.aborted) acknowledge();
       this.onRuntimeEvent?.("bunny.turn.committed", { sessionId: input.sessionId, turnId: input.turnId,
         wakeReasons: reasons(), messageCount: newMessages.length, batchId: compactRes.batchId ?? null });
       this.sessionTurnMeta.set(input.sessionId, { usedTools: usedToolsThisTurn, hadError: Boolean(terminalError) });
@@ -1652,7 +1653,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       }
       for (const row of members) {
         const id = row.messageId;
-        if (!usedToolsThisTurn && !streamed && !lastAssistantText && (retryWake || terminalError)) {
+        if (!usedToolsThisTurn && !lastAssistantText && (retryWake || terminalError)) {
           if (row.origin === 'task_report') { this.hostStore.markTurnQueueConsumed(id, 0); continue; }
           if (row.origin === 'background_task') {
             this.hostStore.releaseTurnQueueClaim(id);

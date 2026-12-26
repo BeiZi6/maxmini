@@ -567,6 +567,13 @@ export class DynamicModuleRegistry {
           value: plugin.enabled,
         });
       }
+      for (const skill of snap?.skills ?? []) {
+        fields.push({ key: `skill.${skill.id}`, label: `Skill: ${skill.id}`, kind: "boolean", value: skill.enabled });
+      }
+      const mcpOverrides = this.extensionRegistry?.getConfig().mcpOverrides;
+      for (const server of snap?.mcpServers ?? []) {
+        fields.push({ key: `mcp.${server.id}`, label: `MCP: ${server.id}`, kind: "boolean", value: mcpOverrides?.[server.id] ?? true });
+      }
       return fields;
     };
 
@@ -580,21 +587,9 @@ export class DynamicModuleRegistry {
       minClientProtocolVersion: 1,
       fields: buildExtensionFields(),
       getFields: buildExtensionFields,
-      getLiveValues: () => {
-        if (!this.extensionRegistry) return {};
-        const snap = this.extensionRegistry.getSnapshot();
-        const live: Record<string, boolean | string | number> = {
-          compatibilityReadOnlyEnabled: snap.config.compatibilityReadOnlyEnabled,
-          includeCompatSkillDirs: snap.config.includeCompatSkillDirs,
-          mcpEnabled: snap.config.mcpEnabled,
-          hooksEnabled: snap.config.hooksEnabled,
-          allowReadOnlyPluginHooks: snap.config.allowReadOnlyPluginHooks,
-        };
-        for (const p of snap.plugins) {
-          live[`plugin.${p.name}`] = p.enabled;
-        }
-        return live;
-      },
+      getLiveValues: () => this.extensionRegistry
+        ? Object.fromEntries(buildExtensionFields().map(f => [f.key, f.value]))
+        : {},
       actions: [
         {
           actionId: "reload-extensions",
@@ -695,7 +690,10 @@ export class DynamicModuleRegistry {
 
     for (const [key, rawVal] of Object.entries(patch)) {
       const field = fieldMap.get(key);
-      if (!field) continue;
+      if (!field) {
+        if (moduleId === "minimax-extensions") throw new DynamicModuleError("UNKNOWN_FIELD", `Unknown extension field '${key}'.`);
+        continue;
+      }
 
       if (field.kind === "boolean") {
         if (typeof rawVal !== "boolean") {
@@ -766,33 +764,22 @@ export class DynamicModuleRegistry {
         this.searchRegistry.updateConfig(srPatch);
       }
     } else if (moduleId === "minimax-extensions" && this.extensionRegistry) {
-      const extPatch: Partial<{
-        compatibilityReadOnlyEnabled: boolean;
-        includeCompatSkillDirs: boolean;
-        mcpEnabled: boolean;
-        hooksEnabled: boolean;
-        allowReadOnlyPluginHooks: boolean;
-      }> = {};
-      if ("compatibilityReadOnlyEnabled" in patch) {
-        extPatch.compatibilityReadOnlyEnabled = Boolean(next.compatibilityReadOnlyEnabled);
+      const switches: Record<string, boolean> = {};
+      const pluginOverrides: Record<string, boolean> = {};
+      const skillOverrides: Record<string, boolean> = {};
+      const mcpOverrides: Record<string, boolean> = {};
+      for (const key of Object.keys(patch)) {
+        const value = next[key] as boolean;
+        if (key.startsWith("plugin.")) pluginOverrides[key.slice("plugin.".length)] = value;
+        else if (key.startsWith("skill.")) skillOverrides[key.slice("skill.".length)] = value;
+        else if (key.startsWith("mcp.")) mcpOverrides[key.slice("mcp.".length)] = value;
+        else switches[key] = value;
       }
-      if ("includeCompatSkillDirs" in patch) {
-        extPatch.includeCompatSkillDirs = Boolean(next.includeCompatSkillDirs);
-      }
-      if ("mcpEnabled" in patch) extPatch.mcpEnabled = Boolean(next.mcpEnabled);
-      if ("hooksEnabled" in patch) extPatch.hooksEnabled = Boolean(next.hooksEnabled);
-      if ("allowReadOnlyPluginHooks" in patch) extPatch.allowReadOnlyPluginHooks = Boolean(next.allowReadOnlyPluginHooks);
-      if (Object.keys(extPatch).length > 0) {
-        this.extensionRegistry.updateConfig(extPatch);
-      }
-      for (const [k, rawVal] of Object.entries(patch)) {
-        if (k.startsWith("plugin.") && typeof rawVal === "boolean") {
-          const pluginName = k.slice("plugin.".length);
-          if (pluginName) {
-            this.extensionRegistry.setPluginEnabled(pluginName, rawVal);
-          }
-        }
-      }
+      const snapshot = this.extensionRegistry.updateConfig(
+        switches, { pluginOverrides, skillOverrides, mcpOverrides }, { store: this.hostStore, moduleId, state: next }
+      );
+      this.updatedAtByModule.set(moduleId, snapshot.config.updatedAtMs);
+      return this.getModule(moduleId)!;
     }
 
     const now = Date.now();

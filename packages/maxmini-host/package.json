@@ -7,16 +7,19 @@
     "maxmini": "./dist/packages/maxmini-host/src/cli.js"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.19 <23 || >=24.2 <27"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc",
+    "build": "tsc && node stage-notices.mjs",
     "start": "node dist/packages/maxmini-host/src/index.js",
     "test": "tsc && node --test dist/packages/maxmini-host/test/*.test.js"
   },
+  "files": ["dist/packages/maxmini-host/src", "dist/protocol", "dist/docs", "dist/licenses"],
+  "devDependencies": {
+    "@maxmini/relay": "workspace:*"
+  },
   "dependencies": {
-    "@maxmini/relay": "workspace:*",
-    "ws": "^8.18.1"
+    "ws": "8.23.4"
   }
 }

@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { PermissionDecision } from "../../../../protocol/types.js";
+import type { ExtensionRegistry } from "../extensions/extension-registry.js";
 import type { LocalBunnyRuntimeBridge } from "../runtime-bridge.js";
 import type { BeforeToolCallContext, BeforeToolCallResult } from "../vendor-upstream/minimax-code/index.js";
 
@@ -26,12 +27,10 @@ export interface PermissionGateContext {
 }
 
 interface PendingWaiter {
-  requestId: string;
   sessionId: string;
-  canonicalScope: string;
-  allowAlwaysSupported: boolean;
-  settled: boolean;
+  assignmentId?: string;
   resolve: (decision: PermissionDecision) => void;
+  cancel: () => void;
 }
 
 const HIGH_RISK_COMMAND_RE =
@@ -57,42 +56,46 @@ function stableStringify(val: unknown): string {
 
 export class AgentPermissionGate {
   private readonly bridge: LocalBunnyRuntimeBridge;
+  private extensionRegistry?: ExtensionRegistry;
   /** Session-scoped grants: sessionId -> Set<canonicalScope>. Never crosses sessions! */
   private readonly sessionAllowGrants = new Map<string, Set<string>>();
   private readonly waiters = new Map<string, PendingWaiter>();
   private readonly executedCallIds = new Set<string>();
-  private readonly onResolved: (evt: { resolvedIds: string[]; decision: PermissionDecision; sessionId?: string }) => void;
+  private unsubscribe?: () => void;
+  private disposed = false;
+  private readonly onResolved = (evt: { resolvedIds: string[]; decision: PermissionDecision; sessionId?: string }) => {
+    for (const id of evt.resolvedIds) {
+      const waiter = this.waiters.get(id);
+      if (waiter && (!evt.sessionId || evt.sessionId === waiter.sessionId)) waiter.resolve(evt.decision);
+    }
+  };
+
+  setExtensionRegistry(registry?: ExtensionRegistry): void {
+    this.unsubscribe?.();
+    this.revokeAllGrants();
+    this.extensionRegistry = registry;
+    this.unsubscribe = registry?.onPolicyChange(() => this.revokeAllGrants());
+  }
+
+  clearSessionGrants(sessionId: string): void {
+    this.revokeSessionGrants(sessionId);
+  }
 
   constructor(bridge: LocalBunnyRuntimeBridge) {
     this.bridge = bridge;
-    this.onResolved = (evt) => {
-      for (const id of evt.resolvedIds) {
-        const waiter = this.waiters.get(id);
-        if (!waiter || waiter.settled) continue;
-        waiter.settled = true;
-        this.waiters.delete(id);
-        const effectiveDecision: PermissionDecision =
-          evt.decision === "allowAlways" && !waiter.allowAlwaysSupported ? "deny" : evt.decision;
-        if (effectiveDecision === "allowAlways" && waiter.allowAlwaysSupported) {
-          let set = this.sessionAllowGrants.get(waiter.sessionId);
-          if (!set) {
-            set = new Set<string>();
-            this.sessionAllowGrants.set(waiter.sessionId, set);
-          }
-          set.add(waiter.canonicalScope);
-        }
-        waiter.resolve(effectiveDecision);
-      }
-    };
     this.bridge.on("permission.resolved", this.onResolved);
   }
 
   revokeSessionGrants(sessionId: string): void {
     this.sessionAllowGrants.delete(sessionId);
+    for (const waiter of [...this.waiters.values()]) {
+      if (waiter.sessionId === sessionId) waiter.cancel();
+    }
   }
 
   revokeAllGrants(): void {
     this.sessionAllowGrants.clear();
+    for (const waiter of [...this.waiters.values()]) waiter.cancel();
   }
 
   isHighRiskAction(toolName: string, args: Record<string, unknown>, toolRiskLevel?: string): boolean {
@@ -113,24 +116,16 @@ export class AgentPermissionGate {
     args: Record<string, unknown>,
     ctx?: { sessionId?: string; workspaceRoot?: string }
   ): string {
-    const sessionPart = ctx?.sessionId ?? "__global__";
-    const wsPart = ctx?.workspaceRoot ? path.resolve(ctx.workspaceRoot) : "";
-    let actionPart: string;
+    const root = canonicalizeFilePath(ctx?.workspaceRoot ?? process.cwd());
+    const normalized = { ...args };
     if (toolName === "run_command") {
-      const exactCmd = String(args.command ?? "").trim().replace(/\s+/g, " ");
-      const exactCwd = canonicalizeFilePath(String(args.cwd ?? "."), wsPart || undefined);
-      actionPart = `cmd:${exactCwd}::${exactCmd}`;
+      normalized.cwd = canonicalizeFilePath(String(args.cwd ?? "."), root);
     } else if (toolName === "write_file" || toolName === "read_file") {
-      const realTarget = canonicalizeFilePath(String(args.path ?? ""), wsPart || undefined);
-      actionPart = `file:${realTarget}`;
-    } else {
-      actionPart = `args:${stableStringify(args)}`;
+      normalized.path = canonicalizeFilePath(String(args.path ?? ""), root);
     }
-    const digest = crypto
-      .createHash("sha256")
-      .update(`${sessionPart}::${wsPart}::${toolName}::${actionPart}`)
-      .digest("hex")
-      .slice(0, 16);
+    const digest = crypto.createHash("sha256")
+      .update(stableStringify([ctx?.sessionId, root, toolName, normalized]))
+      .digest("hex");
     return `scope_${toolName}_${digest}`;
   }
 
@@ -139,11 +134,12 @@ export class AgentPermissionGate {
   }
 
   needsApproval(toolName: string, requiresApprovalFlag: boolean, mode: PermissionGateContext["permissionMode"]): boolean {
+    if (requiresApprovalFlag || toolName.startsWith("mcp__")) return true;
     if (toolName === "send_to_user" || toolName === "ask_user") return false;
     if (mode === "strict") {
       return toolName !== "read_file" && toolName !== "search_files";
     }
-    return requiresApprovalFlag || toolName === "run_command" || toolName === "write_file";
+    return toolName === "run_command" || toolName === "write_file";
   }
 
   async checkToolCall(
@@ -152,38 +148,50 @@ export class AgentPermissionGate {
     signal?: AbortSignal
   ): Promise<BeforeToolCallResult | undefined> {
     const tool = hookCtx.context.tools.find((t) => t.name === hookCtx.toolCall.name);
-    if (!tool) return undefined;
+    const { sessionId, turnId } = gateCtx;
+    const { name, id } = hookCtx.toolCall;
+    const stale = { block: true, reason: `Tool call '${id}' was cancelled or changed.` };
+    if (!tool || this.disposed || signal?.aborted || !id || !sessionId) return stale;
+    const highRisk = this.isHighRiskAction(name, hookCtx.args, tool.riskLevel);
+    if (!highRisk && !this.needsApproval(name, Boolean(tool.requiresApproval), gateCtx.permissionMode)) return undefined;
 
-    if (!this.needsApproval(tool.name, Boolean(tool.requiresApproval), gateCtx.permissionMode)) {
-      return undefined;
-    }
-
-    if (signal?.aborted) {
-      return {
-        block: true,
-        reason: `Tool '${tool.name}' cancelled because the turn was aborted.`,
-      };
-    }
-
-    const highRisk = this.isHighRiskAction(tool.name, hookCtx.args, tool.riskLevel);
-    const allowAlwaysSupported = !highRisk && gateCtx.permissionMode !== "strict";
-    const canonicalScope = this.computeCanonicalScope(tool.name, hookCtx.args, {
-      sessionId: gateCtx.sessionId,
-      workspaceRoot: gateCtx.workspaceRoot,
-    });
-
-    // Only honor session-scoped grants for non-high-risk actions within the EXACT same session
-    if (allowAlwaysSupported && this.sessionAllowGrants.get(gateCtx.sessionId)?.has(canonicalScope)) {
-      return undefined;
-    }
-
-    // Idempotency guard per toolCallId to prevent duplicate execution under concurrent approvals
-    const callKey = `${gateCtx.sessionId}:${hookCtx.toolCall.id}`;
+    // Reserve before the first await, including the cached-grant path.
+    const callKey = JSON.stringify([sessionId, turnId, id]);
     if (this.executedCallIds.has(callKey)) {
-      return { block: true, reason: `Tool call '${hookCtx.toolCall.id}' was already settled.` };
+      return { block: true, reason: `Tool call '${id}' was already submitted.` };
     }
-
-    const requestId = `perm_${crypto.randomUUID().slice(0, 10)}`;
+    this.executedCallIds.add(callKey);
+    const allowAlwaysSupported = !highRisk && gateCtx.permissionMode !== "strict";
+    const canonicalScope = this.computeCanonicalScope(name, hookCtx.args, gateCtx);
+    const grants = this.sessionAllowGrants.get(sessionId) ?? new Set<string>();
+    this.sessionAllowGrants.set(sessionId, grants);
+    const stillValid = () => !signal?.aborted && !this.disposed && this.sessionAllowGrants.get(sessionId) === grants &&
+      gateCtx.turnId === turnId && hookCtx.toolCall.id === id && hookCtx.toolCall.name === name &&
+      this.computeCanonicalScope(name, hookCtx.args, gateCtx) === canonicalScope;
+    const requestId = `perm_${crypto.randomUUID()}`;
+    if (this.extensionRegistry) {
+      const hookOutcome = await this.extensionRegistry.runHooks(
+        "PermissionRequest",
+        {
+          session_id: gateCtx.sessionId,
+          cwd: gateCtx.workspaceRoot ?? process.cwd(),
+          turn_id: gateCtx.turnId,
+          permission_mode: gateCtx.permissionMode,
+          tool_name: tool.name,
+          tool_input: hookCtx.args,
+          tool_use_id: hookCtx.toolCall.id,
+        },
+        signal
+      );
+      if (!stillValid()) return stale;
+      if (hookOutcome.blocked || hookOutcome.permissionDecision === "deny") {
+        return {
+          block: true,
+          reason: hookOutcome.permissionDecisionReason ?? hookOutcome.blockReason ?? `Tool '${tool.name}' denied by PermissionRequest hook.`,
+        };
+      }
+    }
+    if (allowAlwaysSupported && grants.has(canonicalScope)) return undefined;
     const commandLine = tool.name === "run_command" ? String(hookCtx.args.command ?? "") : undefined;
     const summary =
       tool.name === "run_command"
@@ -207,45 +215,44 @@ export class AgentPermissionGate {
       });
     }
 
-    this.bridge.askPermission({
-      requestId,
-      sessionId: gateCtx.sessionId,
-      spaceId: gateCtx.spaceId,
-      turnId: gateCtx.turnId ?? null,
-      toolCallId: hookCtx.toolCall.id,
-      fingerprint: canonicalScope,
-      canonicalScope,
-      allowAlwaysSupported,
-      toolName: tool.name,
-      summary,
-      commandLine,
-      riskLevel: highRisk ? "high" : tool.riskLevel === "low" ? "low" : "medium",
-      version: 1,
-      status: "pending",
-    });
-
-    const decision = await new Promise<PermissionDecision>((resolve) => {
-      const waiter: PendingWaiter = {
-        requestId,
-        sessionId: gateCtx.sessionId,
-        canonicalScope,
-        allowAlwaysSupported,
-        settled: false,
-        resolve,
+    if (!stillValid()) return stale;
+    const decision = await new Promise<PermissionDecision>((resolve, reject) => {
+      const finish = (value: PermissionDecision) => {
+        if (!this.waiters.delete(requestId)) return;
+        signal?.removeEventListener("abort", cancel);
+        resolve(value);
       };
-      this.waiters.set(requestId, waiter);
-
-      const onAbort = () => {
-        if (waiter.settled) return;
-        waiter.settled = true;
-        this.waiters.delete(requestId);
+      const cancel = () => {
+        finish("deny");
         this.bridge.replyPermissions([requestId], "deny");
-        resolve("deny");
       };
-      signal?.addEventListener("abort", onAbort, { once: true });
+      this.waiters.set(requestId, { sessionId, assignmentId, resolve: finish, cancel });
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+          this.bridge.askPermission({
+            requestId,
+            sessionId: gateCtx.sessionId,
+            spaceId: gateCtx.spaceId,
+            turnId: gateCtx.turnId ?? null,
+            toolCallId: hookCtx.toolCall.id,
+            fingerprint: canonicalScope,
+            canonicalScope,
+            allowAlwaysSupported,
+            toolName: tool.name,
+            summary,
+            commandLine,
+            riskLevel: highRisk ? "high" : tool.riskLevel === "low" ? "low" : "medium",
+            version: 1,
+            status: "pending",
+          });
+      } catch (err) {
+        this.waiters.delete(requestId);
+        signal?.removeEventListener("abort", cancel);
+        reject(err);
+      }
     });
 
-    if (priorAssignment && !signal?.aborted) {
+    if (priorAssignment && !signal?.aborted && ![...this.waiters.values()].some(w => w.assignmentId === assignmentId)) {
       const latest = this.bridge.getAssignment(priorAssignment.sessionId);
       if (latest && latest.state === "waiting_approval") {
         this.bridge.upsertAssignment({
@@ -261,7 +268,9 @@ export class AgentPermissionGate {
       }
     }
 
-    this.executedCallIds.add(callKey);
+    if (!stillValid()) return stale;
+    if (decision === "allowAlways" && allowAlwaysSupported) grants.add(canonicalScope);
+    else if (decision !== "allowOnce" && decision !== "deny") return stale;
     if (decision === "deny") {
       return {
         block: true,
@@ -272,13 +281,10 @@ export class AgentPermissionGate {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.unsubscribe?.();
     this.bridge.off("permission.resolved", this.onResolved);
-    for (const waiter of this.waiters.values()) {
-      if (!waiter.settled) {
-        waiter.settled = true;
-        waiter.resolve("deny");
-      }
-    }
-    this.waiters.clear();
+    this.revokeAllGrants();
+    this.executedCallIds.clear();
   }
 }

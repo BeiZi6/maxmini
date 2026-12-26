@@ -19,40 +19,18 @@ import {
   type PendingPermissionRequest,
   type PendingQuestionnaire,
   type PermissionDecision,
-  type SpaceContextDocument,
-  type SpaceRecord,
-  type WorkingStateEntry,
   type WorkingStateKind,
 } from "../../../protocol/types.js";
-import { initBunnySchema } from "./db/bunny-schema.js";
+import { initBunnySchema, inTransaction } from "./db/bunny-schema.js";
+import { Interactions, type Questionnaire, type ReplyOwner } from "./governance/interactions.js";
+import { Ledger, type Delta, type Metadata } from "./governance/ledger.js";
+import { Spaces, type ContextPatch, type CreateSpace, type Fault, type GovernanceInput } from "./governance/spaces.js";
+import { parseSpaceContext, spaceContextRevision } from "./governance/space-context.js";
+export { SpaceContextConflictError } from "./governance/space-context.js";
+export { parseSpaceContextSections, sanitizeSpaceDirSegment } from "./governance/spaces.js";
 
 export function computeSpaceContextRevision(content: string): string {
-  const normalized = content.replace(/\r\n/g, "\n").trim();
-  return crypto.createHash("sha256").update(normalized, "utf8").digest("hex").slice(0, 12);
-}
-
-export class SpaceContextConflictError extends Error {
-  readonly statusCode = 409;
-  readonly code = "SPACE_CONTEXT_CONFLICT";
-  readonly expectedRevision: string | number;
-  readonly actualRevision: string;
-  readonly currentSummary: string;
-  readonly currentSections: Record<string, string>;
-
-  constructor(
-    spaceId: string,
-    expectedRevision: string | number,
-    actualRevision: string,
-    currentSummary = "",
-    currentSections: Record<string, string> = {}
-  ) {
-    super(`Space context conflict for ${spaceId}: expected revision ${expectedRevision}, got ${actualRevision}`);
-    this.name = "SpaceContextConflictError";
-    this.expectedRevision = expectedRevision;
-    this.actualRevision = actualRevision;
-    this.currentSummary = currentSummary;
-    this.currentSections = currentSections;
-  }
+  return spaceContextRevision(parseSpaceContext(content));
 }
 
 export interface ChatMessageRecord {
@@ -96,40 +74,12 @@ export interface RuntimeBridgeOptions {
   mainSessionId?: string;
   permissionMode?: string;
   activeModels?: string[];
-}
-
-export function parseSpaceContextSections(markdown: string): Record<string, string> {
-  const sections: Record<string, string> = {};
-  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
-  let currentHeading: string | null = null;
-  let buffer: string[] = [];
-
-  const flush = () => {
-    if (currentHeading !== null) {
-      sections[currentHeading] = buffer.join("\n").trim();
-    }
-  };
-
-  for (const line of lines) {
-    const match = /^##\s+(.+?)\s*$/.exec(line);
-    if (match) {
-      flush();
-      currentHeading = match[1]!;
-      buffer = [];
-    } else if (currentHeading !== null) {
-      buffer.push(line);
-    }
-  }
-  flush();
-  return sections;
+  nowMs?: () => number;
+  governanceFault?: Fault;
 }
 
 export function spaceContextSection(sections: Record<string, string>, heading: string): string {
   return (sections[heading] ?? "").trim();
-}
-
-export function sanitizeSpaceDirSegment(name: string): string {
-  return name.replace(/[<>:"/\\|?*]/g, "-").trim().replace(/\s+/g, "-") || "space";
 }
 
 export class LocalBunnyRuntimeBridge extends EventEmitter {
@@ -142,11 +92,12 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
   permissionMode: string;
   activeModels: string[];
 
-  private readonly contextRevisions = new Map<string, number>();
   private readonly messagesBySession = new Map<string, ChatMessageRecord[]>();
-  private readonly pendingPermissions = new Map<string, PendingPermissionRequest>();
-  private readonly pendingQuestionnaires = new Map<string, PendingQuestionnaire>();
-  private readonly questionnaireAnswers = new Map<string, { answers: AskQuestionnaireReplyAnswer[]; submittedAt: number }>();
+  private readonly spaces: Spaces;
+  private readonly ledger: Ledger;
+  private sourceStore?: import("./db/host-store.js").MaxminiHostStore;
+  bindMessageSource(store: import("./db/host-store.js").MaxminiHostStore) { this.sourceStore = store; }
+  private readonly interactions: Interactions;
 
   constructor(options: RuntimeBridgeOptions) {
     super();
@@ -157,7 +108,16 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
 
     this.bunnyDbPath = path.join(dbDir, "bunny.sqlite");
     this.bunnyDb = new DatabaseSync(this.bunnyDbPath);
-    initBunnySchema(this.bunnyDb);
+    try {
+      initBunnySchema(this.bunnyDb);
+      const now = options.nowMs ?? Date.now;
+      this.spaces = new Spaces(this.bunnyDb, path.join(this.bunnyDataDir, "bunny", "spaces"), now, options.governanceFault);
+      this.ledger = new Ledger(this.bunnyDb, now, (session, id) => this.sourceStore ? this.sourceStore.messageTime(session, id) : this.listMessages(session).find(m => m.id === id)?.createdAtMs);
+      this.interactions = new Interactions(this.bunnyDb, this, now);
+    } catch (error) {
+      this.bunnyDb.close();
+      throw error;
+    }
 
     this.mainSessionId = options.mainSessionId ?? "mvs_sunny_root";
     this.permissionMode = options.permissionMode ?? "default";
@@ -168,244 +128,60 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
       .run("bunny.permissionMode", JSON.stringify(this.permissionMode), Date.now());
   }
 
-  getSpaceDir(spaceId: string, spaceName?: string): string {
-    const spacesRoot = path.join(this.bunnyDataDir, "bunny", "spaces");
-    if (fs.existsSync(spacesRoot)) {
-      for (const entry of fs.readdirSync(spacesRoot)) {
-        if (entry.endsWith(`-${spaceId}`)) {
-          return path.join(spacesRoot, entry);
-        }
-      }
-    }
-    const safeName = sanitizeSpaceDirSegment(spaceName ?? spaceId);
-    return path.join(spacesRoot, `${safeName}-${spaceId}`);
-  }
-
-  getSpaceContextPath(spaceId: string, spaceName?: string): string {
-    return path.join(this.getSpaceDir(spaceId, spaceName), "context.md");
-  }
-
-  listSpaces(): SpaceRecord[] {
-    const rows = this.bunnyDb
-      .prepare(
-        `SELECT id, name, color, objective, context_json, projects_json, created_at_ms, updated_at_ms
-         FROM local_runtime_task_spaces ORDER BY updated_at_ms DESC`
-      )
-      .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: String(r.id),
-      name: String(r.name),
-      uiColor: r.color == null ? null : String(r.color),
-      goal: String(r.objective),
-      context: JSON.parse(String(r.context_json)) as string[],
-      projects: JSON.parse(String(r.projects_json)) as string[],
-      createdAtMs: Number(r.created_at_ms),
-      updatedAtMs: Number(r.updated_at_ms),
-    }));
-  }
-
-  createSpace(input: {
-    id?: string;
-    name: string;
-    goal?: string;
-    uiColor?: string | null;
-    projects?: string[];
-    context?: string[];
-    initialContextMd?: string;
-    nowMs?: number;
-  }): SpaceRecord {
-    const now = input.nowMs ?? Date.now();
-    const id = input.id ?? crypto.randomUUID();
-    const goal = input.goal ?? "";
-    const projects = input.projects ?? [];
-    const context = input.context ?? [];
-    this.bunnyDb
-      .prepare(
-        `INSERT INTO local_runtime_task_spaces
-         (id, name, color, objective, context_json, projects_json, created_at_ms, updated_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(id, input.name, input.uiColor ?? null, goal, JSON.stringify(context), JSON.stringify(projects), now, now);
-
-    const dir = this.getSpaceDir(id, input.name);
-    fs.mkdirSync(path.join(dir, "artifacts"), { recursive: true });
-    const initialMd =
-      input.initialContextMd ??
-      `# ${input.name}\n\n## Latest Progress\nInitialized space.\n\n## Suggested Next Steps\n`;
-    fs.writeFileSync(path.join(dir, "context.md"), initialMd, "utf8");
-    fs.writeFileSync(
-      path.join(dir, "meta.json"),
-      JSON.stringify({ id, name: input.name, goal, createdAtMs: now, updatedAtMs: now }, null, 2),
-      "utf8"
-    );
-    this.contextRevisions.set(id, 1);
-
-    const record: SpaceRecord = {
-      id,
-      name: input.name,
-      goal,
-      uiColor: input.uiColor ?? null,
-      projects,
-      context,
-      createdAtMs: now,
-      updatedAtMs: now,
-    };
-    this.emit("workline.updated", { spaceId: id });
+  getSpaceDir(spaceId: string, spaceName?: string) { return this.spaces.dir(spaceId, spaceName); }
+  getSpaceContextPath(spaceId: string, spaceName?: string) { return path.join(this.getSpaceDir(spaceId, spaceName), "context.md"); }
+  listSpaces(options: { includeArchived?: boolean } = {}) { return this.spaces.list(options.includeArchived); }
+  createSpace(input: CreateSpace) {
+    const record = this.spaces.create(input);
+    this.emit("workline.updated", { spaceId: record.id });
     return record;
   }
-
-  updateSpace(spaceId: string, patch: { name?: string; goal?: string; uiColor?: string | null; projects?: string[] }): SpaceRecord | null {
-    const current = this.listSpaces().find((s) => s.id === spaceId);
-    if (!current) return null;
-    const now = Date.now();
-    const nextName = patch.name ?? current.name;
-    const nextGoal = patch.goal ?? current.goal;
-    const nextColor = patch.uiColor !== undefined ? patch.uiColor : (current.uiColor ?? null);
-    const nextProjects = patch.projects ?? current.projects;
-    this.bunnyDb
-      .prepare(
-        `UPDATE local_runtime_task_spaces SET name = ?, objective = ?, color = ?, projects_json = ?, updated_at_ms = ? WHERE id = ?`
-      )
-      .run(nextName, nextGoal, nextColor, JSON.stringify(nextProjects), now, spaceId);
+  updateSpace(spaceId: string, patch: Parameters<Spaces["update"]>[1]) {
+    const record = this.spaces.update(spaceId, patch);
+    if (record) this.emit("workline.updated", { spaceId });
+    return record;
+  }
+  governSpace(input: GovernanceInput) {
+    if (!input.preview) this.interactions.expire();
+    const result = this.spaces.govern(input);
+    if (result.ok && !result.deduplicated && !result.preview) {
+      this.emit("workline.updated", { spaceId: input.sourceSpaceId });
+      if (result.targetSpaceId) this.emit("workline.updated", { spaceId: result.targetSpaceId });
+    }
+    return result;
+  }
+  readSpaceContext(spaceId: string) { return this.spaces.read(spaceId); }
+  writeSpaceContext(spaceId: string, patch: ContextPatch, expectedRevision: string | number, actorSessionId = this.mainSessionId) {
+    if (actorSessionId !== this.mainSessionId) throw new Error("space_context_read_only");
+    const doc = this.spaces.write(spaceId, patch, expectedRevision);
     this.emit("workline.updated", { spaceId });
-    return {
-      ...current,
-      name: nextName,
-      goal: nextGoal,
-      uiColor: nextColor,
-      projects: nextProjects,
-      updatedAtMs: now,
-    };
+    return doc;
   }
-
-  readSpaceContext(spaceId: string): SpaceContextDocument {
-    const space = this.listSpaces().find((s) => s.id === spaceId);
-    const ctxPath = this.getSpaceContextPath(spaceId, space?.name);
-    const content = fs.existsSync(ctxPath) ? fs.readFileSync(ctxPath, "utf8") : "";
-    const revisionHash = computeSpaceContextRevision(content);
-    return {
-      spaceId,
-      content,
-      revision: revisionHash,
-      revisionHash,
-      sections: parseSpaceContextSections(content),
-    };
+  tidySpaceContext(spaceId: string, summary: string, expectedRevision: string | number) {
+    return this.writeSpaceContext(spaceId, { summary, tidy: true }, expectedRevision);
   }
-
-  writeSpaceContext(
-    spaceId: string,
-    contentOrSections: string | { content?: string; sections?: Record<string, string> },
-    expectedRevision: string | number
-  ): SpaceContextDocument {
-    const current = this.readSpaceContext(spaceId);
-    const currentHash = String(current.revision);
-    const providedStr = String(expectedRevision ?? "").trim();
-    const emptyLegacyMatch = current.content.trim() === "" && (providedStr === "0" || providedStr === "");
-    const numericLegacyMatch =
-      /^\d+$/.test(providedStr) &&
-      Number(providedStr) === (this.contextRevisions.get(spaceId) ?? (current.content.trim() ? 1 : 0));
-    if (providedStr !== currentHash && !emptyLegacyMatch && !numericLegacyMatch) {
-      throw new SpaceContextConflictError(
-        spaceId,
-        expectedRevision,
-        currentHash,
-        current.content.slice(0, 4000),
-        current.sections
-      );
-    }
-
-    let finalContent: string;
-    if (typeof contentOrSections === "string") {
-      finalContent = contentOrSections;
-    } else if (typeof contentOrSections.content === "string") {
-      finalContent = contentOrSections.content;
-    } else {
-      // Partial section merge: preserve all untouched headings and sections
-      const mergedSections: Record<string, string> = { ...current.sections };
-      for (const [heading, body] of Object.entries(contentOrSections.sections ?? {})) {
-        mergedSections[heading.trim()] = body.trim();
-      }
-      const space = this.listSpaces().find((s) => s.id === spaceId);
-      const title = space?.name || spaceId;
-      const parts: string[] = [`# ${title}`];
-      for (const [heading, body] of Object.entries(mergedSections)) {
-        parts.push(`## ${heading}\n${body}`);
-      }
-      finalContent = parts.join("\n\n") + "\n";
-    }
-
-    const space = this.listSpaces().find((s) => s.id === spaceId);
-    const ctxPath = this.getSpaceContextPath(spaceId, space?.name);
-    fs.mkdirSync(path.dirname(ctxPath), { recursive: true });
-    const tmpPath = `${ctxPath}.tmp-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(tmpPath, finalContent, "utf8");
-    fs.renameSync(tmpPath, ctxPath);
-    const nextNum = (this.contextRevisions.get(spaceId) ?? 0) + 1;
-    this.contextRevisions.set(spaceId, nextNum);
-    const nextHash = computeSpaceContextRevision(finalContent);
-    this.bunnyDb
-      .prepare(`UPDATE local_runtime_task_spaces SET updated_at_ms = ? WHERE id = ?`)
-      .run(Date.now(), spaceId);
-    this.emit("workline.updated", { spaceId });
-    return {
-      spaceId,
-      content: finalContent,
-      revision: nextHash,
-      revisionHash: nextHash,
-      sections: parseSpaceContextSections(finalContent),
-    };
+  listWorkingState(status: "active" | "all" = "active") { return this.ledger.list(status); }
+  addWorkingState(kind: WorkingStateKind, content: string, idOrMeta?: string | Metadata, meta?: Metadata) {
+    return this.ledger.add(kind, content, idOrMeta, meta);
   }
-
-  listWorkingState(): WorkingStateEntry[] {
-    const rows = this.bunnyDb
-      .prepare(
-        `SELECT id, kind, content, status, created_at_ms, updated_at_ms
-         FROM local_runtime_working_state_entries WHERE status = 'active' ORDER BY updated_at_ms DESC`
-      )
-      .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: String(r.id),
-      kind: r.kind as WorkingStateKind,
-      content: String(r.content),
-      status: r.status as WorkingStateEntry["status"],
-      createdAtMs: Number(r.created_at_ms),
-      updatedAtMs: Number(r.updated_at_ms),
-    }));
+  closeWorkingState(entryId: string) { return this.ledger.close(entryId); }
+  confirmWorkingState(entryId: string) { return this.ledger.confirm(entryId); }
+  answerWorkingState(entryId: string, note: string, source?: Metadata["source"]) { return this.ledger.close(entryId, "answered", note, source); }
+  rollbackWorkingState(entryId: string) { return this.ledger.rollback(entryId); }
+  markWorkingStateHandoff(ids: string[]) { this.ledger.handoff(ids); }
+  workingStateRevision() { return this.ledger.revision(); }
+  applyWorkingStateDelta(input: Delta) {
+    if (input.sessionId !== this.mainSessionId) throw new Error("wrong_ledger_session");
+    if (!this.sourceStore) return this.ledger.apply(input);
+    const batch = this.sourceStore.getHostConfigValue<import("./runtime/history-compaction.js").CompactionRecord>(`compaction.latest.${input.sessionId}`);
+    if (!batch || batch.sessionId !== input.sessionId || batch.batchId !== input.batchId || !batch.coveredMessageIds ||
+        batch.baseRevision !== input.baseRevision) throw new Error("stale_working_revision");
+    const supplied = new Set(input.coveredMessageIds);
+    if (supplied.size !== batch.coveredMessageIds.length || batch.coveredMessageIds.some(id => !supplied.has(id))) throw new Error("source_out_of_range");
+    return this.ledger.apply({ ...input, coveredMessageIds: batch.coveredMessageIds });
   }
-
-  addWorkingState(kind: WorkingStateKind, content: string, id = crypto.randomUUID()): WorkingStateEntry {
-    const now = Date.now();
-    this.bunnyDb
-      .prepare(
-        `INSERT INTO local_runtime_working_state_entries (id, kind, content, status, created_at_ms, updated_at_ms)
-         VALUES (?, ?, ?, 'active', ?, ?)`
-      )
-      .run(id, kind, content, now, now);
-    this.bunnyDb
-      .prepare(
-        `INSERT INTO local_runtime_working_state_events (entry_id, action, payload_json, created_at_ms)
-         VALUES (?, 'add', ?, ?)`
-      )
-      .run(id, JSON.stringify({ kind, content }), now);
-    return { id, kind, content, status: "active", createdAtMs: now, updatedAtMs: now };
-  }
-
-  closeWorkingState(entryId: string): boolean {
-    const now = Date.now();
-    const info = this.bunnyDb
-      .prepare(`UPDATE local_runtime_working_state_entries SET status = 'closed', updated_at_ms = ? WHERE id = ?`)
-      .run(now, entryId);
-    if (info.changes > 0) {
-      this.bunnyDb
-        .prepare(
-          `INSERT INTO local_runtime_working_state_events (entry_id, action, payload_json, created_at_ms)
-           VALUES (?, 'close', '{}', ?)`
-        )
-        .run(entryId, now);
-      return true;
-    }
-    return false;
-  }
+  renderWorkingStateHeader(budget?: number) { return this.ledger.header(budget); }
+  renderGlobalConstraintExcerpt(budget?: number) { return this.ledger.constraints(budget); }
 
   upsertAssignment(input: {
     sessionId: string;
@@ -420,52 +196,58 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
   }): AssignmentRecord {
     const now = input.updatedAtMs ?? Date.now();
     const assigner = input.assignerSessionId ?? this.mainSessionId;
-    const existing = this.getAssignment(input.sessionId);
-    const createdAtMs = existing?.createdAtMs ?? now;
-    this.bunnyDb
-      .prepare(
-        `INSERT OR REPLACE INTO local_runtime_assignment_tasks
-         (session_id, assigner_session_id, space_id, title, state, model, workspace_dir, verdict, created_at_ms, updated_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        input.sessionId,
-        assigner,
-        input.spaceId,
-        input.title,
-        input.state,
-        input.model ?? null,
-        input.workspaceDir ?? null,
-        input.verdict ?? null,
-        createdAtMs,
-        now
-      );
-    if (input.spaceId) {
+    const record = inTransaction(this.bunnyDb, () => {
+      const existing = this.getAssignment(input.sessionId);
+      if (existing && existing.spaceId !== input.spaceId) throw new Error("space_migration_required");
+      const link = this.bunnyDb.prepare("SELECT space_id FROM local_runtime_task_space_sessions WHERE session_id=?").get(input.sessionId);
+      if (link && link.space_id !== input.spaceId) throw new Error("stale_space_link");
+      const createdAtMs = existing?.createdAtMs ?? now;
       this.bunnyDb
         .prepare(
-          `INSERT OR IGNORE INTO local_runtime_task_space_sessions (space_id, session_id, created_at_ms) VALUES (?, ?, ?)`
+          `INSERT OR REPLACE INTO local_runtime_assignment_tasks
+           (session_id, assigner_session_id, space_id, title, state, model, workspace_dir, verdict, created_at_ms, updated_at_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(input.spaceId, input.sessionId, now);
-    }
-    this.bunnyDb
-      .prepare(
-        `INSERT INTO local_runtime_assignment_task_events (session_id, event_type, payload_json, created_at_ms)
-         VALUES (?, ?, ?, ?)`
-      )
-      .run(input.sessionId, `state:${input.state}`, JSON.stringify({ state: input.state, verdict: input.verdict ?? null }), now);
+        .run(
+          input.sessionId,
+          assigner,
+          input.spaceId,
+          input.title,
+          input.state,
+          input.model ?? null,
+          input.workspaceDir ?? null,
+          input.verdict ?? null,
+          createdAtMs,
+          now
+        );
+      if (input.spaceId) {
+        this.bunnyDb
+          .prepare(
+            `INSERT INTO local_runtime_task_space_sessions (space_id, session_id, created_at_ms) VALUES (?, ?, ?) ON CONFLICT(session_id) DO NOTHING`
+          )
+          .run(input.spaceId, input.sessionId, now);
+      }
+      this.bunnyDb
+        .prepare(
+          `INSERT INTO local_runtime_assignment_task_events (session_id, event_type, payload_json, created_at_ms)
+           VALUES (?, ?, ?, ?)`
+        )
+        .run(input.sessionId, `state:${input.state}`, JSON.stringify({ state: input.state, verdict: input.verdict ?? null }), now);
 
-    const record: AssignmentRecord = {
-      sessionId: input.sessionId,
-      assignerSessionId: assigner,
-      spaceId: input.spaceId,
-      title: input.title,
-      state: input.state,
-      model: input.model ?? null,
-      workspaceDir: input.workspaceDir ?? null,
-      verdict: input.verdict ?? null,
-      createdAtMs,
-      updatedAtMs: now,
-    };
+      const record: AssignmentRecord = {
+        sessionId: input.sessionId,
+        assignerSessionId: assigner,
+        spaceId: input.spaceId,
+        title: input.title,
+        state: input.state,
+        model: input.model ?? null,
+        workspaceDir: input.workspaceDir ?? null,
+        verdict: input.verdict ?? null,
+        createdAtMs,
+        updatedAtMs: now,
+      };
+      return record;
+    });
     this.emit("assignment.updated", record);
     return record;
   }
@@ -531,10 +313,23 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
   }
 
   recordArtifact(input: Omit<ArtifactRecord, "id"> & { id?: string }): ArtifactRecord {
+    return this.insertArtifact(input);
+  }
+
+  private insertArtifact(input: Omit<ArtifactRecord, "id"> & { id?: string }, version?: string): ArtifactRecord {
+    const current = this.getAssignment(input.sessionId);
+    if (current && current.spaceId !== input.spaceId) throw new Error("stale_space_link");
+    if (input.spaceId && this.bunnyDb.prepare("SELECT 1 FROM local_runtime_task_spaces WHERE id=? AND archived_at_ms IS NOT NULL").get(input.spaceId)) throw new Error("space_archived");
     const id = input.id ?? crypto.randomUUID();
-    this.bunnyDb
+    inTransaction(this.bunnyDb, () => {
+      if (input.role === "deliverable") {
+        this.bunnyDb.prepare(`UPDATE local_runtime_artifact_library SET role='evidence'
+          WHERE session_id=? AND space_id IS ? AND name=? AND role='deliverable'`)
+          .run(input.sessionId, input.spaceId, input.name);
+      }
+      this.bunnyDb
       .prepare(
-        `INSERT OR REPLACE INTO local_runtime_artifact_library
+        `INSERT INTO local_runtime_artifact_library
          (id, space_id, session_id, turn_id, name, path, role, mime_type, size, delivered_at_ms)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
@@ -550,13 +345,74 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
         input.size,
         input.deliveredAtMs
       );
+      this.bunnyDb.prepare("INSERT INTO sunny_artifact_access(artifact_id,version) VALUES (?,?)").run(id, version ?? null);
+    });
     const artifact: ArtifactRecord = { ...input, id };
     this.emit("artifact.recorded", artifact);
     return artifact;
   }
 
+  createArtifactGrant(artifactId: string, version: string, ttlMs: number) {
+    const id = crypto.randomUUID();
+    const expiresAtMs = Date.now() + ttlMs;
+    const inserted = this.bunnyDb.prepare(`INSERT INTO sunny_artifact_grants(grant_id,artifact_id,snapshot_version,expires_at_ms)
+      SELECT ?,artifact_id,version,? FROM sunny_artifact_access WHERE artifact_id=? AND version=? AND revoked_at_ms IS NULL`)
+      .run(id,expiresAtMs,artifactId,version);
+    if (!inserted.changes) return null;
+    return {id,expiresAtMs,version,path:`/api/v1/bunny/artifact-links/${id}`};
+  }
+
+  revokeArtifactGrant(artifactId: string, id: string) {
+    return this.bunnyDb.prepare(`UPDATE sunny_artifact_grants SET revoked_at_ms=COALESCE(revoked_at_ms,?) WHERE artifact_id=? AND grant_id=?`)
+      .run(Date.now(),artifactId,id).changes > 0;
+  }
+
+  resolveArtifactGrant(id: string) {
+    const row = this.bunnyDb.prepare(`SELECT g.artifact_id,g.snapshot_version FROM sunny_artifact_grants g
+      JOIN sunny_artifact_access a ON a.artifact_id=g.artifact_id AND a.version=g.snapshot_version
+      WHERE g.grant_id=? AND g.expires_at_ms>? AND g.revoked_at_ms IS NULL AND a.revoked_at_ms IS NULL`).get(id,Date.now());
+    return row && {id:String(row.artifact_id),version:String(row.snapshot_version)};
+  }
+
+  artifactAccess(id: string) {
+    const row = this.bunnyDb.prepare("SELECT * FROM sunny_artifact_access WHERE artifact_id=?").get(id);
+    return { revision: Number(row?.revision ?? 0), revoked: row?.revoked_at_ms != null,
+      version: row?.version == null ? null : String(row.version), readVersion: row?.read_version == null ? null : String(row.read_version) };
+  }
+
+  captureArtifact(input: Omit<ArtifactRecord, "id">): ArtifactRecord {
+    const id = crypto.randomUUID();
+    const bytes = fs.readFileSync(input.path);
+    const version = crypto.createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+    const dir = path.join(this.bunnyDataDir, "bunny", "artifacts");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, id);
+    fs.writeFileSync(file, bytes, { flag: "wx" });
+    try { return this.insertArtifact({ ...input, id, size: bytes.length }, version); }
+    catch (error) {
+      if (!this.getArtifact(id)) fs.rmSync(file, { force: true });
+      throw error;
+    }
+  }
+
+  artifactSnapshot(id: string) {
+    if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("invalid_snapshot_id");
+    return path.join(this.bunnyDataDir, "bunny", "artifacts", id);
+  }
+
+  revokeArtifact(id: string) {
+    this.bunnyDb.prepare(`INSERT INTO sunny_artifact_access(artifact_id,revoked_at_ms) VALUES (?,?)
+      ON CONFLICT(artifact_id) DO UPDATE SET revoked_at_ms=excluded.revoked_at_ms, revision=revision+1 WHERE revoked_at_ms IS NULL`).run(id, Date.now());
+  }
+
+  markArtifactRead(id: string, version: string, revision: number) {
+    this.bunnyDb.prepare("INSERT OR IGNORE INTO sunny_artifact_access(artifact_id) VALUES (?)").run(id);
+    return this.bunnyDb.prepare(`UPDATE sunny_artifact_access SET read_version=?,revision=revision+1
+      WHERE artifact_id=? AND revoked_at_ms IS NULL AND revision=?`).run(version, id, revision).changes === 1;
+  }
+
   listArtifacts(filter?: { spaceId?: string; sessionId?: string; role?: "deliverable" | "evidence"; limit?: number }): ArtifactRecord[] {
-    const conditions: string[] = [];
+    const conditions: string[] = ["NOT EXISTS (SELECT 1 FROM sunny_artifact_access a WHERE a.artifact_id=local_runtime_artifact_library.id AND a.revoked_at_ms IS NOT NULL)"];
     const params: Array<string | number> = [];
     if (filter?.spaceId) {
       conditions.push("space_id = ?");
@@ -643,11 +499,21 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
 
   private readonly settledPermissions = new Map<string, { decision: PermissionDecision; resolvedAtMs: number; decidedBy?: string }>();
 
+  listRecentlyClosedWorkingState(windowMs?: number, nowMs?: number) { return this.ledger.recent(windowMs, nowMs); }
+  restorePendingQuestionnaire(q: PendingQuestionnaire): void { this.interactions.questionnaire(q, true); }
+
+  hydrateMessages(sessionId: string, messages: ChatMessageRecord[]): void {
+    const existing = this.messagesBySession.get(sessionId);
+    if (!existing || existing.length === 0) {
+      this.messagesBySession.set(sessionId, [...messages]);
+    }
+  }
+
   listWorkingStateHistory(limit = 50): Array<{ id: string; entryId: string; action: string; payload: Record<string, unknown>; createdAtMs: number }> {
     const rows = this.bunnyDb
       .prepare(
         `SELECT id, entry_id, action, payload_json, created_at_ms
-         FROM local_runtime_working_state_events ORDER BY created_at_ms DESC LIMIT ?`
+         FROM local_runtime_working_state_events ORDER BY id DESC LIMIT ?`
       )
       .all(Math.max(1, Math.min(200, limit))) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
@@ -659,238 +525,29 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
     }));
   }
 
-  supersedeWorkingState(oldEntryId: string, newContent: string, kind?: WorkingStateKind): WorkingStateEntry | null {
-    const existing = this.listWorkingState().find((e) => e.id === oldEntryId);
-    if (!existing) return null;
-    const now = Date.now();
-    const replacement = this.addWorkingState(kind ?? existing.kind, newContent);
-    this.bunnyDb
-      .prepare(`UPDATE local_runtime_working_state_entries SET status = 'superseded', updated_at_ms = ? WHERE id = ?`)
-      .run(now, oldEntryId);
-    this.bunnyDb
-      .prepare(`INSERT INTO local_runtime_working_state_events (entry_id, action, payload_json, created_at_ms) VALUES (?, 'supersede', ?, ?)`)
-      .run(oldEntryId, JSON.stringify({ replacedBy: replacement.id, newContent }), now);
-    return replacement;
+  supersedeWorkingState(oldEntryId: string, newContent: string, kind?: WorkingStateKind, meta?: Metadata) {
+    return this.ledger.supersede(oldEntryId, newContent, kind, meta);
   }
-
-  withdrawWorkingState(entryId: string, reason = "withdrawn"): boolean {
-    const now = Date.now();
-    const res = this.bunnyDb
-      .prepare(`UPDATE local_runtime_working_state_entries SET status = 'closed', updated_at_ms = ? WHERE id = ? AND status = 'active'`)
-      .run(now, entryId);
-    if (Number(res.changes ?? 0) > 0) {
-      this.bunnyDb
-        .prepare(`INSERT INTO local_runtime_working_state_events (entry_id, action, payload_json, created_at_ms) VALUES (?, 'withdraw', ?, ?)`)
-        .run(entryId, JSON.stringify({ reason }), now);
-      return true;
-    }
-    return false;
+  withdrawWorkingState(entryId: string, reason = "withdrawn") { return this.ledger.close(entryId, "withdrawn", reason); }
+  askPermission(req: Omit<PendingPermissionRequest, "createdAtMs"> & { createdAtMs?: number }) { return this.interactions.permission(req); }
+  listPendingPermissions() { return this.interactions.pending("permission"); }
+  replyPermissions(requestIds: string[], decision: PermissionDecision, actorDeviceId?: string, version?: number | Record<string, number>, owner?: ReplyOwner) {
+    return this.interactions.decide(requestIds, decision, actorDeviceId, version, owner);
   }
-
-  askPermission(req: Omit<PendingPermissionRequest, "createdAtMs"> & { createdAtMs?: number }): PendingPermissionRequest {
-    const full: PendingPermissionRequest = {
-      ...req,
-      version: req.version ?? 1,
-      status: "pending",
-      allowAlwaysSupported: req.allowAlwaysSupported ?? (req.riskLevel !== "high"),
-      createdAtMs: req.createdAtMs ?? Date.now(),
-    };
-    this.pendingPermissions.set(full.requestId, full);
-    this.emit("permission.ask", full);
-    return full;
+  askQuestionnaire(q: Omit<Questionnaire, "createdAtMs"> & { createdAtMs?: number }) { return this.interactions.questionnaire(q); }
+  listPendingQuestionnaires() { return this.interactions.pending("questionnaire"); }
+  validateAndReplyQuestionnaire(requestId: string, answers: AskQuestionnaireReplyAnswer[], submittedAt?: number, owner?: ReplyOwner) {
+    return this.interactions.reply(requestId, answers, submittedAt, owner);
   }
-
-  listPendingPermissions(): PendingPermissionRequest[] {
-    return [...this.pendingPermissions.values()];
+  replyQuestionnaire(requestId: string, answers: AskQuestionnaireReplyAnswer[], submittedAt?: number): boolean {
+    return this.validateAndReplyQuestionnaire(requestId, answers, submittedAt).ok;
   }
-
-  replyPermissions(
-    requestIds: string[],
-    decision: PermissionDecision,
-    actorDeviceId?: string
-  ): {
-    resolvedIds: string[];
-    decision: PermissionDecision;
-    deduplicated?: boolean;
-    conflict?: boolean;
-    authoritativeDecision?: PermissionDecision;
-    rejectedReason?: string;
-  } {
-    const resolvedIds: string[] = [];
-    const sessionAllowedScopes = new Set<string>();
-
-    // Check if every requested ID was already settled (atomic CAS idempotency / conflict check)
-    let anyPending = false;
-    let firstSettled: { decision: PermissionDecision; resolvedAtMs: number; decidedBy?: string } | undefined;
-    for (const id of requestIds) {
-      if (this.pendingPermissions.has(id)) {
-        anyPending = true;
-      } else if (!firstSettled && this.settledPermissions.has(id)) {
-        firstSettled = this.settledPermissions.get(id);
-      }
-    }
-    if (!anyPending && firstSettled) {
-      if (firstSettled.decision === decision) {
-        return {
-          resolvedIds: [],
-          decision: firstSettled.decision,
-          deduplicated: true,
-          authoritativeDecision: firstSettled.decision,
-        };
-      }
-      return {
-        resolvedIds: [],
-        decision: firstSettled.decision,
-        conflict: true,
-        authoritativeDecision: firstSettled.decision,
-      };
-    }
-
-    // Reject allowAlways on any high-risk or unsupported request without consuming it
-    if (decision === "allowAlways") {
-      for (const id of requestIds) {
-        const req = this.pendingPermissions.get(id);
-        if (req && (req.allowAlwaysSupported === false || req.riskLevel === "high")) {
-          return {
-            resolvedIds: [],
-            decision,
-            rejectedReason: "allow_always_not_supported_for_high_risk",
-          };
-        }
-      }
-    }
-
-    const now = Date.now();
-    for (const id of requestIds) {
-      const req = this.pendingPermissions.get(id);
-      if (!req) continue;
-      this.pendingPermissions.delete(id);
-      this.settledPermissions.set(id, { decision, resolvedAtMs: now, decidedBy: actorDeviceId });
-      resolvedIds.push(id);
-      if (decision === "allowAlways" && req.allowAlwaysSupported !== false && req.canonicalScope) {
-        sessionAllowedScopes.add(`${req.sessionId}::${req.canonicalScope}`);
-      }
-    }
-
-    // ONLY allowAlways may coalesce identical canonicalScope strictly inside the SAME sessionId!
-    // allowOnce and deny NEVER coalesce other requests.
-    if (decision === "allowAlways" && sessionAllowedScopes.size > 0) {
-      for (const [id, req] of [...this.pendingPermissions.entries()]) {
-        if (
-          req.allowAlwaysSupported !== false &&
-          req.canonicalScope &&
-          sessionAllowedScopes.has(`${req.sessionId}::${req.canonicalScope}`)
-        ) {
-          this.pendingPermissions.delete(id);
-          this.settledPermissions.set(id, { decision, resolvedAtMs: now, decidedBy: actorDeviceId });
-          resolvedIds.push(id);
-        }
-      }
-    }
-
-    if (resolvedIds.length > 0) {
-      this.emit("permission.resolved", { resolvedIds, decision });
-    }
-    return { resolvedIds, decision };
-  }
-
-  askQuestionnaire(q: Omit<PendingQuestionnaire, "createdAtMs"> & { createdAtMs?: number }): PendingQuestionnaire {
-    const full: PendingQuestionnaire = {
-      ...q,
-      version: q.version ?? 1,
-      status: "pending",
-      createdAtMs: q.createdAtMs ?? Date.now(),
-    };
-    this.pendingQuestionnaires.set(full.requestId, full);
-    this.emit("questionnaire.ask", full);
-    return full;
-  }
-
-  listPendingQuestionnaires(): PendingQuestionnaire[] {
-    return [...this.pendingQuestionnaires.values()];
-  }
-
-  validateAndReplyQuestionnaire(
-    requestId: string,
-    answers: AskQuestionnaireReplyAnswer[],
-    submittedAt = Date.now()
-  ): { ok: boolean; statusCode: number; error?: string; alreadyAnswered?: boolean } {
-    const q = this.pendingQuestionnaires.get(requestId);
-    if (!q) {
-      if (this.questionnaireAnswers.has(requestId)) {
-        return { ok: true, statusCode: 200, alreadyAnswered: true };
-      }
-      return { ok: false, statusCode: 404, error: "questionnaire_not_found" };
-    }
-
-    if (!Array.isArray(answers) || answers.length === 0) {
-      return { ok: false, statusCode: 400, error: "answers_required" };
-    }
-
-    const stepById = new Map(q.steps.map((s) => [s.id, s]));
-    const seenSteps = new Set<string>();
-
-    for (const ans of answers) {
-      const stepId = typeof ans?.stepId === "string" ? ans.stepId.trim() : "";
-      if (!stepId || !stepById.has(stepId)) {
-        return { ok: false, statusCode: 400, error: `unknown_step:${stepId}` };
-      }
-      if (seenSteps.has(stepId)) {
-        return { ok: false, statusCode: 400, error: `duplicate_step:${stepId}` };
-      }
-      seenSteps.add(stepId);
-
-      const step = stepById.get(stepId)!;
-      const validOptionIds = new Set(step.options.map((o) => o.id));
-      const selectedIds = Array.isArray(ans.selectedOptionIds)
-        ? ans.selectedOptionIds.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-        : [];
-      const freeText = typeof ans.freeText === "string" ? ans.freeText.trim() : "";
-
-      for (const oid of selectedIds) {
-        if (!validOptionIds.has(oid)) {
-          return { ok: false, statusCode: 400, error: `invalid_option:${stepId}:${oid}` };
-        }
-      }
-      if (selectedIds.length === 0 && !freeText) {
-        return { ok: false, statusCode: 400, error: `empty_answer:${stepId}` };
-      }
-      if (step.selectionMode === "single" && selectedIds.length > 1) {
-        return { ok: false, statusCode: 400, error: `single_select_violation:${stepId}` };
-      }
-    }
-
-    // Every step in the questionnaire MUST be covered
-    for (const step of q.steps) {
-      if (!seenSteps.has(step.id)) {
-        return { ok: false, statusCode: 400, error: `missing_step:${step.id}` };
-      }
-    }
-
-    this.pendingQuestionnaires.delete(requestId);
-    this.questionnaireAnswers.set(requestId, { answers, submittedAt });
-    this.emit("questionnaire.state", { requestId, status: "answered", answers, submittedAt });
-    return { ok: true, statusCode: 200 };
-  }
-
-  replyQuestionnaire(requestId: string, answers: AskQuestionnaireReplyAnswer[], submittedAt = Date.now()): boolean {
-    const res = this.validateAndReplyQuestionnaire(requestId, answers, submittedAt);
-    return res.ok;
-  }
-
-  dismissQuestionnaire(requestId: string): boolean {
-    const existed = this.pendingQuestionnaires.delete(requestId);
-    if (existed) {
-      this.emit("questionnaire.state", { requestId, status: "dismissed" });
-    }
-    return existed;
-  }
-
-  getQuestionnaireAnswer(requestId: string): { answers: AskQuestionnaireReplyAnswer[]; submittedAt: number } | null {
-    return this.questionnaireAnswers.get(requestId) ?? null;
-  }
+  dismissQuestionnaireResult(requestId: string, owner?: ReplyOwner) { return this.interactions.dismiss(requestId, owner); }
+  dismissQuestionnaire(requestId: string, owner?: ReplyOwner) { return this.dismissQuestionnaireResult(requestId, owner).ok; }
+  getQuestionnaireAnswer(requestId: string) { return this.interactions.answer(requestId); }
 
   close(): void {
+    this.interactions.close();
     this.bunnyDb.close();
   }
 }

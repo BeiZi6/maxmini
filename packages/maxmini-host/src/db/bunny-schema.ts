@@ -105,6 +105,17 @@ export function initBunnySchema(db: DatabaseSync): void {
       delivered_at_ms INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS sunny_artifact_grants (
+      grant_id TEXT PRIMARY KEY, artifact_id TEXT NOT NULL, snapshot_version TEXT NOT NULL,
+      expires_at_ms INTEGER NOT NULL, revoked_at_ms INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS sunny_grants_artifact ON sunny_artifact_grants(artifact_id);
+    CREATE TABLE IF NOT EXISTS sunny_artifact_access (
+      artifact_id TEXT PRIMARY KEY,
+      version TEXT, revoked_at_ms INTEGER, read_version TEXT,
+      revision INTEGER NOT NULL DEFAULT 0
+    );
+
     CREATE TABLE IF NOT EXISTS local_runtime_bunny_media_descriptions (
       media_hash TEXT PRIMARY KEY,
       description TEXT NOT NULL,
@@ -150,5 +161,66 @@ export function initBunnySchema(db: DatabaseSync): void {
       metric_value REAL NOT NULL DEFAULT 0,
       created_at_ms INTEGER NOT NULL
     );
+
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS sunny_interactions (
+      kind TEXT NOT NULL, request_id TEXT NOT NULL, session_id TEXT NOT NULL, space_id TEXT,
+      owner TEXT NOT NULL, status TEXT NOT NULL, expires_at INTEGER,
+      request_json TEXT NOT NULL, receipt_json TEXT, PRIMARY KEY(kind, request_id)
+    );
+    CREATE INDEX IF NOT EXISTS sunny_pending ON sunny_interactions(kind,status);
+    CREATE TABLE IF NOT EXISTS sunny_space_governance (
+      operation_id TEXT PRIMARY KEY, input_json TEXT NOT NULL, result_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sunny_space_files (
+      space_id TEXT NOT NULL, filename TEXT NOT NULL, previous_hash TEXT, content TEXT NOT NULL,
+      PRIMARY KEY(space_id,filename)
+    );
+    CREATE TABLE IF NOT EXISTS sunny_working_batches (
+      batch_id TEXT PRIMARY KEY, input_json TEXT NOT NULL, result_json TEXT NOT NULL
+    );
   `);
+  inTransaction(db, () => {
+    for (const [table, columns] of Object.entries({
+      local_runtime_task_spaces: ["archived_at_ms INTEGER", "merged_into TEXT", "revision INTEGER NOT NULL DEFAULT 1", "directory TEXT"],
+      local_runtime_working_state_entries: ["metadata_json TEXT NOT NULL DEFAULT '{}'"],
+    })) {
+      const existing = db.prepare(`PRAGMA table_info(${table})`).all().map(r => r.name);
+      for (const column of columns) {
+        if (!existing.includes(column.split(" ")[0]!)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`);
+      }
+    }
+    // Old builds accumulated links on moves. Prefer the task's authoritative space;
+    // for sessions without a task keep the newest link, deterministically.
+    db.exec(`
+      DELETE FROM local_runtime_task_space_sessions AS l WHERE EXISTS (
+        SELECT 1 FROM local_runtime_assignment_tasks t WHERE t.session_id=l.session_id AND t.space_id IS NOT l.space_id
+      );
+      DELETE FROM local_runtime_task_space_sessions WHERE rowid IN (
+        SELECT rowid FROM (SELECT rowid,row_number() OVER (PARTITION BY session_id ORDER BY created_at_ms DESC,rowid DESC) AS n
+          FROM local_runtime_task_space_sessions) WHERE n>1
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS sunny_unique_space_session ON local_runtime_task_space_sessions(session_id);
+      INSERT OR IGNORE INTO local_runtime_task_space_sessions(space_id,session_id,created_at_ms)
+        SELECT space_id,session_id,created_at_ms FROM local_runtime_assignment_tasks WHERE space_id IS NOT NULL;
+      CREATE TRIGGER IF NOT EXISTS sunny_frozen_space_insert BEFORE INSERT ON local_runtime_assignment_tasks
+        WHEN EXISTS (SELECT 1 FROM local_runtime_task_spaces WHERE id=NEW.space_id AND archived_at_ms IS NOT NULL)
+        BEGIN SELECT RAISE(ABORT,'space_archived'); END;
+      CREATE TRIGGER IF NOT EXISTS sunny_frozen_space_update BEFORE UPDATE ON local_runtime_assignment_tasks
+        WHEN EXISTS (SELECT 1 FROM local_runtime_task_spaces WHERE id IN (OLD.space_id,NEW.space_id) AND archived_at_ms IS NOT NULL)
+        BEGIN SELECT RAISE(ABORT,'space_archived'); END;
+    `);
+  });
+}
+
+export function inTransaction<T>(db: DatabaseSync, body: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = body();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
