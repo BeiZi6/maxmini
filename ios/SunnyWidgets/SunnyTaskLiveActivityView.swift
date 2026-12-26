@@ -126,10 +126,11 @@ struct SunnyTaskLiveActivityWidget: Widget {
     }
 
     private func deepLinkURL(for attr: SunnyTaskActivityAttributes) -> URL? {
-        if let spaceId = attr.spaceId, !spaceId.isEmpty {
-            return URL(string: "maxmini://space/\(spaceId)")
-        }
-        return URL(string: "maxmini://session/\(attr.sessionId)")
+        var link = URLComponents()
+        link.scheme = "maxmini"
+        link.host = "session"
+        link.path = "/" + attr.sessionId
+        return link.url
     }
 }
 

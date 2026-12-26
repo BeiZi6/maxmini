@@ -5,11 +5,14 @@ struct ModelPickerSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
+    var role: ModelRole? = nil
+    @State private var failure: String?
     @State private var searchText = ""
     @State private var isSyncing = false
 
     private var activeRef: String {
-        store.activeModelRef
+        if let role { return store.modelCatalog?.roleBindings.ref(for: role) ?? "" }
+        return store.activeModelRef
     }
 
     private var filteredModels: [ModelCatalogEntryDTO] {
@@ -72,12 +75,13 @@ struct ModelPickerSheet: View {
                 .padding(.top, 8)
                 .padding(.bottom, 10)
 
+                if let failure { Text(failure).font(.footnote).foregroundStyle(Theme.Status.failed) }
                 List {
                     if !groupModels.isEmpty {
                         Section {
                             ForEach(groupModels) { item in modelRow(item) }
                         } header: {
-                            Text("智能路由组 · 429 自动回退")
+                            Text("智能路由组")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(Theme.Text.secondary)
                                 .textCase(nil)
@@ -106,6 +110,7 @@ struct ModelPickerSheet: View {
                         .listRowBackground(Color.clear)
                     }
                 }
+                .disabled(isSyncing || store.isSwitchingModel || store.isSending || store.routeKind == .disconnected)
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
 
@@ -138,13 +143,13 @@ struct ModelPickerSheet: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .disabled(isSyncing)
+                    .disabled(isSyncing || store.isSwitchingModel || store.routeKind == .disconnected)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
             .background(Theme.Surface.grouped.ignoresSafeArea())
-            .navigationTitle("切换模型")
+            .navigationTitle(role?.label ?? "切换当前对话模型")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -161,8 +166,11 @@ struct ModelPickerSheet: View {
         let isSelected = (item.ref == activeRef || item.modelId == activeRef)
         return Button {
             SunnyHaptics.crystallineTick()
-            Task { await store.selectChatModel(item) }
-            dismiss()
+            failure = nil
+            Task {
+                if await store.selectChatModel(item, role: role) { dismiss() }
+                else { failure = store.toastMessage ?? "切换未确认，请刷新模型目录" }
+            }
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -222,7 +230,7 @@ struct ModelPickerSheet: View {
             parts.append("\(item.contextWindow / 1000)K")
         }
         if item.modalities.contains("image") { parts.append("视觉") }
-        if item.reasoning { parts.append("思考 Auto") }
+        if item.reasoning { parts.append("自动思考") }
         return parts.joined(separator: " · ")
     }
 

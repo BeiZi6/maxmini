@@ -12,7 +12,7 @@ enum SunnyBiometricGuard {
         context.localizedFallbackTitle = "使用锁屏密码"
         var err: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else {
-            return true
+            return false
         }
         return await withCheckedContinuation { cont in
             context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, _ in

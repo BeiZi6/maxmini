@@ -33,12 +33,17 @@ struct MaxminiPairingLink: Codable, Sendable, Equatable {
         self.preissuedClientToken = preissuedClientToken
     }
 
-    var lanBaseURL: URL? {
-        guard let lanAddress, !lanAddress.isEmpty else { return nil }
-        if lanAddress.hasPrefix("http://") || lanAddress.hasPrefix("https://") {
-            return URL(string: lanAddress)
-        }
-        return URL(string: "http://\(lanAddress)")
+    var lanBaseURL: URL? { Self.lanURL(lanAddress ?? "") }
+
+    static func lanURL(_ input: String) -> URL? {
+        let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty,
+              let parts = URLComponents(string: raw.contains("://") ? raw : "http://\(raw)"),
+              ["http", "https"].contains(parts.scheme?.lowercased() ?? ""),
+              parts.host?.isEmpty == false, parts.user == nil, parts.password == nil,
+              parts.path.isEmpty || parts.path == "/", parts.query == nil, parts.fragment == nil,
+              (1...65535).contains(parts.port ?? 80) else { return nil }
+        return parts.url
     }
 
     /// Normalizes a user-provided relay origin (`ws://ip:18787`, `http://ip:18787`, `https://...`, or bare `ip:18787`)
@@ -76,8 +81,8 @@ struct MaxminiPairingLink: Codable, Sendable, Equatable {
         guard !normalized.isEmpty, var comps = URLComponents(string: normalized) else {
             return nil
         }
-        let safeHostId = hostDeviceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? hostDeviceId
-        comps.path = "/ws/client/\(safeHostId)"
+        guard let safeHostId = hostDeviceId.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.~"))), !safeHostId.isEmpty else { return nil }
+        comps.percentEncodedPath = "/ws/client/\(safeHostId)"
         comps.queryItems = [
             URLQueryItem(name: "clientId", value: clientDeviceId),
             URLQueryItem(name: "token", value: authToken),

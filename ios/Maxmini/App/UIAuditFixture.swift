@@ -52,66 +52,11 @@ enum UIAuditFixture {
             baseUrl: "http://127.0.0.1:3425/v1",
             timeoutMs: 650
         )
-        store.magpieStatus = MagpieBridgeStatusDTO(
-            detected: true,
-            online: true,
-            configDirFound: true,
-            endpoint: "http://127.0.0.1:3425",
-            version: "0.1.7612",
-            hostName: "MSI",
-            routedPrimaryModel: "agy-cli/gemini-4-neon",
-            routedUtilityModel: "opencode-zen-free/deepseek-v4.1-flash-free",
-            routedDecisionModel: "opencode-zen-free/deepseek-v4.1-flash-free",
-            mcpSearchReady: true,
-            modelCount: 14,
-            checkedAtMs: Int64(Date().timeIntervalSince1970 * 1000),
-            error: nil
-        )
-        store.usageSummary = UsageSummaryDTO(
+        store.magpieStatus = fixtureMagpieStatus
+        store.usageSummary = fixtureUsageSummary
         store.usageDashboard = fixtureUsageDashboard
         store.modelCatalog = fixtureModelCatalog
         store.selectedModelRef = "group/bunny-astra-auto"
-            sessionContext: SessionContextFillDTO(
-                sessionId: "mvs_sunny_root",
-                usedTokens: 42_850,
-                limitTokens: 272_000,
-                fillPercent: 15.8
-            ),
-            quotaPools: [
-                QuotaPoolSummaryDTO(
-                    id: "pool-ultra",
-                    provider: "agy-cli",
-                    label: "Google AI Ultra · Claude & GPT",
-                    plan: "Ultra",
-                    balance: nil,
-                    remainingPercent: 60.9,
-                    usedPercent: 39.1,
-                    resetsAt: nil,
-                    resetInSeconds: 4 * 86_400 + 13 * 3_600
-                ),
-                QuotaPoolSummaryDTO(
-                    id: "pool-gemini",
-                    provider: "gemini-app",
-                    label: "Gemini App · Ultra Neon",
-                    plan: "Ultra",
-                    balance: nil,
-                    remainingPercent: 84.5,
-                    usedPercent: 15.5,
-                    resetsAt: nil,
-                    resetInSeconds: 86_400 + 9 * 3_600
-                ),
-            ],
-            windows: .init(
-                today: UsageWindowAggregateDTO(inputTokens: 128_400, outputTokens: 24_600, cacheReadTokens: 89_200, cacheWriteTokens: 4_800, totalTokens: 153_000, estimatedCostUsd: 0.42, turns: 19),
-                week: UsageWindowAggregateDTO(inputTokens: 840_200, outputTokens: 162_500, cacheReadTokens: 610_000, cacheWriteTokens: 32_100, totalTokens: 1_002_700, estimatedCostUsd: 2.86, turns: 112),
-                days30: UsageWindowAggregateDTO(inputTokens: 3_420_000, outputTokens: 685_000, cacheReadTokens: 2_480_000, cacheWriteTokens: 114_000, totalTokens: 4_105_000, estimatedCostUsd: 11.40, turns: 428)
-            ),
-            byModel: [
-                UsageModelBreakdownDTO(model: "agy-cli/gemini-4-neon", provider: "local-proxy", totalTokens: 118_500, estimatedCostUsd: 0.36, sharePercent: 77.4),
-                UsageModelBreakdownDTO(model: "deepseek-v4.1-flash-free", provider: "local-proxy", totalTokens: 34_500, estimatedCostUsd: 0.06, sharePercent: 22.6),
-            ],
-            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
-        )
 
         store.workbench = fixtureWorkbench
         store.workingState = fixtureWorkingState
@@ -165,6 +110,18 @@ enum UIAuditFixture {
                 store.personaActivity = .idle
             }
         }
+        if let scenario = argValue(after: "--ui-audit-stop", in: arguments) {
+            store.mainSessionId = "audit-session"
+            store.messages = [turnMessage("已提交片段", streaming: false)]
+            if scenario == "queued" {
+                store.messages.append(ChatMessageItem(id: "queued", turnId: "queued", role: "user", stewardName: "你",
+                    markdown: "排队消息", isStreaming: false, thinkingSummary: nil, toolGroupLabel: nil,
+                    translatedMarkdown: nil, suggestions: [], createdAtMs: nowMs))
+            } else {
+                store.messages.append(turnMessage("未提交片段", streaming: true))
+                Task { await store.auditTurnEvent("bunny.turn.started", session: "audit-session", turn: "owner") }
+            }
+        }
         if arguments.contains("--ui-audit-unpaired") {
             store.auditShowUnpairedOnboarding = true
             store.pairingLink = nil
@@ -205,8 +162,6 @@ enum UIAuditFixture {
     private static let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
 
     private static let fixtureWorkbench = WorkbenchSnapshotDTO(
-        cursorSeq: 48,
-        generatedAtMs: nowMs,
         inProgressSpaces: [
             SpaceWorkbenchCardDTO(
                 spaceId: "sp-sunny-v3",
@@ -222,12 +177,13 @@ enum UIAuditFixture {
                 activeTasks: [
                     ActiveTaskNodeDTO(
                         sessionId: "assign-ios-v3",
-                        spaceId: "sp-sunny-v3",
+                        assignerSessionId: "mvs_sunny_root",
                         title: "iOS 26 模拟器真机审图与灵动岛核验",
-                        state: .running,
+                        state: "running",
+                        orbState: .working,
                         model: "gemini-4-neon",
-                        verdict: nil,
-                        latestArtifact: "Sunny-v3-polished.ipa",
+                        workspaceDir: nil,
+                        latestDeliverableName: "Sunny-v3-polished.ipa",
                         updatedAtMs: nowMs - 120_000
                     ),
                 ],
@@ -258,13 +214,14 @@ enum UIAuditFixture {
                 endedCount: 4,
                 lastActivityAtMs: nowMs - 172_800_000
             ),
-        ]
+        ],
+        asOfSeq: 48
     )
 
     private static let fixtureWorkingState: [WorkingStateItemDTO] = [
-        WorkingStateItemDTO(id: "ws-1", kind: "constraint", content: "SideStore 严格控制在 2 个 App ID 内，零 aps-environment 等付费证书特权", status: "active"),
-        WorkingStateItemDTO(id: "ws-2", kind: "preference", content: "跑马灯静止态 100% 隐藏，仅在点击交互瞬间从手指位置起波渲染", status: "active"),
-        WorkingStateItemDTO(id: "ws-3", kind: "decision", content: "翻译默认使用 Apple 原生端侧 Translation 框架（含思维链翻译）", status: "active"),
+        WorkingStateItemDTO(id: "ws-1", kind: "constraint", content: "SideStore 严格控制在 2 个 App ID 内，零 aps-environment 等付费证书特权", status: "active", createdAtMs: nowMs, updatedAtMs: nowMs),
+        WorkingStateItemDTO(id: "ws-2", kind: "preference", content: "跑马灯静止态 100% 隐藏，仅在点击交互瞬间从手指位置起波渲染", status: "active", createdAtMs: nowMs, updatedAtMs: nowMs),
+        WorkingStateItemDTO(id: "ws-3", kind: "decision", content: "翻译默认使用 Apple 原生端侧 Translation 框架（含思维链翻译）", status: "active", createdAtMs: nowMs, updatedAtMs: nowMs),
     ]
 
     private static let fixtureArtifacts: [ArtifactRecordDTO] = [
@@ -293,6 +250,39 @@ enum UIAuditFixture {
             deliveredAtMs: nowMs - 180_000
         ),
     ]
+
+    private static func turnMessage(_ title: String, streaming: Bool) -> ChatMessageItem {
+        ChatMessageItem(id: title, turnId: "owner", role: "assistant", stewardName: "Sunny",
+                        markdown: "测试回复", isStreaming: streaming, thinkingSummary: nil,
+                        toolGroupLabel: title, translatedMarkdown: nil, suggestions: [], createdAtMs: nowMs)
+    }
+
+    static func requestStop(_ turn: ChatTurn, in store: AppStore) async throws {
+        guard store.isUIAuditFixtureMode, turn.sessionId == "audit-session", turn.turnId == "owner" else {
+            throw MaxminiClientError.notConnected
+        }
+        switch argValue(after: "--ui-audit-stop", in: ProcessInfo.processInfo.arguments) {
+        case "expired":
+            throw MaxminiClientError.invalidResponse(409, "本轮已结束")
+        case "discard":
+            await store.auditTurnEvent("bunny.assistant.response_discarded", session: turn.sessionId, turn: turn.turnId)
+            store.messages.append(turnMessage("本轮新回复", streaming: true))
+        case "cancelled", "successor":
+            await store.auditTurnEvent("bunny.turn.ended", session: turn.sessionId, turn: turn.turnId, status: "cancelled")
+            if ProcessInfo.processInfo.arguments.contains("successor") {
+                await store.auditTurnEvent("bunny.turn.started", session: turn.sessionId, turn: "successor")
+                var next = turnMessage("后续回复", streaming: true)
+                next.turnId = "successor"
+                store.messages.append(next)
+                await store.auditTurnEvent("bunny.turn.ended", session: turn.sessionId, turn: turn.turnId, status: "cancelled")
+                await store.auditTurnEvent("bunny.assistant.response_discarded", session: "other", turn: "successor")
+                throw MaxminiClientError.invalidResponse(409, "旧请求已过期")
+            }
+        default:
+            await store.auditTurnEvent("bunny.assistant.response_discarded", session: "other", turn: turn.turnId)
+            await store.auditTurnEvent("bunny.turn.ended", session: turn.sessionId, turn: "other", status: "cancelled")
+        }
+    }
 
     private static let fixtureMessages: [ChatMessageItem] = [
         ChatMessageItem(
@@ -333,6 +323,64 @@ enum UIAuditFixture {
             createdAtMs: nowMs - 210_000
         ),
     ]
+
+    private static let fixtureMagpieStatus = MagpieBridgeStatusDTO(
+        detected: true,
+        online: true,
+        configDirFound: true,
+        endpoint: "http://127.0.0.1:3425",
+        version: "0.1.7612",
+        hostName: "MSI",
+        routedPrimaryModel: "agy-cli/gemini-4-neon",
+        routedUtilityModel: "opencode-zen-free/deepseek-v4.1-flash-free",
+        routedDecisionModel: "opencode-zen-free/deepseek-v4.1-flash-free",
+        mcpSearchReady: true,
+        modelCount: 14,
+        checkedAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+        error: nil
+    )
+    private static let fixtureUsageSummary = UsageSummaryDTO(
+        sessionContext: SessionContextFillDTO(
+            sessionId: "mvs_sunny_root",
+            usedTokens: 42_850,
+            limitTokens: 272_000,
+            fillPercent: 15.8
+        ),
+        quotaPools: [
+            QuotaPoolSummaryDTO(
+                id: "pool-ultra",
+                provider: "agy-cli",
+                label: "Google AI Ultra · Claude & GPT",
+                plan: "Ultra",
+                balance: nil,
+                remainingPercent: 60.9,
+                usedPercent: 39.1,
+                resetsAt: nil,
+                resetInSeconds: 4 * 86_400 + 13 * 3_600
+            ),
+            QuotaPoolSummaryDTO(
+                id: "pool-gemini",
+                provider: "gemini-app",
+                label: "Gemini App · Ultra Neon",
+                plan: "Ultra",
+                balance: nil,
+                remainingPercent: 84.5,
+                usedPercent: 15.5,
+                resetsAt: nil,
+                resetInSeconds: 86_400 + 9 * 3_600
+            ),
+        ],
+        windows: .init(
+            today: UsageWindowAggregateDTO(inputTokens: 128_400, outputTokens: 24_600, cacheReadTokens: 89_200, cacheWriteTokens: 4_800, totalTokens: 153_000, estimatedCostUsd: 0.42, turns: 19),
+            week: UsageWindowAggregateDTO(inputTokens: 840_200, outputTokens: 162_500, cacheReadTokens: 610_000, cacheWriteTokens: 32_100, totalTokens: 1_002_700, estimatedCostUsd: 2.86, turns: 112),
+            days30: UsageWindowAggregateDTO(inputTokens: 3_420_000, outputTokens: 685_000, cacheReadTokens: 2_480_000, cacheWriteTokens: 114_000, totalTokens: 4_105_000, estimatedCostUsd: 11.40, turns: 428)
+        ),
+        byModel: [
+            UsageModelBreakdownDTO(model: "agy-cli/gemini-4-neon", provider: "local-proxy", totalTokens: 118_500, estimatedCostUsd: 0.36, sharePercent: 77.4),
+            UsageModelBreakdownDTO(model: "deepseek-v4.1-flash-free", provider: "local-proxy", totalTokens: 34_500, estimatedCostUsd: 0.06, sharePercent: 22.6),
+        ],
+        updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+    )
 
     private static let fixtureModelCatalog: ModelCatalogSnapshotDTO = ModelCatalogSnapshotDTO(
         magpieStatus: fixtureMagpieStatus,

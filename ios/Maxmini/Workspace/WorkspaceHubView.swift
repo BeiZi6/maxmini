@@ -334,7 +334,7 @@ struct WorkspaceHubView: View {
 
     private func openTerminalSession() async {
         if store.routeKind == .disconnected {
-            terminalOutput.append("Host offline: preview terminal ready once LAN/Relay pairs.")
+            terminalOutput.append("电脑端离线，连接后才能打开终端。")
             return
         }
         if let sess = try? await store.client.createTerminalSession() {
@@ -346,7 +346,7 @@ struct WorkspaceHubView: View {
     private func runGitCommit() async {
         let summary = diffSummaryInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !summary.isEmpty else { return }
-        if store.routeKind == .disconnected || store.isUIAuditFixtureMode {
+        if store.isUIAuditFixtureMode {
             gitCommitResult = UtilityGitCommitResultDTO(
                 subject: "feat: \(String(summary.prefix(50)))",
                 body: "",
@@ -361,7 +361,7 @@ struct WorkspaceHubView: View {
     private func runSlugGen() async {
         let text = slugInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        if store.routeKind == .disconnected || store.isUIAuditFixtureMode {
+        if store.isUIAuditFixtureMode {
             let clean = text.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
             let slug = clean.isEmpty ? "sunny-task" : String(clean.prefix(32))
             slugResult = UtilitySlugResultDTO(slug: slug, branchName: "feat/\(slug)", goal: text, source: "local-fallback")
@@ -373,7 +373,7 @@ struct WorkspaceHubView: View {
     private func runExtract() async {
         let pairs = store.messages.map { (role: $0.role, content: $0.markdown) }
         let cmd = bashCheckInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        if store.routeKind == .disconnected || store.isUIAuditFixtureMode {
+        if store.isUIAuditFixtureMode {
             let high = cmd.contains("rm -rf") || cmd.contains("--force")
             extractResult = UtilityExtractResultDTO(
                 memories: store.workingState.prefix(2).map { .init(kind: $0.kind, content: $0.content) },

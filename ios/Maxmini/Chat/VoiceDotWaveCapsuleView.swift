@@ -24,6 +24,7 @@ final class VoiceSpectrumRecorder {
     var columnHeights: [Double] = Array(repeating: 0.04, count: VoiceSpectrumRecorder.columnCount)
     var errorMessage: String?
 
+    private var hasAudioSession = false
     private var audioEngine: AVAudioEngine?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
@@ -128,21 +129,28 @@ final class VoiceSpectrumRecorder {
                 mode: .measurement,
                 options: [.defaultToSpeaker, .allowBluetoothHFP, .duckOthers]
             )
-            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+            try audioSession.setActive(true)
+            hasAudioSession = true
         } catch {
             SunnyHapticsEngine.shared.isVoiceRecordingActive = false
             errorMessage = "音频会话启动失败：\(error.localizedDescription)"
             return
         }
 
+        guard audioSession.isInputAvailable else {
+            stopRecording()
+            errorMessage = "未检测到可用麦克风输入"
+            return
+        }
         let engine = AVAudioEngine()
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
 
         let inputNode = engine.inputNode
         let hwFormat = inputNode.inputFormat(forBus: 0)
-        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
-            SunnyHapticsEngine.shared.isVoiceRecordingActive = false
+        let output = inputNode.outputFormat(forBus: 0)
+        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0, output.sampleRate > 0, output.channelCount > 0 else {
+            stopRecording()
             errorMessage = "未检测到可用麦克风输入"
             return
         }
@@ -160,7 +168,7 @@ final class VoiceSpectrumRecorder {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.isRecording else { return }
+                guard let self, self.sessionGeneration == generation, self.isRecording else { return }
                 self.stopRecording(keepTranscript: true)
                 self.errorMessage = "音频设备已切换，已保留已识别内容"
             }
@@ -171,7 +179,7 @@ final class VoiceSpectrumRecorder {
             try engine.start()
         } catch {
             inputNode.removeTap(onBus: 0)
-            SunnyHapticsEngine.shared.isVoiceRecordingActive = false
+            stopRecording()
             errorMessage = "录音引擎启动失败：\(error.localizedDescription)"
             return
         }
@@ -181,7 +189,7 @@ final class VoiceSpectrumRecorder {
         isRecording = true
         startElapsedTimer()
 
-        if let recognizer = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) {
+        if let recognizer = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")), recognizer.isAvailable {
             recognitionTask = Self.startRecognitionTask(recognizer: recognizer, request: request) { [weak self] text, isFinal, errText in
                 Task { @MainActor [weak self] in
                     guard let self, self.sessionGeneration == generation else { return }
@@ -190,9 +198,13 @@ final class VoiceSpectrumRecorder {
                     }
                     if errText != nil || isFinal {
                         self.stopRecording(keepTranscript: true)
+                        if errText != nil && !isFinal { self.errorMessage = "语音识别中断，已保留文字" }
                     }
                 }
             }
+        } else {
+            stopRecording()
+            errorMessage = "语音识别暂不可用，请稍后再试"
         }
     }
 
@@ -221,7 +233,10 @@ final class VoiceSpectrumRecorder {
         isRecording = false
         audioLevel = 0.0
         SunnyHapticsEngine.shared.isVoiceRecordingActive = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if hasAudioSession {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            hasAudioSession = false
+        }
         if !keepTranscript {
             transcript = ""
             settledPrefix = ""
@@ -234,7 +249,7 @@ final class VoiceSpectrumRecorder {
         timerTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                guard let self, self.isRecording else { break }
+                guard !Task.isCancelled, let self, self.isRecording else { break }
                 self.elapsedSeconds += 1
             }
         }
@@ -316,7 +331,6 @@ final class VoiceSpectrumRecorder {
         request: SFSpeechAudioBufferRecognitionRequest,
         onSpectrum: @escaping @Sendable ([Double], Double) -> Void
     ) {
-        inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
             guard buffer.frameLength > 0 else { return }
             request.append(buffer)
@@ -377,7 +391,7 @@ final class VoiceSpectrumRecorder {
 }
 
 /// B-Version Inline Dark-Graphite Voice Recording Capsule:
-/// - Morphs in-place from the bottom composer slot via shared matchedGeometryEffect
+/// - Morphs in place in the composer slot
 /// - Top-left live word-by-word transcript with misty particle-to-text condensation
 /// - Top-right white dot + tabular MM:SS timer
 /// - Bottom 48-column asymmetric dot-matrix mountain wave with sub-pixel top growth & 2D shimmer
@@ -387,6 +401,8 @@ struct VoiceDotWaveCapsuleView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.scenePhase) private var scenePhase
+    let triggerOrigin: MarqueeTriggerOrigin
     let onInsertText: (String) -> Void
     let onSendText: (String) -> Void
     let onDismiss: () -> Void
@@ -403,12 +419,19 @@ struct VoiceDotWaveCapsuleView: View {
     }
 
     private var shouldAnimateCanvas: Bool {
-        recorder.isRecording && !reduceMotion && !store.isUIAuditFixtureMode
+        recorder.isRecording && scenePhase == .active && !reduceMotion && !store.isUIAuditFixtureMode
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if recorder.isRecording {
+            if recorder.isPreparing {
+                HStack {
+                    ProgressView().tint(.white)
+                    Text("正在准备语音输入…").foregroundStyle(.white)
+                    Spacer()
+                    Button("取消") { recorder.stopRecording(); onDismiss() }.tint(.white)
+                }.padding()
+            } else if recorder.isRecording {
                 recordingBody
             } else {
                 reviewBody
@@ -433,7 +456,8 @@ struct VoiceDotWaveCapsuleView: View {
             cornerRadius: 22,
             lineWidth: 1.5,
             glowFalloff: 6.0,
-            audioLevel: recorder.isRecording ? max(0.40, recorder.audioLevel) : 0.0
+            audioLevel: recorder.isRecording ? max(0.40, recorder.audioLevel) : 0.0,
+            triggerOrigin: triggerOrigin
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("voice.transcript.card")
@@ -443,6 +467,9 @@ struct VoiceDotWaveCapsuleView: View {
         }
         .onDisappear {
             recorder.stopRecording(keepTranscript: false)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { recorder.stopRecording(keepTranscript: true) }
         }
         .onChange(of: recorder.emergingGeneration) { _, _ in
             guard !reduceMotion, !store.isUIAuditFixtureMode else {
@@ -523,7 +550,7 @@ struct VoiceDotWaveCapsuleView: View {
                     }
                     .buttonStyle(TactilePressableStyle(pressedScale: 0.92))
                     .accessibilityIdentifier("voice.toggleRecord")
-                    .accessibilityLabel("Stop Recording")
+                    .accessibilityLabel("停止录音")
                 }
             }
             .padding(.horizontal, 16)
@@ -536,7 +563,7 @@ struct VoiceDotWaveCapsuleView: View {
     @ViewBuilder
     private var liveTranscriptView: some View {
         if recorder.transcript.isEmpty {
-            Text("Listening…")
+            Text("正在聆听…")
                 .font(.system(size: 16, weight: .regular))
                 .foregroundStyle(Color.white.opacity(0.50))
         } else {
@@ -713,6 +740,14 @@ struct VoiceDotWaveCapsuleView: View {
 
     private var reviewBody: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let error = recorder.errorMessage {
+                Text(error).font(.footnote).foregroundStyle(.white)
+                if recorder.permissionDenied {
+                    Button("前往系统设置") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    }.tint(.white)
+                }
+            }
             HStack(alignment: .top, spacing: 8) {
                 Text(recorder.transcript.isEmpty ? "未识别到语音内容" : recorder.transcript)
                     .font(.system(size: 15, weight: .regular))
@@ -732,7 +767,7 @@ struct VoiceDotWaveCapsuleView: View {
                         .background(Color.white.opacity(0.10), in: Circle())
                 }
                 .buttonStyle(TactilePressableStyle(pressedScale: 0.92))
-                .accessibilityLabel("Dismiss Voice Input")
+                .accessibilityLabel("关闭语音输入")
             }
 
             HStack(spacing: 8) {
@@ -748,7 +783,7 @@ struct VoiceDotWaveCapsuleView: View {
                 }
                 .buttonStyle(TactilePressableStyle(pressedScale: 0.92))
                 .accessibilityIdentifier("voice.toggleRecord")
-                .accessibilityLabel("Record Again")
+                .accessibilityLabel("重新录音")
 
                 if store.utilityConfig.features.dictationPolish {
                     Button {
@@ -761,7 +796,7 @@ struct VoiceDotWaveCapsuleView: View {
                                 Image(systemName: "wand.and.stars")
                                     .font(.system(size: 12, weight: .medium))
                             }
-                            Text(isPolishing ? "Polishing…" : "Polish")
+                            Text(isPolishing ? "润色中…" : "润色")
                                 .font(.caption.weight(.medium))
                         }
                         .foregroundStyle(Color.white.opacity(0.92))
@@ -782,7 +817,7 @@ struct VoiceDotWaveCapsuleView: View {
                     if !cleaned.isEmpty { onInsertText(cleaned) }
                     onDismiss()
                 } label: {
-                    Text("Insert")
+                    Text("插入")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color.white.opacity(0.90))
                         .padding(.horizontal, 12)
@@ -808,7 +843,7 @@ struct VoiceDotWaveCapsuleView: View {
                 .buttonStyle(TactilePressableStyle(pressedScale: 0.92))
                 .disabled(recorder.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityIdentifier("voice.send")
-                .accessibilityLabel("Send Voice Message")
+                .accessibilityLabel("发送语音转写")
             }
         }
         .padding(.horizontal, 15)
@@ -829,7 +864,7 @@ struct VoiceDotWaveCapsuleView: View {
         isPolishing = true
         defer { isPolishing = false }
 
-        if store.routeKind == .disconnected || store.isUIAuditFixtureMode {
+        if store.isUIAuditFixtureMode {
             let cleaned = raw
                 .replacingOccurrences(of: "嗯", with: "")
                 .replacingOccurrences(of: "那个", with: "")
@@ -838,10 +873,13 @@ struct VoiceDotWaveCapsuleView: View {
             SunnyHaptics.copySuccess()
             return
         }
-        if let res = try? await store.client.polishDictation(transcript: raw) {
-            recorder.transcript = res.polishedText
-            SunnyHaptics.copySuccess()
-        }
+        guard store.routeKind != .disconnected,
+              let res = try? await store.client.polishDictation(transcript: raw),
+              !res.polishedText.isEmpty else { recorder.errorMessage = "润色失败，已保留原文"; return }
+        guard !recorder.isRecording, !recorder.isPreparing, recorder.transcript == raw else { return }
+        recorder.transcript = res.polishedText
+        recorder.errorMessage = nil
+        SunnyHaptics.copySuccess()
     }
 
     private static func cubicBezier(p0: CGPoint, p1: CGPoint, p2: CGPoint, p3: CGPoint, t: CGFloat) -> CGPoint {

@@ -5,6 +5,7 @@ import SwiftUI
 struct MaxminiApp: App {
     @State private var store = AppStore()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var auditDynamicTypeOverride: DynamicTypeSize? {
         let args = ProcessInfo.processInfo.arguments
@@ -32,18 +33,18 @@ struct MaxminiApp: App {
             let root = Group {
                 if shouldShowOnboardingRoot {
                     OrbitalPairingView(presentationMode: .onboardingRoot) {
-                        withAnimation(MotionTokens.orbitalMerge) {
+                        withAnimation(MotionTokens.resolve(MotionTokens.orbitalMerge, reduceMotion: reduceMotion)) {
                             store.auditShowUnpairedOnboarding = false
                             store.hasCompletedOnboarding = true
                         }
                     }
-                    .transition(.opacity.combined(with: .scale(scale: 1.03)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.03)))
                 } else {
                     RootView()
                         .transition(.opacity)
                 }
             }
-            .animation(MotionTokens.orbitalMerge, value: shouldShowOnboardingRoot)
+            .animation(MotionTokens.resolve(MotionTokens.orbitalMerge, reduceMotion: reduceMotion), value: shouldShowOnboardingRoot)
             .environment(store)
             .preferredColorScheme(store.resolvedColorScheme)
             .onOpenURL { url in
@@ -56,6 +57,7 @@ struct MaxminiApp: App {
                 switch phase {
                 case .active:
                     SunnyHaptics.prewarm()
+                    SunnyNotificationManager.shared.endBackgroundContinuation()
                     store.consumeAnyPendingIntentAction()
                 case .background:
                     SunnyNotificationManager.shared.beginBackgroundContinuationIfRunning()

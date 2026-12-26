@@ -33,14 +33,47 @@ struct RemoteDesktopView: View {
     @State private var imeFocused = false
     @State private var imeComposing = false
     @State private var stickyMods: Set<String> = []
-    @State private var biometricUnlocked: Bool = false
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var biometricUnlocked = false
+    @State private var verifying = false
+    @State private var lockGeneration = UUID()
+
+    private var locked: Bool { store.faceIDGuardEnabled && !biometricUnlocked && !store.isUIAuditFixtureMode }
+
+    private func authenticate() async {
+        guard !verifying, store.selectedTab == .desktop, locked else { return }
+        verifying = true
+        let generation = lockGeneration
+        defer { verifying = false }
+        let ok = await SunnyBiometricGuard.authenticate(reason: "验证身份以访问电脑远程桌面")
+        guard !Task.isCancelled, lockGeneration == generation, store.selectedTab == .desktop else { return }
+        biometricUnlocked = ok
+        if !ok { store.showToast("未通过验证，请使用面容 ID 或锁屏密码重试") }
+    }
+
+    private func lockDesktop() {
+        lockGeneration = UUID()
+        biometricUnlocked = false
+        imeFocused = false
+        showSoftKeyboardBar = false
+        ctrl.disconnect()
+    }
+
+    private func connectIfReady() {
+        guard store.selectedTab == .desktop, scenePhase == .active, !locked, !store.isUIAuditFixtureMode, store.routeKind != .disconnected else { return }
+        if !ctrl.isConnected { ctrl.connect(store: store) }
+        if let hint = store.pendingDesktopTargetHint, !ctrl.availableWindows.isEmpty {
+            store.pendingDesktopTargetHint = nil
+            ctrl.selectWindowMatching(hint: hint)
+        }
+    }
 
     private var ctrl: ScreenSessionController { store.screenController }
 
     var body: some View {
         ZStack(alignment: .top) {
             Theme.Deck.base.ignoresSafeArea()
-            if store.faceIDGuardEnabled && !biometricUnlocked && !store.isUIAuditFixtureMode {
+            if locked {
                 VStack(spacing: 14) {
                     Spacer()
                     Image(systemName: "faceid")
@@ -49,12 +82,8 @@ struct RemoteDesktopView: View {
                     Text("远程桌面已开启面容锁保护")
                         .font(.headline)
                         .foregroundStyle(Theme.Text.primary)
-                    Button("验证面容 ID 解锁") {
-                        Task {
-                            let ok = await SunnyBiometricGuard.authenticate(reason: "验证面容 ID 以访问电脑远程桌面")
-                            if ok { biometricUnlocked = true }
-                        }
-                    }
+                    Button("验证身份解锁") { Task { await authenticate() } }
+                    .disabled(verifying)
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.Palette.primary)
                     Spacer()
@@ -62,12 +91,23 @@ struct RemoteDesktopView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.Deck.base)
                 .zIndex(50)
-                .task {
-                    let ok = await SunnyBiometricGuard.authenticate(reason: "验证面容 ID 以访问电脑远程桌面")
-                    if ok { biometricUnlocked = true }
-                }
+                .task { await authenticate() }
+            } else {
+                desktopContent
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { lockDesktop() }
+            if phase == .active { connectIfReady() }
+        }
+        .onChange(of: store.routeKind) { _, route in
+            if route == .disconnected { lockDesktop() } else { connectIfReady() }
+        }
+        .onChange(of: ctrl.availableWindows) { _, _ in connectIfReady() }
+        .onDisappear { lockDesktop() }
+    }
 
+    private var desktopContent: some View {
             VStack(spacing: 10) {
                 topStatusChrome
 
@@ -104,19 +144,12 @@ struct RemoteDesktopView: View {
                 quickKeyRail
             }
             .padding(.bottom, 8)
-        }
         .focusable(true)
         .onKeyPress { press in
             handleHardwareKeyPress(press)
         }
         .onAppear {
-            if !ctrl.isConnected && store.routeKind != .disconnected && !store.isUIAuditFixtureMode {
-                ctrl.connect(store: store)
-            }
-            if let pending = store.pendingDesktopTargetHint {
-                store.pendingDesktopTargetHint = nil
-                ctrl.selectWindowMatching(hint: pending)
-            }
+            connectIfReady()
             if store.isUIAuditFixtureMode {
                 if store.auditDesktopMagnifierDemo {
                     // Calibrated to exact line 08 "activity.is" coordinates (844, 428) on 1920x1080 frame

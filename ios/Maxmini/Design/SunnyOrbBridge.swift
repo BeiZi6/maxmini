@@ -4,6 +4,8 @@ import ThinkingOrbsKit
 /// Bridges Maxmini protocol OrbState and PersonaActivityState to all 9 public states
 /// of Jakubantalik/Libraries.dev ThinkingOrbsKit (MIT).
 struct SunnyOrbView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     let orbState: MaxminiOrbState
     var size: OrbSize = .px20
     var displaySize: Double? = nil
@@ -30,7 +32,7 @@ struct SunnyOrbView: View {
     private static let isUIAuditMode = ProcessInfo.processInfo.arguments.contains("--ui-audit-fixture")
 
     private var effectivePaused: Bool {
-        Self.isUIAuditMode || paused || orbState == .idle || orbState == .done || orbState == .error
+        Self.isUIAuditMode || paused || reduceMotion || scenePhase != .active || orbState == .idle || orbState == .done || orbState == .error
     }
 
     private var speed: Double {

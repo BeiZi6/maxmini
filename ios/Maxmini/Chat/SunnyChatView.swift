@@ -21,7 +21,17 @@ struct SunnyChatView: View {
     @State private var isComposerFocused = false
     @State private var optimizer = PromptOptimizer()
     @State private var translator = SunnyNativeTranslator()
+    @State private var streamTranslationID: String?
+    @State private var streamPrefix = ""
+    @State private var streamTarget = Locale.Language(identifier: "zh-Hans")
+
+    private var streamingThinking: Bool {
+        guard let id = streamTranslationID else { return false }
+        return store.messages.first { $0.id == id }?.isStreaming == true
+    }
     @State private var isVoiceCapsuleOpen = false
+    @State private var steeringMode = "preempt"
+    @State private var showSessions = false
     @State private var marqueeOrigin = MarqueeTriggerOrigin.composerSend
     @State private var marqueeToken: UInt64 = 1
 
@@ -62,7 +72,7 @@ struct SunnyChatView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty
+        !store.isSending && !store.isSwitchingModel && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty)
     }
 
     private var supportedEfforts: [ThinkingEffortPreference]? {
@@ -87,7 +97,7 @@ struct SunnyChatView: View {
             return list
         }
         guard let cap = store.runtimeConfig?.effortCapability else {
-            return [.auto, .low, .medium, .high]
+            return nil
         }
         if cap.kind == "fixed_only" || !cap.supportsEffortControl {
             return nil
@@ -139,12 +149,12 @@ struct SunnyChatView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 18) {
                             if !store.pendingPermissions.isEmpty {
-                                ForEach(store.pendingPermissions) { req in
+                                ForEach(store.pendingPermissions.filter { $0.sessionId == store.mainSessionId }) { req in
                                     permissionCard(req)
                                 }
                             }
                             if !store.pendingQuestionnaires.isEmpty {
-                                ForEach(store.pendingQuestionnaires) { q in
+                                ForEach(store.pendingQuestionnaires.filter { $0.sessionId == store.mainSessionId }) { q in
                                     questionnaireCard(q)
                                 }
                             }
@@ -152,8 +162,8 @@ struct SunnyChatView: View {
                             if store.messages.isEmpty {
                                 emptyConversationHero
                             } else {
-                                ForEach(Array(store.messages.enumerated()), id: \.element.id) { idx, msg in
-                                    messageRow(msg, index: idx)
+                                ForEach(store.messages) { msg in
+                                    messageRow(msg)
                                         .id(msg.id)
                                         .background(
                                             GeometryReader { geo in
@@ -180,10 +190,9 @@ struct SunnyChatView: View {
                     .background(Theme.Surface.canvas)
                     .onScrollGeometryChange(for: SmartScrollMetrics.self) { geo in
                         SmartScrollMetrics(
-                            contentOffsetY: geo.contentOffset.y,
-                            contentHeight: geo.contentSize.height,
-                            viewportHeight: geo.containerSize.height,
-                            bottomInset: geo.contentInsets.bottom
+                            offsetY: geo.contentOffset.y + geo.contentInsets.top,
+                            contentHeight: geo.contentSize.height + geo.contentInsets.bottom + geo.contentInsets.top,
+                            containerHeight: geo.containerSize.height
                         )
                     } action: { _, newMetrics in
                         scrollMetrics = newMetrics
@@ -209,8 +218,9 @@ struct SunnyChatView: View {
 
                     SmartScrollJumpButton(
                         metrics: scrollMetrics,
-                        latestAssistantHeight: latestAssistantHeight,
-                        onScrollToLatestReplyTop: {
+                        latestReplyOverflowsViewport: latestAssistantHeight > max(220, scrollMetrics.containerHeight * 0.65),
+                        hasAssistantReply: latestAssistantMessageId != nil,
+                        onJumpToAnswerStart: {
                             dismissKeyboard()
                             autoFollowBottom = false
                             SunnyHaptics.crystallineTick()
@@ -219,7 +229,7 @@ struct SunnyChatView: View {
                                 scrollActionToken = UUID()
                             }
                         },
-                        onScrollToConversationTop: {
+                        onJumpToTop: {
                             dismissKeyboard()
                             autoFollowBottom = false
                             SunnyHaptics.crystallineTick()
@@ -228,7 +238,7 @@ struct SunnyChatView: View {
                                 scrollActionToken = UUID()
                             }
                         },
-                        onScrollToBottom: {
+                        onJumpToBottom: {
                             dismissKeyboard()
                             autoFollowBottom = true
                             SunnyHaptics.crystallineTick()
@@ -297,6 +307,14 @@ struct SunnyChatView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 6) {
                         Menu {
+                            Button("对话记录", systemImage: "bubble.left.and.bubble.right") {
+                                dismissKeyboard()
+                                showSessions = true
+                            }
+                            Picker("发送时机", selection: $steeringMode) {
+                                Text("现在插话").tag("preempt")
+                                Text("排队到下一轮").tag("next_turn")
+                            }
                             Button {
                                 dismissKeyboard()
                                 SunnyHaptics.crystallineTick()
@@ -362,7 +380,8 @@ struct SunnyChatView: View {
             ) { result in
                 handleFileImport(result)
             }
-            .sheet(isPresented: $showCameraSheet) {
+            .sheet(isPresented: $showSessions) { BunnySessionsView() }
+        .sheet(isPresented: $showCameraSheet) {
                 SunnyCameraPickerSheet { imageData in
                     if let imageData {
                         let name = "photo-\(Int(Date().timeIntervalSince1970)).jpg"
@@ -383,10 +402,39 @@ struct SunnyChatView: View {
                 }
                 if store.auditOpenVoiceCapsule || store.pendingVoiceAutoLaunch {
                     store.pendingVoiceAutoLaunch = false
-                    isVoiceCapsuleOpen = true
+                    openVoiceCapsule()
                 }
                 if store.isUIAuditFixtureMode, let firstA = store.messages.last(where: { $0.role == "assistant" }) {
                     expandedThinkingIds.insert(firstA.id)
+                }
+            }
+            .onChange(of: store.mainSessionId) { _, _ in
+                streamTranslationID = nil
+                streamPrefix = ""
+                showOriginalThinkingIds.removeAll()
+                translator.cancel()
+            }
+            .task(id: streamTranslationID) {
+                guard let id = streamTranslationID else { return }
+                while !Task.isCancelled && streamTranslationID == id {
+                    updateThinkingTranslation(id)
+                    guard streamTranslationID == id else { return }
+                    do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
+                }
+            }
+            .onChange(of: streamingThinking) { _, streaming in
+                if !streaming, let id = streamTranslationID { updateThinkingTranslation(id) }
+            }
+            .onChange(of: translator.activeJob) { old, new in
+                if new == nil, case .thinking(let id) = old?.kind,
+                   let idx = store.messages.firstIndex(where: { $0.id == id }) {
+                    store.messages[idx].isTranslatingThinking = false
+                    if streamTranslationID == id && translator.statusBanner != nil {
+                        streamTranslationID = nil
+                        store.messages[idx].translatedThinking = nil
+                    } else if streamTranslationID == id && !streamingThinking {
+                        updateThinkingTranslation(id)
+                    }
                 }
             }
             .onChange(of: store.pendingVoiceAutoLaunch) { _, shouldOpen in
@@ -397,9 +445,10 @@ struct SunnyChatView: View {
             }
 
             #if canImport(Translation)
+            let jobID = translator.activeJob?.id
             mainContent
                 .translationTask(translator.translationConfiguration) { session in
-                    await translator.perform(using: session)
+                    await translator.perform(using: session, jobID: jobID)
                 }
             #else
             mainContent
@@ -453,7 +502,7 @@ struct SunnyChatView: View {
     // MARK: - Message Rows
 
     @ViewBuilder
-    private func messageRow(_ msg: ChatMessageItem, index: Int) -> some View {
+    private func messageRow(_ msg: ChatMessageItem) -> some View {
         if msg.role == "user" {
             HStack {
                 Spacer(minLength: 44)
@@ -526,13 +575,13 @@ struct SunnyChatView: View {
                     }
                     Spacer()
                     if msg.isStreaming {
-                        SunnyOrbView(activity: .thinking, displaySize: 16)
+                        SunnyOrbView(orbState: .thinking, displaySize: 16)
                     }
                 }
 
                 // Thinking / Reasoning disclosure bar with Auto effort badge + Apple Native Translation
                 if hasThinkingSection(msg) {
-                    thinkingDisclosureBlock(msg, index: index)
+                    thinkingDisclosureBlock(msg)
                 }
 
                 // Main Markdown prose
@@ -550,7 +599,9 @@ struct SunnyChatView: View {
                                 .font(.system(size: 11, weight: .medium))
                             Spacer()
                             Button("收起") {
-                                store.messages[index].translatedMarkdown = nil
+                                if let current = store.messages.firstIndex(where: { $0.id == msg.id }) {
+                                    store.messages[current].translatedMarkdown = nil
+                                }
                             }
                             .font(.system(size: 11))
                         }
@@ -585,7 +636,7 @@ struct SunnyChatView: View {
 
                         Button {
                             SunnyHaptics.crystallineTick()
-                            translateMessageBody(at: index)
+                            translateMessageBody(msg.id)
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "translate")
@@ -645,7 +696,7 @@ struct SunnyChatView: View {
     }
 
     @ViewBuilder
-    private func thinkingDisclosureBlock(_ msg: ChatMessageItem, index: Int) -> some View {
+    private func thinkingDisclosureBlock(_ msg: ChatMessageItem) -> some View {
         let isExpanded = expandedThinkingIds.contains(msg.id)
         let rawThinking = (msg.thinkingText?.isEmpty == false ? msg.thinkingText : msg.thinkingSummary) ?? ""
         let showingTranslated = (msg.translatedThinking != nil) && !showOriginalThinkingIds.contains(msg.id)
@@ -687,7 +738,7 @@ struct SunnyChatView: View {
                 if !rawThinking.isEmpty {
                     Button {
                         SunnyHaptics.crystallineTick()
-                        translateThinking(at: index)
+                        translateThinking(msg.id)
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "translate")
@@ -710,7 +761,9 @@ struct SunnyChatView: View {
             }
 
             if isExpanded && !rawThinking.isEmpty {
-                let displayText = showingTranslated ? (msg.translatedThinking ?? rawThinking) : rawThinking
+                let tail = streamTranslationID == msg.id && !streamPrefix.isEmpty && rawThinking.hasPrefix(streamPrefix)
+                    ? "\n\n" + String(rawThinking.dropFirst(streamPrefix.count)) : ""
+                let displayText = showingTranslated ? (msg.translatedThinking ?? rawThinking) + tail : rawThinking
                 Text(displayText)
                     .font(.system(size: 12.5))
                     .foregroundStyle(Theme.Text.secondary)
@@ -729,8 +782,42 @@ struct SunnyChatView: View {
 
     // MARK: - Single Outer Composer Shell (Zero Duplicate matchedGeometryEffect isSource)
 
+    private func stopGenerationButton(_ turn: ChatTurn) -> some View {
+        let state = store.stopState
+        let title: String = switch state {
+        case .requesting: "正在请求停止…"
+        case .accepted: "正在停止生成…"
+        case .expired: "等待本轮结束…"
+        case nil: "停止生成"
+        }
+        return Button {
+            Task { await store.stopGeneration(turn) }
+        } label: {
+            HStack(spacing: 6) {
+                if state == nil {
+                    Image(systemName: "stop.fill")
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+                Text(title)
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Theme.Text.primary)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 44)
+            .background(Theme.Personal.well, in: Capsule())
+        }
+        .buttonStyle(TactilePressableStyle(pressedScale: 0.96))
+        .disabled(state != nil || store.routeKind == .disconnected)
+        .accessibilityLabel(Text(title))
+        .accessibilityHint("只停止本轮生成，保留排队消息，不取消任务")
+        .accessibilityIdentifier("chat.composer.stopGeneration")
+        .id(turn)
+    }
+
     private var composerArea: some View {
         VStack(spacing: 8) {
+            if let turn = store.activeTurn { stopGenerationButton(turn) }
             if let banner = translator.statusBanner, !banner.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle")
@@ -744,34 +831,28 @@ struct SunnyChatView: View {
                 .padding(.horizontal, 14)
             }
 
-            if isVoiceCapsuleOpen {
-                VoiceDotWaveCapsuleView(
-                    marqueeEnabled: store.marqueeOnVoiceListening,
-                    isAuditMode: store.isUIAuditFixtureMode,
-                    onCancel: {
-                        SunnyHaptics.voiceCueStop()
-                        withAnimation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion)) {
-                            isVoiceCapsuleOpen = false
+            Group {
+                if isVoiceCapsuleOpen {
+                    VoiceDotWaveCapsuleView(
+                        triggerOrigin: marqueeOrigin,
+                        onInsertText: { appendTranscript($0) },
+                        onSendText: { text in
+                            appendTranscript(text)
+                            sendCurrentDraft()
+                        },
+                        onDismiss: {
+                            SunnyHaptics.voiceCueStop()
+                            withAnimation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion)) {
+                                isVoiceCapsuleOpen = false
+                            }
                         }
-                    },
-                    onCommit: { transcript in
-                        SunnyHaptics.voiceCueStop()
-                        let clean = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !clean.isEmpty {
-                            draft = draft.isEmpty ? clean : "\(draft) \(clean)"
-                        }
-                        withAnimation(MotionTokens.resolve(MotionTokens.morphSpring, reduceMotion: reduceMotion)) {
-                            isVoiceCapsuleOpen = false
-                        }
-                    }
-                )
-                .padding(.horizontal, 14)
-                .transition(.opacity.combined(with: .scale(scale: 0.98)))
-            } else {
-                almaTwoRowComposerBar
-                    .padding(.horizontal, 14)
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                    )
+                    .transition(.opacity)
+                } else {
+                    almaTwoRowComposerBar.transition(.opacity)
+                }
             }
+            .padding(.horizontal, 14)
         }
         .padding(.top, 8)
         .padding(.bottom, 10)
@@ -945,6 +1026,8 @@ struct SunnyChatView: View {
                         .overlay(Capsule().stroke(Theme.Palette.border, lineWidth: 0.5))
                     }
                     .accessibilityIdentifier("chat.composer.effort")
+                } else if store.activeCatalogModel?.reasoning == false {
+                    Text("直出").font(.caption).foregroundStyle(Theme.Text.secondary)
                 }
 
                 Spacer(minLength: 4)
@@ -977,6 +1060,7 @@ struct SunnyChatView: View {
                 }
                 .buttonStyle(TactilePressableStyle(pressedScale: 0.90))
                 .disabled(!canSend)
+                .accessibilityLabel(steeringMode == "next_turn" ? "排队到下一轮" : "发送消息")
                 .accessibilityIdentifier("chat.composer.send")
             }
         }
@@ -1046,7 +1130,14 @@ struct SunnyChatView: View {
 
     // MARK: - Actions
 
+    private func appendTranscript(_ transcript: String) {
+        let clean = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        draft = draft.isEmpty ? clean : "\(draft) \(clean)"
+    }
+
     private func openVoiceCapsule() {
+        guard !isVoiceCapsuleOpen else { return }
         dismissKeyboard()
         bumpOrigin(SIMD2<Float>(0.28, 0.76))
         SunnyHaptics.voiceCueStart()
@@ -1062,11 +1153,15 @@ struct SunnyChatView: View {
         SunnyHaptics.messageLaunch()
         let textToSend = draft
         let attsToSend = pendingAttachments
-        draft = ""
-        pendingAttachments = []
-        optimizer.clearUndo()
+        let session = store.mainSessionId
+        let mode = steeringMode
         Task {
-            await store.sendMessageToSunny(textToSend, spaceId: store.activeSpaceId, pendingAttachments: attsToSend)
+            guard session == store.mainSessionId,
+                  await store.sendMessageToSunny(textToSend, spaceId: store.activeSpaceId, pendingAttachments: attsToSend, mode: mode),
+                  session == store.mainSessionId else { return }
+            if draft == textToSend { draft = ""; optimizer.clearUndo() }
+            let sent = Set(attsToSend.map(\.id))
+            pendingAttachments.removeAll { sent.contains($0.id) }
         }
     }
 
@@ -1089,32 +1184,38 @@ struct SunnyChatView: View {
         )
     }
 
-    private func translateMessageBody(at index: Int) {
-        guard store.messages.indices.contains(index) else { return }
+    private func translateMessageBody(_ id: String) {
+        guard let index = store.messages.firstIndex(where: { $0.id == id && !$0.isStreaming }) else { return }
         let msg = store.messages[index]
         if msg.translatedMarkdown != nil {
             store.messages[index].translatedMarkdown = nil
             return
         }
         let hostClient = store.client
-        let isConnected = store.routeKind != .disconnected
+        #if DEBUG && targetEnvironment(simulator)
+        let isConnected = store.routeKind != .disconnected && store.utilityConfig.features.liveTranslate
+        #else
+        let isConnected = false
+        #endif
+        guard translator.activeJob == nil else { return }
+        let sessionID = store.mainSessionId
         translator.requestMessageTranslation(
             messageId: msg.id,
             markdown: msg.markdown,
             isAuditMode: store.isUIAuditFixtureMode,
             hostFallback: isConnected ? { blocks, targetLang in
-                try? await hostClient.utilityTranslate(blocks: blocks, targetLanguage: targetLang).translations.compactMap { $0 }
+                try? await hostClient.liveTranslate(blocks: blocks, targetLanguage: targetLang).translations.compactMap { $0 }
             } : nil
         ) { translated in
-            if let idx = store.messages.firstIndex(where: { $0.id == msg.id }) {
+            if !Task.isCancelled, sessionID == store.mainSessionId,
+               let idx = store.messages.firstIndex(where: { $0.id == msg.id && $0.turnId == msg.turnId && $0.markdown == msg.markdown }) {
                 store.messages[idx].translatedMarkdown = translated
             }
         }
     }
 
-    private func translateThinking(at index: Int) {
-        guard store.messages.indices.contains(index) else { return }
-        let msg = store.messages[index]
+    private func translateThinking(_ id: String) {
+        guard let msg = store.messages.first(where: { $0.id == id }) else { return }
         expandedThinkingIds.insert(msg.id)
 
         if msg.translatedThinking != nil {
@@ -1127,33 +1228,74 @@ struct SunnyChatView: View {
         }
 
         let source = (msg.thinkingText?.isEmpty == false ? msg.thinkingText : msg.thinkingSummary) ?? ""
-        guard !source.isEmpty else { return }
+        guard !source.isEmpty, translator.activeJob == nil else { return }
+        if let previous = streamTranslationID, previous != msg.id,
+           let old = store.messages.firstIndex(where: { $0.id == previous }) {
+            store.messages[old].translatedThinking = nil
+            store.messages[old].isTranslatingThinking = false
+        }
+        streamTarget = SunnyNativeTranslator.defaultTargetLanguage(for: source)
+        streamPrefix = ""
+        streamTranslationID = msg.id
+    }
+
+    private func updateThinkingTranslation(_ id: String) {
+        guard streamTranslationID == id else { return }
+        guard let index = store.messages.firstIndex(where: { $0.id == id }) else {
+            // 插话后同一回合会重新推流；旧消息的翻译不能跟随新流。
+            streamTranslationID = nil
+            streamPrefix = ""
+            expandedThinkingIds.remove(id)
+            showOriginalThinkingIds.remove(id)
+            if case .thinking(let owner) = translator.activeJob?.kind, owner == id { translator.cancel() }
+            return
+        }
+        guard translator.activeJob == nil else { return }
+        let msg = store.messages[index]
+        let raw = (msg.thinkingText?.isEmpty == false ? msg.thinkingText : msg.thinkingSummary) ?? ""
+        let source = msg.isStreaming ? SunnyNativeTranslator.closedPrefix(raw) : raw
+        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, source != streamPrefix else {
+            if !msg.isStreaming { streamTranslationID = nil }
+            return
+        }
+        let sessionID = store.mainSessionId
         store.messages[index].isTranslatingThinking = true
         let hostClient = store.client
-        let isConnected = store.routeKind != .disconnected
+        #if DEBUG && targetEnvironment(simulator)
+        let isConnected = store.routeKind != .disconnected && store.utilityConfig.features.liveTranslate
+        #else
+        let isConnected = false
+        #endif
 
         translator.requestThinkingTranslation(
             messageId: msg.id,
             thinkingText: source,
+            targetLanguage: streamTarget,
             isAuditMode: store.isUIAuditFixtureMode,
             hostFallback: isConnected ? { blocks, targetLang in
-                try? await hostClient.utilityTranslate(blocks: blocks, targetLanguage: targetLang).translations.compactMap { $0 }
+                try? await hostClient.liveTranslate(blocks: blocks, targetLanguage: targetLang).translations.compactMap { $0 }
             } : nil
         ) { translated in
-            if let idx = store.messages.firstIndex(where: { $0.id == msg.id }) {
-                store.messages[idx].translatedThinking = translated
-                store.messages[idx].isTranslatingThinking = false
-                showOriginalThinkingIds.remove(msg.id)
-            }
+            guard !Task.isCancelled, sessionID == store.mainSessionId, streamTranslationID == id,
+                  let idx = store.messages.firstIndex(where: { $0.id == id && $0.turnId == msg.turnId }) else { return }
+            let current = store.messages[idx]
+            let text = (current.thinkingText?.isEmpty == false ? current.thinkingText : current.thinkingSummary) ?? ""
+            store.messages[idx].isTranslatingThinking = false
+            guard text.hasPrefix(source) else { return }
+            streamPrefix = source
+            store.messages[idx].translatedThinking = translated
+            if !current.isStreaming && text == source { streamTranslationID = nil }
         }
     }
 
     private func ingestPhotoItems(_ items: [PhotosPickerItem]) async {
         for item in items {
             if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
-                let name = "image-\(UUID().uuidString.prefix(6)).jpg"
+                guard data.count <= 20 * 1024 * 1024 else { store.showToast("图片超过 20 MB 上限"); continue }
+                let type = item.supportedContentTypes.first { $0.conforms(to: .image) }
+                let name = "image-\(UUID().uuidString.prefix(6)).\(type?.preferredFilenameExtension ?? "bin")"
                 pendingAttachments.append(
-                    PendingAttachmentDraft(name: name, mimeType: "image/jpeg", data: data, isImage: true)
+                    PendingAttachmentDraft(name: name, mimeType: type?.preferredMIMEType ?? "application/octet-stream", data: data, isImage: true)
                 )
             }
         }
@@ -1211,11 +1353,7 @@ struct SunnyChatView: View {
                 bullets: ["Magpie 3425 端口已自动连通", "图片与日志文件真实进入多模态上下文", "Auto 判档已选定高推理深度"],
                 suggestedNextSteps: ["核验 iOS 26 模拟器截图", "安装 SideStore 2-App-ID 打包"],
                 estimatedTokensSaved: 1840,
-                source: "remote-model",
-                provider: "local-proxy",
-                model: "deepseek-v4.1-flash-free",
-                latencyMs: 210,
-                fallbackReason: nil
+                source: "remote-model"
             )
             showSummarySheet = true
             return
@@ -1251,6 +1389,9 @@ struct SunnyChatView: View {
                 }
                 Spacer()
             }
+            if req.canAllowAlways, let scope = req.canonicalScope {
+                Text("本会话授权范围：\(scope)").font(.footnote).textSelection(.enabled)
+            }
             Text(req.summary)
                 .font(.footnote)
                 .foregroundStyle(Theme.Palette.foreground2)
@@ -1273,6 +1414,7 @@ struct SunnyChatView: View {
                 Button("拒绝", role: .destructive) { Task { await store.decidePermission(req, decision: "deny") } }
                     .buttonStyle(.bordered)
             }
+            .disabled(store.submitting.contains(req.id) || store.routeKind == .disconnected)
         }
         .padding(14)
         .background(Theme.Personal.glass, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -1281,11 +1423,11 @@ struct SunnyChatView: View {
 
     private func questionnaireCard(_ q: PendingQuestionnaireDTO) -> some View {
         let qId = q.requestId
-        let allStepsAnswered = q.steps.allSatisfy { step in
-            let sel = questionnaireSelections[qId]?[step.id] ?? []
-            let ft = (questionnaireFreeText[qId]?[step.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return !sel.isEmpty || !ft.isEmpty
+        let payload = q.steps.map { step in
+            let text = (questionnaireFreeText[qId]?[step.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return QuestionnaireReplyAnswerDTO(stepId: step.id, selectedOptionIds: questionnaireSelections[qId]?[step.id] ?? [], freeText: text.isEmpty ? nil : text)
         }
+        let allStepsAnswered = q.accepts(payload)
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -1353,8 +1495,9 @@ struct SunnyChatView: View {
                         .buttonStyle(.plain)
                     }
 
-                    TextField(
-                        "可选：补充文字说明…",
+                    if step.allowFreeText != false {
+                        TextField(
+                        step.options.isEmpty || step.allowFreeText == true ? "输入回答…" : "可选：补充文字说明…",
                         text: Binding(
                             get: { questionnaireFreeText[qId]?[step.id] ?? "" },
                             set: { val in
@@ -1368,20 +1511,13 @@ struct SunnyChatView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .background(Theme.Personal.well, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
                 }
             }
 
             HStack(spacing: 10) {
                 Button {
-                    let payload = q.steps.map { step -> QuestionnaireReplyAnswerDTO in
-                        let sel = questionnaireSelections[qId]?[step.id] ?? []
-                        let ft = (questionnaireFreeText[qId]?[step.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        return QuestionnaireReplyAnswerDTO(
-                            stepId: step.id,
-                            selectedOptionIds: sel,
-                            freeText: ft.isEmpty ? nil : ft
-                        )
-                    }
+                    dismissKeyboard()
                     Task {
                         let ok = await store.submitQuestionnaire(q, answers: payload)
                         if ok {
@@ -1396,7 +1532,7 @@ struct SunnyChatView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.Palette.primary)
-                .disabled(!allStepsAnswered)
+                .disabled(!allStepsAnswered || store.submitting.contains(qId) || store.routeKind == .disconnected)
                 .accessibilityIdentifier("questionnaire.submit.\(qId)")
             }
         }

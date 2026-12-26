@@ -26,9 +26,9 @@ enum MaxminiClientError: Error, LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .notConnected:
-            return "No paired Sunny host is connected."
+            return "请先连接已配对的电脑。"
         case .invalidResponse(let code, let msg):
-            return "Host HTTP \(code): \(msg)"
+            return code == 0 ? msg : "\(msg)（\(code)）"
         case .deviceAuthRejected(let reason):
             return "设备校验未通过（令牌无效或已被宿主机吊销），请重新配对：\(reason)"
         case .relayDisconnected:
@@ -76,7 +76,7 @@ actor MaxminiClient {
     private var relayScreenContinuation: AsyncStream<RelayScreenMessage>.Continuation?
 
     init() {
-        let cfg = URLSessionConfiguration.default
+        let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 20
         cfg.waitsForConnectivity = false
         self.session = URLSession(configuration: cfg)
@@ -124,6 +124,7 @@ actor MaxminiClient {
     }
 
     func disconnectRelay() {
+        activeRoute = .disconnected
         relayReceiveTask?.cancel()
         relayReceiveTask = nil
         relayPingTask?.cancel()
@@ -307,9 +308,10 @@ actor MaxminiClient {
                     case .data(let d): raw = d
                     @unknown default: continue
                     }
+                    guard !Task.isCancelled else { break }
                     await self?.handleAuthenticatedRelayFrame(raw, hostDeviceId: hostDeviceId)
                 } catch {
-                    await self?.handleRelaySocketDropped()
+                    await self?.handleRelaySocketDropped(ws)
                     break
                 }
             }
@@ -330,7 +332,9 @@ actor MaxminiClient {
         ws.sendPing { _ in }
     }
 
-    private func handleRelaySocketDropped() {
+    private func handleRelaySocketDropped(_ socket: URLSessionWebSocketTask) {
+        guard socket === relayWS else { return }
+        relayPingTask?.cancel()
         let pending = pendingHttpRpcs
         pendingHttpRpcs.removeAll()
         for (_, cont) in pending {
@@ -370,7 +374,7 @@ actor MaxminiClient {
         case "http_response":
             guard let rpcId = obj["rpcId"] as? String,
                   let cont = pendingHttpRpcs.removeValue(forKey: rpcId) else { return }
-            let status = (obj["status"] as? Int) ?? 200
+            let status = WireNumber.integer(obj["status"]).flatMap { Int(exactly: $0) } ?? 0
             let bodyData = Self.serializeBodyToData(obj["body"])
             cont.resume(returning: (status, bodyData))
 
@@ -457,17 +461,19 @@ actor MaxminiClient {
 
     // MARK: - Unified REST Dispatcher (LAN Direct HTTP or Plain-Direct Relay Tunnel)
 
-    private func request<T: Decodable>(
+    private func request<T: Decodable & Sendable>(
         method: String,
         path: String,
-        body: Data? = nil
+        body: Data? = nil,
+        acceptConflict: Bool = false,
+        expectedStatus: Int? = nil
     ) async throws -> T {
         if activeRoute == .primaryVPSRelay || activeRoute == .backupWorkersRelay {
-            return try await requestViaRelay(method: method, path: path, body: body)
+            return try await requestViaRelay(method: method, path: path, body: body, acceptConflict: acceptConflict, expectedStatus: expectedStatus)
         }
-        guard let baseURL else { throw MaxminiClientError.notConnected }
+        guard activeRoute == .lanDirect, let baseURL else { throw MaxminiClientError.notConnected }
         guard let url = URL(string: path, relativeTo: baseURL) else {
-            throw MaxminiClientError.invalidResponse(0, "Invalid path: \(path)")
+            throw MaxminiClientError.invalidResponse(0, "请求地址无效")
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -478,17 +484,15 @@ actor MaxminiClient {
         }
         let (data, resp) = try await session.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(code) else {
-            let snippet = String(data: data.prefix(240), encoding: .utf8) ?? ""
-            throw MaxminiClientError.invalidResponse(code, snippet)
-        }
-        return try decoder.decode(T.self, from: data)
+        return try decodeResponse(data, status: code, acceptConflict: acceptConflict, expectedStatus: expectedStatus)
     }
 
-    private func requestViaRelay<T: Decodable>(
+    private func requestViaRelay<T: Decodable & Sendable>(
         method: String,
         path: String,
-        body: Data? = nil
+        body: Data? = nil,
+        acceptConflict: Bool = false,
+        expectedStatus: Int? = nil
     ) async throws -> T {
         guard relayWS != nil else { throw MaxminiClientError.relayDisconnected }
         let rpcId = UUID().uuidString.lowercased()
@@ -534,8 +538,13 @@ actor MaxminiClient {
             }
         }
 
-        guard (200..<300).contains(status) else {
-            let snippet = String(data: data.prefix(240), encoding: .utf8) ?? ""
+        return try decodeResponse(data, status: status, acceptConflict: acceptConflict, expectedStatus: expectedStatus)
+    }
+
+    private func decodeResponse<T: Decodable>(_ data: Data, status: Int, acceptConflict: Bool, expectedStatus: Int?) throws -> T {
+        let acceptable = expectedStatus.map { status == $0 } ?? ((200..<300).contains(status) || (acceptConflict && status == 409))
+        guard acceptable else {
+            let snippet = Self.responseError(data, status: status)
             throw MaxminiClientError.invalidResponse(status, snippet)
         }
         return try decoder.decode(T.self, from: data)
@@ -572,52 +581,65 @@ actor MaxminiClient {
         return res.entries
     }
 
+    func cancelTurn(_ turn: ChatTurn) async throws {
+        struct Receipt: Decodable, Sendable {
+            let accepted: Bool
+            let sessionId: String
+            let turnId: String
+        }
+        let path = "/api/v1/bunny/sessions/\(Self.component(turn.sessionId))/turns/\(Self.component(turn.turnId))/cancel"
+        let receipt: Receipt = try await request(method: "POST", path: path, body: Data("{}".utf8), expectedStatus: 202)
+        guard receipt.accepted, receipt.sessionId == turn.sessionId, receipt.turnId == turn.turnId else {
+            throw MaxminiClientError.invalidResponse(0, "停止请求未确认")
+        }
+    }
+
     func sendMessage(
         sessionId: String,
         text: String,
         spaceId: String?,
+        clientMsgId: String,
+        mode: String,
         effort: String? = "auto",
         attachments: [MessageAttachmentDTO] = []
-    ) async throws -> (turnId: String, suggestedTitle: String?) {
+    ) async throws -> SendReceiptDTO {
         struct Payload: Encodable {
             let clientMsgId: String
             let text: String
             let spaceId: String?
             let effort: String?
             let attachments: [MessageAttachmentDTO]?
+            let mode: String
             let autoGenerateTitle: Bool
-        }
-        struct Resp: Decodable {
-            let turnId: String
-            let suggestedTitle: String?
         }
         let body = try encoder.encode(
             Payload(
-                clientMsgId: "ios_\(UUID().uuidString)",
+                clientMsgId: clientMsgId,
                 text: text,
                 spaceId: spaceId,
                 effort: effort,
                 attachments: attachments.isEmpty ? nil : attachments,
+                mode: mode,
                 autoGenerateTitle: true
             )
         )
-        let encodedId = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
-        let r: Resp = try await request(method: "POST", path: "/api/v1/bunny/sessions/\(encodedId)/messages", body: body)
-        return (r.turnId, r.suggestedTitle)
+        let encodedId = Self.component(sessionId)
+        return try await request(method: "POST", path: "/api/v1/bunny/sessions/\(encodedId)/messages", body: body)
     }
 
-    func replyPermission(requestId: String, decision: String) async throws {
-        struct Payload: Encodable { let requestIds: [String]; let decision: String }
-        struct Resp: Decodable { let updated: Int? }
-        let body = try encoder.encode(Payload(requestIds: [requestId], decision: decision))
-        let _: Resp = try await request(method: "POST", path: "/api/v1/bunny/permissions/reply", body: body)
-    }
-
-    func replyQuestionnaire(requestId: String, answers: [QuestionnaireReplyAnswerDTO]) async throws {
-        struct Payload: Encodable { let answers: [QuestionnaireReplyAnswerDTO]; let submittedAt: Int64 }
-        struct Resp: Decodable { let ok: Bool }
-        let body = try encoder.encode(Payload(answers: answers, submittedAt: Int64(Date().timeIntervalSince1970 * 1000)))
-        let _: Resp = try await request(method: "POST", path: "/api/v1/bunny/questionnaires/\(requestId)/reply", body: body)
+    func replyQuestionnaire(_ question: PendingQuestionnaireDTO, answers: [QuestionnaireReplyAnswerDTO]) async throws -> QuestionnaireReceiptDTO {
+        struct Payload: Encodable {
+            let sessionId: String
+            let spaceId: String?
+            let originTaskId: String?
+            let version: Int?
+            let answers: [QuestionnaireReplyAnswerDTO]
+            let submittedAt: Int64
+        }
+        let body = try encoder.encode(Payload(sessionId: question.sessionId, spaceId: question.spaceId,
+            originTaskId: question.originTaskId, version: question.version, answers: answers,
+            submittedAt: Int64(Date().timeIntervalSince1970 * 1000)))
+        return try await request(method: "POST", path: "/api/v1/bunny/questionnaires/\(Self.component(question.id))/reply", body: body, acceptConflict: true)
     }
 
     func listArtifacts() async throws -> [ArtifactRecordDTO] {
@@ -627,7 +649,7 @@ actor MaxminiClient {
     }
 
     func listHostFiles(dir: String = "") async throws -> HostFilesResponseDTO {
-        let q = dir.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let q = Self.component(dir)
         return try await request(method: "GET", path: "/api/v1/host/files?dir=\(q)")
     }
 
@@ -739,25 +761,25 @@ actor MaxminiClient {
     func updateDynamicModule(moduleId: String, values: [String: DynamicValueDTO]) async throws -> DynamicModuleDTO {
         struct Payload: Encodable { let values: [String: DynamicValueDTO] }
         let body = try encoder.encode(Payload(values: values))
-        let encodedId = moduleId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? moduleId
+        let encodedId = Self.component(moduleId)
         return try await request(method: "PUT", path: "/api/v1/dynamic/config/\(encodedId)", body: body)
     }
 
     func executeDynamicAction(actionId: String) async throws -> DynamicActionResultDTO {
-        let encodedId = actionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? actionId
+        let encodedId = Self.component(actionId)
         return try await request(method: "POST", path: "/api/v1/dynamic/actions/\(encodedId)", body: Data("{}".utf8))
     }
 
     func probeBeacon(at hostBaseURL: URL) async throws -> DiscoveryBeaconDTO {
         guard let url = URL(string: "/api/v1/discovery/beacon", relativeTo: hostBaseURL) else {
-            throw MaxminiClientError.invalidResponse(0, "Invalid beacon URL")
+            throw MaxminiClientError.invalidResponse(0, "发现地址无效")
         }
         var req = URLRequest(url: url)
         req.timeoutInterval = 4.0
         let (data, resp) = try await session.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else {
-            throw MaxminiClientError.invalidResponse(code, "Beacon unavailable")
+            throw MaxminiClientError.invalidResponse(code, "电脑暂不可用")
         }
         return try decoder.decode(DiscoveryBeaconDTO.self, from: data)
     }
@@ -765,7 +787,7 @@ actor MaxminiClient {
     func redeemShortCode(_ rawCode: String, at hostBaseURL: URL) async throws -> PairingRedeemResponseDTO {
         struct Payload: Encodable { let code: String }
         guard let url = URL(string: "/api/v1/pairing/redeem", relativeTo: hostBaseURL) else {
-            throw MaxminiClientError.invalidResponse(0, "Invalid redeem URL")
+            throw MaxminiClientError.invalidResponse(0, "短码验证地址无效")
         }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -774,7 +796,7 @@ actor MaxminiClient {
         let (data, resp) = try await session.data(for: req)
         let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(statusCode) else {
-            let snippet = String(data: data.prefix(240), encoding: .utf8) ?? "Invalid or expired short code"
+            let snippet = statusCode == 429 ? "验证过于频繁，请稍后再试" : "短码无效或已过期"
             throw MaxminiClientError.invalidResponse(statusCode, snippet)
         }
         return try decoder.decode(PairingRedeemResponseDTO.self, from: data)
@@ -782,13 +804,15 @@ actor MaxminiClient {
 
     // MARK: - WebSocket & Relay Multiplexed Streams
 
-    func openEventsWebSocket(afterSeq: Int64) -> URLSessionWebSocketTask? {
+    func openEventsWebSocket(afterSeq: Int64, epoch: String?) -> URLSessionWebSocketTask? {
         guard let baseURL, var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             return nil
         }
         comps.scheme = comps.scheme == "https" ? "wss" : "ws"
         comps.path = "/ws/bunny/events"
-        comps.queryItems = [URLQueryItem(name: "afterSeq", value: String(afterSeq))]
+        var query = [URLQueryItem(name: "afterSeq", value: String(afterSeq))]
+        if let epoch { query.append(URLQueryItem(name: "serverEpoch", value: epoch)) }
+        comps.queryItems = query
         guard let wsURL = comps.url else { return nil }
         let task = session.webSocketTask(with: wsURL)
         task.resume()
@@ -797,9 +821,8 @@ actor MaxminiClient {
 
     func openRelayEventsStream(afterSeq: Int64) -> AsyncStream<Data> {
         relayEventsContinuation?.finish()
-        let stream = AsyncStream<Data> { continuation in
-            self.relayEventsContinuation = continuation
-        }
+        let (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(4096))
+        relayEventsContinuation = continuation
         let payload: [String: Any] = [
             "kind": "ws_subscribe",
             "stream": "bunny",
@@ -808,9 +831,9 @@ actor MaxminiClient {
         if let data = try? JSONSerialization.data(withJSONObject: payload),
            let text = String(data: data, encoding: .utf8) {
             Task { [weak self] in
-                try? await self?.sendRawRelayText(text)
+                do { try await self?.sendRawRelayText(text) } catch { continuation.finish() }
             }
-        }
+        } else { continuation.finish() }
         return stream
     }
 
@@ -839,9 +862,8 @@ actor MaxminiClient {
 
     func openRelayScreenStream() -> AsyncStream<RelayScreenMessage> {
         relayScreenContinuation?.finish()
-        let stream = AsyncStream<RelayScreenMessage> { continuation in
-            self.relayScreenContinuation = continuation
-        }
+        let (stream, continuation) = AsyncStream<RelayScreenMessage>.makeStream()
+        relayScreenContinuation = continuation
         let hostId = pairing?.hostDeviceId ?? ""
         let cid = clientDeviceId
         let payload: [String: Any] = [
@@ -878,7 +900,7 @@ actor MaxminiClient {
 
     func fetchMessages(sessionId: String) async throws -> [SessionMessageDTO] {
         struct Resp: Decodable { let messages: [SessionMessageDTO] }
-        let encodedId = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
+        let encodedId = Self.component(sessionId)
         let res: Resp = try await request(method: "GET", path: "/api/v1/bunny/sessions/\(encodedId)/messages")
         return res.messages
     }
@@ -896,7 +918,7 @@ actor MaxminiClient {
     }
 
     func fetchUsageSummary(sessionId: String?) async throws -> UsageSummaryDTO {
-        let q = (sessionId ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let q = Self.component(sessionId ?? "")
         let path = q.isEmpty ? "/api/v1/usage/summary" : "/api/v1/usage/summary?sessionId=\(q)"
         return try await request(method: "GET", path: path)
     }
@@ -917,43 +939,165 @@ actor MaxminiClient {
         return try await request(method: "POST", path: "/api/v1/host/terminal/exec", body: body)
     }
 
-    func stopAssignment(sessionId: String) async throws {
-        struct Resp: Decodable { let state: String? }
-        let encoded = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
-        let _: Resp = try await request(method: "POST", path: "/api/v1/bunny/assignments/\(encoded)/stop", body: Data("{}".utf8))
+    nonisolated static func component(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_~"))) ?? ""
+    }
+
+    private static func responseError(_ data: Data, status: Int) -> String {
+        let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        switch object?["error"] as? String {
+        case "SPACE_CONTEXT_CONFLICT": return "简报已被其他设备修改"
+        case "ARTIFACT_CHANGED": return "文件版本已变化，请刷新后重试"
+        case "MODEL_CATALOG_INVALID": return "模型不可用，请重新同步目录"
+        default: break
+        }
+        switch status {
+        case 401, 403: return "当前设备没有操作权限"
+        case 404: return "记录不存在或宿主机尚未支持该操作"
+        case 409: return "状态已变化，请刷新后重试"
+        case 413: return "文件过大"
+        case 429: return "操作频繁，请稍后重试"
+        default: return "宿主机未接受请求"
+        }
+    }
+
+    func createSpace(name: String, goal: String) async throws -> BunnySpace {
+        try await request(method: "POST", path: "/api/v1/bunny/spaces", body: encoder.encode(["name": name, "goal": goal]))
+    }
+
+    func spaces(includeArchived: Bool = false) async throws -> [BunnySpace] {
+        struct Response: Decodable { let spaces: [BunnySpace] }
+        let path = "/api/v1/bunny/spaces" + (includeArchived ? "?includeArchived=true" : "")
+        let response: Response = try await request(method: "GET", path: path)
+        return response.spaces
+    }
+
+    func setRoleModel(role: String, ref: String) async throws -> ModelCatalogSnapshotDTO {
+        struct Response: Decodable { let catalog: ModelCatalogSnapshotDTO }
+        let result: Response = try await request(method: "PUT", path: "/api/models/roles", body: encoder.encode([role: ref]))
+        return result.catalog
+    }
+
+    func sessions() async throws -> [ChatSessionDTO] {
+        struct Response: Decodable { let sessions: [ChatSessionDTO] }
+        let result: Response = try await request(method: "GET", path: "/api/v1/bunny/sessions")
+        return result.sessions
+    }
+
+    func createSession(title: String, spaceId: String?) async throws -> ChatSessionDTO {
+        struct Payload: Encodable { let title: String; let spaceId: String? }
+        return try await request(method: "POST", path: "/api/v1/bunny/sessions", body: encoder.encode(Payload(title: title, spaceId: spaceId)))
+    }
+
+    func deleteSession(_ id: String) async throws {
+        struct Response: Decodable { let deleted: Bool }
+        let result: Response = try await request(method: "DELETE", path: "/api/v1/bunny/sessions/\(Self.component(id))")
+        guard result.deleted else { throw MaxminiClientError.invalidResponse(409, "对话未删除") }
+    }
+
+    func assignments(spaceId: String) async throws -> [AssignmentDTO] {
+        struct Response: Decodable { let assignments: [AssignmentDTO] }
+        let result: Response = try await request(method: "GET", path: "/api/v1/bunny/assignments?spaceId=\(Self.component(spaceId))")
+        return result.assignments
+    }
+
+    func assignment(_ id: String) async throws -> AssignmentDTO {
+        try await request(method: "GET", path: "/api/v1/bunny/assignments/\(Self.component(id))")
+    }
+
+    func changeAssignment(_ task: AssignmentDTO, action: AssignmentAction, reason: String, prompt: String, operationID: String) async throws {
+        let latest = try await assignment(task.sessionId)
+        guard latest == task, latest.allows(action) else { throw MaxminiClientError.invalidResponse(409, "任务已变化，请先刷新") }
+        let path = "/api/v1/bunny/assignments/\(Self.component(task.sessionId))/\(action.rawValue)"
+        struct ActionInput: Encodable {
+            let sessionId, reason, prompt, objective, operationId, requestId: String
+            let assignerSessionId, taskId, reportKey, reportId: String?
+            let generation, assignedAt, revision: Int?
+            let userRequested: Bool
+        }
+        let body = try encoder.encode(ActionInput(sessionId: task.sessionId, reason: reason, prompt: prompt, objective: prompt,
+            operationId: operationID, requestId: operationID, assignerSessionId: task.assignerSessionId,
+            taskId: task.taskId, reportKey: task.reportKey, reportId: task.reportId, generation: task.generation,
+            assignedAt: task.assignedAt, revision: task.verdictRevision, userRequested: true))
+        if action == .stop {
+            let stopped: AssignmentDTO = try await request(method: "POST", path: path, body: body)
+            guard stopped.sessionId == task.sessionId, ["stopped", "review_failed"].contains(stopped.state) else { throw MaxminiClientError.invalidResponse(409, "停止尚未确认") }
+            return
+        }
+        struct Receipt: Decodable { let ok: Bool }
+        let receipt: Receipt = try await request(method: "POST", path: path, body: body)
+        guard receipt.ok else { throw MaxminiClientError.invalidResponse(409, "任务操作未确认") }
     }
 
     func fetchSpaceContext(spaceId: String) async throws -> SpaceContextDocumentDTO {
-        let encoded = spaceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? spaceId
-        return try await request(method: "GET", path: "/api/v1/bunny/spaces/\(encoded)/context")
+        try await request(method: "GET", path: "/api/v1/bunny/spaces/\(Self.component(spaceId))/context")
     }
 
-    func updateSpaceContext(spaceId: String, content: String, expectedRevision: Int) async throws -> SpaceContextDocumentDTO {
-        struct Payload: Encodable { let content: String; let expectedRevision: Int }
-        let encoded = spaceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? spaceId
-        let body = try encoder.encode(Payload(content: content, expectedRevision: expectedRevision))
-        return try await request(method: "PUT", path: "/api/v1/bunny/spaces/\(encoded)/context", body: body)
-    }
-
-    /// Downloads raw file bytes directly over LAN when available for native QuickLook preview.
-    func downloadDirectFileBytes(path: String) async throws -> Data {
-        guard let base = lanBaseURL else {
-            throw MaxminiClientError.notConnected
+    func updateSpaceContext(spaceId: String, content: String, expectedRevision: String) async throws -> SpaceContextDocumentDTO {
+        guard expectedRevision.count == 12, expectedRevision.allSatisfy(\.isHexDigit), content.utf16.count <= 32_000 else {
+            throw MaxminiClientError.invalidResponse(400, "简报过长或版本无效，请检查宿主机版本")
         }
-        guard let url = URL(string: path, relativeTo: base) else {
-            throw MaxminiClientError.invalidResponse(400, "invalid_path")
+        let body = try encoder.encode(["content": content, "expectedRevision": expectedRevision])
+        return try await request(method: "PUT", path: "/api/v1/bunny/spaces/\(Self.component(spaceId))/context", body: body)
+    }
+
+    func previewGovernance(_ input: GovernanceRequestDTO) async throws -> GovernanceReceiptDTO {
+        guard input.preview else { throw MaxminiClientError.invalidResponse(400, "预览请求无效") }
+        return try await request(method: "POST", path: "/api/v1/bunny/spaces/governance/preview",
+                                 body: encoder.encode(input), acceptConflict: true)
+    }
+
+    func governSpace(_ input: GovernanceRequestDTO) async throws -> GovernanceReceiptDTO {
+        guard !input.preview, input.sourceRevision != nil, input.sourceContextRevision != nil else {
+            throw MaxminiClientError.invalidResponse(400, "请先预览变更")
+        }
+        return try await request(method: "POST", path: "/api/v1/bunny/spaces/\(Self.component(input.sourceSpaceId))/govern",
+                                 body: encoder.encode(input), acceptConflict: true)
+    }
+
+    func workingHistory() async throws -> [LedgerEventDTO] {
+        struct Response: Decodable { let events: [LedgerEventDTO] }
+        let result: Response = try await request(method: "GET", path: "/api/v1/bunny/working-state/history")
+        return result.events
+    }
+
+    func saveEntry(id: String?, kind: String, content: String) async throws -> WorkingStateItemDTO {
+        let suffix = id.map { "/\(Self.component($0))/supersede" } ?? ""
+        return try await request(method: "POST", path: "/api/v1/bunny/working-state\(suffix)", body: encoder.encode(["kind": kind, "content": content]))
+    }
+
+    func closeEntry(id: String, withdraw: Bool) async throws {
+        struct Receipt: Decodable { let closed: Bool?; let withdrawn: Bool? }
+        let path = "/api/v1/bunny/working-state/\(Self.component(id))"
+        let result: Receipt = try await request(method: withdraw ? "POST" : "DELETE", path: withdraw ? path + "/withdraw" : path, body: withdraw ? Data("{}".utf8) : nil)
+        guard result.closed == true || result.withdrawn == true else { throw MaxminiClientError.invalidResponse(409, "台账已变更") }
+    }
+
+    func reminders(spaceId: String) async throws -> [ReminderDTO] {
+        struct Response: Decodable { let jobs: [ReminderDTO] }
+        let result: Response = try await request(method: "GET", path: "/api/v1/bunny/cron/jobs")
+        return result.jobs.filter { $0.spaceId == spaceId }
+    }
+
+    func reminderHistory(_ jobId: String) async throws -> [ReminderRunDTO] {
+        struct Response: Decodable { let runs: [ReminderRunDTO] }
+        let result: Response = try await request(method: "GET", path: "/api/v1/bunny/cron/runs?jobId=\(Self.component(jobId))")
+        return result.runs.filter { $0.jobId == jobId }
+    }
+
+    func downloadDirectFileBytes(path: String) async throws -> Data {
+        guard activeRoute == .lanDirect, let base = baseURL, let url = URL(string: path, relativeTo: base) else {
+            throw MaxminiClientError.invalidResponse(0, "中继暂不支持二进制预览，请切换局域网")
         }
         var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 20
+        req.setValue(clientDeviceId, forHTTPHeaderField: "X-Maxmini-Client-Id")
         let (data, resp) = try await session.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            throw MaxminiClientError.invalidResponse(status, "file_download_failed")
+            throw MaxminiClientError.invalidResponse(status, Self.responseError(data, status: status))
         }
         return data
     }
-
 
     // MARK: - V3 Magpie Model Catalog & Full Usage Dashboard
 
@@ -969,28 +1113,37 @@ actor MaxminiClient {
         return res.catalog
     }
 
-    func setSessionModel(sessionId: String, modelRef: String, effort: String?, setAsPrimary: Bool = true) async throws {
+    func setSessionModel(sessionId: String, modelRef: String, effort: ThinkingEffortPreference) async throws -> ThinkingEffortPreference {
         struct Payload: Encodable {
             let modelRef: String
             let effort: String?
             let setAsPrimary: Bool
         }
-        struct Resp: Decodable { let modelRef: String? }
-        let encodedId = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
-        let body = try encoder.encode(Payload(modelRef: modelRef, effort: effort, setAsPrimary: setAsPrimary))
-        let _: Resp = try await request(method: "PATCH", path: "/api/sessions/\(encodedId)/model", body: body)
+        struct Resp: Decodable { let sessionId: String; let modelRef: String; let effort: ThinkingEffortPreference }
+        let encodedId = Self.component(sessionId)
+        let body = try encoder.encode(Payload(modelRef: modelRef, effort: effort.rawValue, setAsPrimary: false))
+        let result: Resp = try await request(method: "PATCH", path: "/api/sessions/\(encodedId)/model", body: body)
+        guard result.sessionId == sessionId, result.modelRef == modelRef else { throw MaxminiClientError.invalidResponse(409, "模型未生效") }
+        return result.effort
     }
 
     func fetchFullUsageDashboard(sessionId: String?) async throws -> FullUsageDashboardDTO {
-        let q = (sessionId ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let q = Self.component(sessionId ?? "")
         let path = q.isEmpty ? "/api/usage/dashboard" : "/api/usage/dashboard?sessionId=\(q)"
         return try await request(method: "GET", path: path)
     }
 
-    func replyPermissionDetailed(requestId: String, decision: String) async throws -> PermissionReplyResultDTO {
-        struct Payload: Encodable { let requestIds: [String]; let decision: String; let actorId: String }
-        let body = try encoder.encode(Payload(requestIds: [requestId], decision: decision, actorId: "ios"))
-        return try await request(method: "POST", path: "/api/v1/bunny/permissions/reply", body: body)
+    func replyPermissionDetailed(_ permission: PendingPermissionDTO, decision: String) async throws -> PermissionReplyResultDTO {
+        struct Payload: Encodable {
+            let requestIds: [String]
+            let decision: String
+            let actorId: String
+            let sessionId: String
+            let version: Int?
+        }
+        let body = try encoder.encode(Payload(requestIds: [permission.id], decision: decision, actorId: clientDeviceId,
+            sessionId: permission.sessionId, version: permission.version))
+        return try await request(method: "POST", path: "/api/v1/bunny/permissions/reply", body: body, acceptConflict: true)
     }
 }
 

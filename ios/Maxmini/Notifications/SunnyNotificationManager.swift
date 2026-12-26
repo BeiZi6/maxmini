@@ -34,7 +34,7 @@ final class SunnyNotificationManager: NSObject, UNUserNotificationCenterDelegate
         let approveAction = UNNotificationAction(
             identifier: Self.approveOnceActionId,
             title: "批准一次",
-            options: [.authenticationRequired]
+            options: [.authenticationRequired, .foreground]
         )
         let denyAction = UNNotificationAction(
             identifier: Self.denyActionId,
@@ -69,6 +69,13 @@ final class SunnyNotificationManager: NSObject, UNUserNotificationCenterDelegate
 
     // MARK: - Grouped Local Notifications
 
+    func removeApprovals(_ ids: Set<String>) {
+        let identifiers = ids.map { "approval-\($0)" }
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+
     func postApprovalNotification(_ req: PendingPermissionDTO, itemName: String) {
         guard !ProcessInfo.processInfo.arguments.contains("--ui-audit-fixture") else { return }
         let content = UNMutableNotificationContent()
@@ -88,7 +95,7 @@ final class SunnyNotificationManager: NSObject, UNUserNotificationCenterDelegate
         UNUserNotificationCenter.current().add(request)
     }
 
-    func postTaskCompletedNotification(sessionId: String, spaceId: String?, itemName: String, summary: String) {
+    func postReplyNotification(sessionId: String, spaceId: String?, itemName: String, summary: String) {
         guard !ProcessInfo.processInfo.arguments.contains("--ui-audit-fixture") else { return }
         let content = UNMutableNotificationContent()
         content.title = "Sunny · \(itemName)"
@@ -158,22 +165,25 @@ final class SunnyNotificationManager: NSObject, UNUserNotificationCenterDelegate
         let sessionId = info["sessionId"] as? String ?? ""
         let spaceId = (info["spaceId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
 
-        await MainActor.run {
-            guard let store = self.store else { return }
-            if actionId == Self.approveOnceActionId || actionId == Self.denyActionId {
-                let decision = (actionId == Self.approveOnceActionId) ? "allowOnce" : "deny"
-                if let pending = store.pendingPermissions.first(where: { $0.requestId == requestId }) {
-                    Task { await store.decidePermission(pending, decision: decision) }
-                } else if !requestId.isEmpty {
-                    Task { try? await store.client.replyPermission(requestId: requestId, decision: decision) }
-                }
+        await handleResponse(actionId: actionId, requestId: requestId, sessionId: sessionId, spaceId: spaceId)
+    }
+
+    private func handleResponse(actionId: String, requestId: String, sessionId: String, spaceId: String?) async {
+        guard let store, store.hasPairedHost else { return }
+        if store.routeKind == .disconnected {
+            guard await store.connectAndSync(), !Task.isCancelled else {
+                store.showToast("电脑端尚未同步，请重新打开通知")
                 return
             }
-            // User tapped the notification banner -> jump straight into the corresponding session
-            Task {
-                await store.switchSession(spaceId: spaceId, sessionId: sessionId.isEmpty ? store.mainSessionId : sessionId)
-                store.selectedTab = .sunny
+        }
+        if actionId == Self.approveOnceActionId || actionId == Self.denyActionId {
+            guard let pending = store.pendingPermissions.first(where: { $0.id == requestId && $0.sessionId == sessionId && $0.spaceId == spaceId }) else {
+                store.showToast("请求已处理或尚未同步，请查看待办")
+                return
             }
+            await store.decidePermission(pending, decision: actionId == Self.approveOnceActionId ? "allowOnce" : "deny")
+        } else if !sessionId.isEmpty {
+            await store.switchSession(spaceId: spaceId, sessionId: sessionId)
         }
     }
 
@@ -207,7 +217,12 @@ final class SunnyNotificationManager: NSObject, UNUserNotificationCenterDelegate
         forceImmediate: Bool = false
     ) {
         guard !ProcessInfo.processInfo.arguments.contains("--ui-audit-fixture") else { return }
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        guard !sessionId.isEmpty, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        if let existing = currentActivity,
+           existing.attributes.sessionId != sessionId || existing.attributes.spaceId != spaceId {
+            currentActivity = nil
+            Task { await existing.end(nil, dismissalPolicy: .immediate) }
+        }
 
         let now = Date()
         let clampedSummary = String(latestSummary.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
@@ -221,7 +236,7 @@ final class SunnyNotificationManager: NSObject, UNUserNotificationCenterDelegate
         )
         let content = ActivityContent(state: state, staleDate: now.addingTimeInterval(180))
 
-        if let existing = currentActivity, existing.activityState == .active {
+        if let existing = currentActivity, existing.activityState == .active || existing.activityState == .stale {
             if !forceImmediate && now.timeIntervalSince(lastLiveActivityUpdateAt) < 1.0 {
                 return
             }
@@ -247,14 +262,14 @@ final class SunnyNotificationManager: NSObject, UNUserNotificationCenterDelegate
         }
     }
 
-    func finishLiveActivity(summary: String, effortBadge: String? = nil) {
-        guard let existing = currentActivity else { return }
+    func finishLiveActivity(sessionId: String, summary: String, effortBadge: String? = nil, statusTitle: String = "本轮回复已完成") {
+        guard let existing = currentActivity, existing.attributes.sessionId == sessionId else { return }
         currentActivity = nil
         endBackgroundContinuation()
         let now = Date()
         let state = SunnyTaskActivityAttributes.ContentState(
             phase: .completed,
-            statusTitle: "已完成",
+            statusTitle: statusTitle,
             latestSummary: String(summary.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60)),
             activeSubtaskCount: 0,
             effortBadge: effortBadge,

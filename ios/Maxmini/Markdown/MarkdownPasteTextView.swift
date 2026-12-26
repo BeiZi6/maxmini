@@ -54,7 +54,7 @@ struct MarkdownPasteTextView: UIViewRepresentable {
 
     func updateUIView(_ uiView: MarkdownPasteUITextView, context: Context) {
         context.coordinator.parent = self
-        if uiView.text != text {
+        if uiView.markedTextRange == nil && uiView.text != text {
             uiView.text = text
         }
         uiView.accessibilityLabel = placeholder
@@ -125,17 +125,23 @@ struct ChatCanvasKeyboardDismissInstaller: UIViewRepresentable {
         let view = UIView(frame: .zero)
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = false
-        DispatchQueue.main.async {
-            context.coordinator.installIfNeeded(from: view)
+        let coordinator = context.coordinator
+        DispatchQueue.main.async { [weak view] in
+            if let view { coordinator.installIfNeeded(from: view) }
         }
         return view
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.onDismiss = onDismiss
-        DispatchQueue.main.async {
-            context.coordinator.installIfNeeded(from: uiView)
+        let coordinator = context.coordinator
+        DispatchQueue.main.async { [weak uiView] in
+            if let uiView { coordinator.installIfNeeded(from: uiView) }
         }
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.uninstall()
     }
 
     @MainActor
@@ -146,6 +152,12 @@ struct ChatCanvasKeyboardDismissInstaller: UIViewRepresentable {
 
         init(onDismiss: @escaping () -> Void) {
             self.onDismiss = onDismiss
+        }
+
+        func uninstall() {
+            if let tapRecognizer { attachedScrollView?.removeGestureRecognizer(tapRecognizer) }
+            attachedScrollView = nil
+            tapRecognizer = nil
         }
 
         func installIfNeeded(from anchor: UIView) {
@@ -189,7 +201,7 @@ struct ChatCanvasKeyboardDismissInstaller: UIViewRepresentable {
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             var node: UIView? = touch.view
             while let v = node {
-                if v is UIControl || v is MarkdownPasteUITextView {
+                if v is UIControl || (v as? UITextView)?.isEditable == true {
                     return false
                 }
                 if let sv = v as? UIScrollView, sv !== attachedScrollView, sv.contentSize.width > sv.bounds.width + 4 {

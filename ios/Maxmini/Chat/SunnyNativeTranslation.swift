@@ -28,6 +28,34 @@ final class SunnyNativeTranslator {
     #endif
 
     private var cache: [String: String] = [:]
+    private var translatedParagraphs: [String: String] = [:]
+
+    func cancel() {
+        activeJob = nil
+        pendingCompletion = nil
+        pendingFallback = nil
+        statusBanner = nil
+        cache.removeAll()
+        translatedParagraphs.removeAll()
+        #if canImport(Translation)
+        translationConfiguration = nil
+        #endif
+    }
+
+    static func closedPrefix(_ text: String) -> String {
+        var index = text.startIndex
+        var boundary = index
+        var fence = false
+        var math = false
+        while let end = text[index...].firstIndex(where: { $0.isNewline }) {
+            let line = text[index..<end].trimmingCharacters(in: .whitespaces)
+            if !math && line.hasPrefix("```") { fence.toggle() }
+            if !fence && line.hasPrefix("$$") && !(line.count > 2 && line.hasSuffix("$$")) { math.toggle() }
+            index = text.index(after: end)
+            if line.isEmpty && !fence && !math { boundary = index }
+        }
+        return String(text[..<boundary])
+    }
     private var pendingCompletion: (@MainActor (String) -> Void)?
     private var pendingFallback: (@Sendable ([String], String) async -> [String]?)?
 
@@ -37,7 +65,8 @@ final class SunnyNativeTranslator {
         if ratio > 0.25 {
             return Locale.Language(identifier: "en")
         }
-        return Locale.Language(identifier: "zh-Hans")
+        let preferred = Locale.preferredLanguages.first ?? "zh-Hans"
+        return Locale.Language(identifier: preferred.hasPrefix("zh") ? "zh-Hans" : preferred)
     }
 
     func requestMessageTranslation(
@@ -80,31 +109,24 @@ final class SunnyNativeTranslator {
     func requestThinkingTranslation(
         messageId: String,
         thinkingText: String,
+        targetLanguage: Locale.Language,
         isAuditMode: Bool,
         hostFallback: (@Sendable ([String], String) async -> [String]?)?,
         onComplete: @escaping @MainActor (String) -> Void
     ) {
         let trimmed = thinkingText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let target = Self.defaultTargetLanguage(for: trimmed)
-        let cacheKey = "think:\(messageId):\(trimmed.hashValue):\(target.minimalIdentifier)"
-        if let hit = cache[cacheKey] {
-            onComplete(hit)
-            return
-        }
+        let target = targetLanguage
         if isAuditMode {
             let demo = "1. 只读读取本机 Magpie 3425 端口元数据，严守零凭证接触红线。\n2. 确认多模态图片块与日志摘要已传入 LiveBunnyHarnessRuntime。\n3. 跨模块诊断复杂度较高，自动判档为「高」。"
-            cache[cacheKey] = demo
             onComplete(demo)
             return
         }
 
         let job = PendingJob(id: UUID(), kind: .thinking(messageId: messageId), sourceText: trimmed, targetLocale: target)
         activeJob = job
-        pendingCompletion = { [weak self] translated in
-            self?.cache[cacheKey] = translated
-            onComplete(translated)
-        }
+        statusBanner = nil
+        pendingCompletion = onComplete
         pendingFallback = hostFallback
 
         #if canImport(Translation)
@@ -123,9 +145,15 @@ final class SunnyNativeTranslator {
         }
     }
 
-    func perform(using session: TranslationSession) async {
-        guard let job = activeJob else { return }
-        defer { activeJob = nil }
+    func perform(using session: TranslationSession, jobID: UUID?) async {
+        guard let job = activeJob, job.id == jobID, !Task.isCancelled else { return }
+        defer {
+            if activeJob?.id == job.id {
+                activeJob = nil
+                pendingCompletion = nil
+                pendingFallback = nil
+            }
+        }
 
         let segments = Self.splitPreservingCodeAndMath(job.sourceText)
         let translatable = segments.enumerated().filter { !$0.element.isProtected && !$0.element.maskedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -134,10 +162,23 @@ final class SunnyNativeTranslator {
             return
         }
 
+        let language = job.targetLocale.minimalIdentifier
+        var outSegments = segments.map(\.rawText)
+        let missing = translatable.filter { pair in
+            let key = language + ":" + pair.element.rawText
+            guard let hit = translatedParagraphs[key] else { return true }
+            outSegments[pair.offset] = hit
+            return false
+        }
+        guard !missing.isEmpty else {
+            pendingCompletion?(outSegments.joined(separator: "\n\n"))
+            return
+        }
         do {
             let availability = LanguageAvailability()
-            let sample = translatable.prefix(3).map { $0.element.maskedText }.joined(separator: " ")
-            let status = await availability.status(for: sample, to: job.targetLocale)
+            let sample = missing.prefix(3).map { $0.element.maskedText }.joined(separator: " ")
+            let status = try await availability.status(for: sample, to: job.targetLocale)
+            guard activeJob?.id == job.id, !Task.isCancelled else { return }
             if status == .supported {
                 try await session.prepareTranslation()
             } else if status == .unsupported {
@@ -145,32 +186,48 @@ final class SunnyNativeTranslator {
                 return
             }
 
-            let requests = translatable.map { idx, seg in
+            guard activeJob?.id == job.id, !Task.isCancelled else { return }
+            let requests = missing.map { idx, seg in
                 TranslationSession.Request(sourceText: seg.maskedText, clientIdentifier: "\(idx)")
             }
             let responses = try await session.translations(from: requests)
-            var outSegments = segments.map(\.rawText)
+            guard activeJob?.id == job.id, !Task.isCancelled else { return }
+            var remaining = Set(missing.map { $0.offset })
             for resp in responses {
-                if let idStr = resp.clientIdentifier, let idx = Int(idStr), idx >= 0, idx < segments.count {
-                    outSegments[idx] = Self.restorePlaceholders(resp.targetText, map: segments[idx].placeholders)
-                }
+                guard let key = resp.clientIdentifier, let idx = Int(key), remaining.remove(idx) != nil else { continue }
+                let segment = segments[idx]
+                let text = Self.restorePlaceholders(resp.targetText, map: segment.placeholders)
+                outSegments[idx] = text
+                if translatedParagraphs.count >= 256 { translatedParagraphs.removeAll(keepingCapacity: true) }
+                translatedParagraphs[language + ":" + segment.rawText] = text
             }
+            guard remaining.isEmpty else { statusBanner = "部分段落未翻译，请重试"; return }
             let joined = outSegments.joined(separator: "\n\n")
             statusBanner = nil
             pendingCompletion?(joined)
         } catch {
+            guard !Task.isCancelled else { return }
             await runFallbackIfAvailable(job: job)
         }
     }
     #endif
 
     private func runFallbackIfAvailable(job: PendingJob) async {
+        guard activeJob?.id == job.id, !Task.isCancelled else { return }
+        defer {
+            if activeJob?.id == job.id {
+                activeJob = nil
+                pendingCompletion = nil
+                pendingFallback = nil
+            }
+        }
         let segments = Self.splitPreservingCodeAndMath(job.sourceText)
         let translatable = segments.enumerated().filter { !$0.element.isProtected && !$0.element.maskedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if let fallback = pendingFallback, !translatable.isEmpty {
             let blocks = translatable.map { $0.element.maskedText }
             let targetCode = job.targetLocale.minimalIdentifier
             if let translatedBlocks = await fallback(blocks, targetCode), translatedBlocks.count == blocks.count {
+                guard activeJob?.id == job.id, !Task.isCancelled else { return }
                 var outSegments = segments.map(\.rawText)
                 for (offset, pair) in translatable.enumerated() {
                     outSegments[pair.offset] = Self.restorePlaceholders(translatedBlocks[offset], map: pair.element.placeholders)
@@ -179,6 +236,7 @@ final class SunnyNativeTranslator {
                 return
             }
         }
+        guard activeJob?.id == job.id, !Task.isCancelled else { return }
         statusBanner = "当前设备暂未安装端侧语言包，请稍后重试"
     }
 
@@ -251,7 +309,7 @@ final class SunnyNativeTranslator {
         var result = text
         var map: [String: String] = [:]
         var counter = 0
-        let patterns = ["`[^`]+`", "https?://\\S+"]
+        let patterns = ["`[^`]+`", #"\$[^$\n]+\$"#, "https?://\\S+"]
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
             while let match = regex.firstMatch(in: result, range: NSRange(result.startIndex..., in: result)),

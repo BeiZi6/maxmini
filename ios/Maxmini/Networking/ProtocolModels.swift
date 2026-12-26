@@ -1,4 +1,14 @@
 import Foundation
+import CoreFoundation
+
+/// JSONSerialization bridges numeric JSON to NSNumber, including booleans.
+enum WireNumber {
+    static func integer(_ raw: Any?) -> Int64? {
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let value = Int64(exactly: number) else { return nil }
+        return value
+    }
+}
 
 enum MaxminiProtocolConstants {
     static let clientProtocolVersion: Int = 2
@@ -84,6 +94,7 @@ enum AssignmentStateKind: Codable, Sendable, Equatable {
     case waitingApproval
     case waitingAnswer
     case reviewFailed
+    case cancelled, takenOver, stalled
     case unknown(String)
 
     init(rawValue: String) {
@@ -96,6 +107,9 @@ enum AssignmentStateKind: Codable, Sendable, Equatable {
         case "waiting_approval": self = .waitingApproval
         case "waiting_answer": self = .waitingAnswer
         case "review_failed": self = .reviewFailed
+        case "cancelled": self = .cancelled
+        case "taken_over": self = .takenOver
+        case "stalled": self = .stalled
         default: self = .unknown(rawValue)
         }
     }
@@ -110,6 +124,9 @@ enum AssignmentStateKind: Codable, Sendable, Equatable {
         case .waitingApproval: return "waiting_approval"
         case .waitingAnswer: return "waiting_answer"
         case .reviewFailed: return "review_failed"
+        case .cancelled: return "cancelled"
+        case .takenOver: return "taken_over"
+        case .stalled: return "stalled"
         case .unknown(let v): return v
         }
     }
@@ -271,7 +288,20 @@ enum DynamicActionStyleDTO: Codable, Sendable, Equatable {
     }
 }
 
+struct ChatTurn: Hashable, Sendable {
+    let sessionId: String
+    let turnId: String
+
+    init?(sessionId: String, turnId: String) {
+        guard !sessionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !turnId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        self.sessionId = sessionId
+        self.turnId = turnId
+    }
+}
+
 enum BunnyEventKind: Sendable, Equatable {
+    case turnStarted, turnEnded, responseDiscarded
     case messageDelta
     case messageCommitted
     case deliverablesAttached
@@ -298,6 +328,9 @@ enum BunnyEventKind: Sendable, Equatable {
 
     init(rawValue: String) {
         switch rawValue {
+        case "bunny.turn.started": self = .turnStarted
+        case "bunny.turn.ended": self = .turnEnded
+        case "bunny.assistant.response_discarded": self = .responseDiscarded
         case "bunny.message.delta": self = .messageDelta
         case "bunny.message.committed": self = .messageCommitted
         case "bunny.deliverables.attached": self = .deliverablesAttached
@@ -361,7 +394,23 @@ struct ActiveTaskNodeDTO: Codable, Sendable, Identifiable, Equatable {
     let updatedAtMs: Int64
 
     var id: String { sessionId }
+    var review, verdictResult, completionReason: String?
+    var reportPending, awaitingSync: Bool?
     var stateKind: AssignmentStateKind { AssignmentStateKind(rawValue: state) }
+    var displayStatus: String {
+        if completionReason == "stalled" { return "异常停滞，已释放" }
+        if completionReason != nil { return stateKind.label }
+        switch review {
+        case "awaitingConclusion": return verdictResult == "partial" || verdictResult == "fail" ? "待返工" : "待确认结论"
+        case "reviewing", "verdictReviewing": return "核验中"
+        case "failed": return "核验失败"
+        case "stopped": return "核验已中止"
+        default: break
+        }
+        if reportPending == true { return "待回传" }
+        if awaitingSync == true { return "待同步" }
+        return stateKind.label
+    }
 
     init(
         sessionId: String,
@@ -387,14 +436,19 @@ struct ActiveTaskNodeDTO: Codable, Sendable, Identifiable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        sessionId = (try? c.decodeIfPresent(String.self, forKey: .sessionId)) ?? UUID().uuidString
+        sessionId = try c.decode(String.self, forKey: .sessionId)
         assignerSessionId = (try? c.decodeIfPresent(String.self, forKey: .assignerSessionId)) ?? ""
-        title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? "Untitled Task"
-        state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "queued"
+        title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? "未命名任务"
+        state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "unknown"
         orbState = (try? c.decodeIfPresent(MaxminiOrbState.self, forKey: .orbState)) ?? .working
         model = try? c.decodeIfPresent(String.self, forKey: .model)
         workspaceDir = try? c.decodeIfPresent(String.self, forKey: .workspaceDir)
         latestDeliverableName = try? c.decodeIfPresent(String.self, forKey: .latestDeliverableName)
+        review = try? c.decodeIfPresent(String.self, forKey: .review)
+        verdictResult = try? c.decodeIfPresent(String.self, forKey: .verdictResult)
+        completionReason = try? c.decodeIfPresent(String.self, forKey: .completionReason)
+        reportPending = try? c.decodeIfPresent(Bool.self, forKey: .reportPending)
+        awaitingSync = try? c.decodeIfPresent(Bool.self, forKey: .awaitingSync)
         updatedAtMs = (try? c.decodeIfPresent(Int64.self, forKey: .updatedAtMs)) ?? 0
     }
 }
@@ -411,6 +465,9 @@ struct SpaceWorkbenchCardDTO: Codable, Sendable, Identifiable, Equatable {
     let awaitingCount: Int
     let endedCount: Int
     let activeTasks: [ActiveTaskNodeDTO]
+    var endedTasks: [ActiveTaskNodeDTO] = []
+    var failedCount: Int = 0
+    var stalledCount: Int = 0
     let lastActivityAtMs: Int64
 
     var id: String { spaceId }
@@ -445,8 +502,8 @@ struct SpaceWorkbenchCardDTO: Codable, Sendable, Identifiable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        spaceId = (try? c.decodeIfPresent(String.self, forKey: .spaceId)) ?? UUID().uuidString
-        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "Untitled Space"
+        spaceId = try c.decode(String.self, forKey: .spaceId)
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "未命名事项"
         goal = (try? c.decodeIfPresent(String.self, forKey: .goal)) ?? ""
         uiColor = try? c.decodeIfPresent(String.self, forKey: .uiColor)
         latestProgress = (try? c.decodeIfPresent(String.self, forKey: .latestProgress)) ?? ""
@@ -455,7 +512,10 @@ struct SpaceWorkbenchCardDTO: Codable, Sendable, Identifiable, Equatable {
         runningCount = (try? c.decodeIfPresent(Int.self, forKey: .runningCount)) ?? 0
         awaitingCount = (try? c.decodeIfPresent(Int.self, forKey: .awaitingCount)) ?? 0
         endedCount = (try? c.decodeIfPresent(Int.self, forKey: .endedCount)) ?? 0
-        activeTasks = (try? c.decodeIfPresent([ActiveTaskNodeDTO].self, forKey: .activeTasks)) ?? []
+        activeTasks = try c.decode([ActiveTaskNodeDTO].self, forKey: .activeTasks)
+        endedTasks = try c.decodeIfPresent([ActiveTaskNodeDTO].self, forKey: .endedTasks) ?? []
+        failedCount = try c.decodeIfPresent(Int.self, forKey: .failedCount) ?? 0
+        stalledCount = try c.decodeIfPresent(Int.self, forKey: .stalledCount) ?? 0
         lastActivityAtMs = (try? c.decodeIfPresent(Int64.self, forKey: .lastActivityAtMs)) ?? 0
     }
 
@@ -501,7 +561,7 @@ struct SpaceCompactItemDTO: Codable, Sendable, Identifiable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        spaceId = (try? c.decodeIfPresent(String.self, forKey: .spaceId)) ?? UUID().uuidString
+        spaceId = try c.decode(String.self, forKey: .spaceId)
         name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "Space"
         uiColor = try? c.decodeIfPresent(String.self, forKey: .uiColor)
         latestProgress = (try? c.decodeIfPresent(String.self, forKey: .latestProgress)) ?? ""
@@ -514,9 +574,9 @@ struct SpaceCompactItemDTO: Codable, Sendable, Identifiable, Equatable {
 struct WorkbenchSnapshotDTO: Codable, Sendable, Equatable {
     let inProgressSpaces: [SpaceWorkbenchCardDTO]
     let inactiveSpaces: [SpaceCompactItemDTO]
-    let asOfSeq: Int
+    let asOfSeq: Int64
 
-    init(inProgressSpaces: [SpaceWorkbenchCardDTO], inactiveSpaces: [SpaceCompactItemDTO], asOfSeq: Int) {
+    init(inProgressSpaces: [SpaceWorkbenchCardDTO], inactiveSpaces: [SpaceCompactItemDTO], asOfSeq: Int64) {
         self.inProgressSpaces = inProgressSpaces
         self.inactiveSpaces = inactiveSpaces
         self.asOfSeq = asOfSeq
@@ -524,9 +584,9 @@ struct WorkbenchSnapshotDTO: Codable, Sendable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        inProgressSpaces = (try? c.decodeIfPresent([SpaceWorkbenchCardDTO].self, forKey: .inProgressSpaces)) ?? []
-        inactiveSpaces = (try? c.decodeIfPresent([SpaceCompactItemDTO].self, forKey: .inactiveSpaces)) ?? []
-        asOfSeq = (try? c.decodeIfPresent(Int.self, forKey: .asOfSeq)) ?? 0
+        inProgressSpaces = try c.decode([SpaceWorkbenchCardDTO].self, forKey: .inProgressSpaces)
+        inactiveSpaces = try c.decode([SpaceCompactItemDTO].self, forKey: .inactiveSpaces)
+        asOfSeq = try c.decode(Int64.self, forKey: .asOfSeq)
     }
 }
 
@@ -571,11 +631,13 @@ struct PendingPermissionDTO: Codable, Sendable, Identifiable, Equatable {
     let commandLine: String?
     let allowAlwaysSupported: Bool?
     let version: Int?
+    var expiresAtMs: Int64?
+    var canonicalScope: String?
     let createdAtMs: Int64
 
     var canAllowAlways: Bool {
-        if let explicit = allowAlwaysSupported { return explicit }
-        return riskLevel != "high"
+        (riskKind == .low || riskKind == .medium) && allowAlwaysSupported == true
+            && canonicalScope?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
     var id: String { requestId }
@@ -598,21 +660,26 @@ struct PendingPermissionDTO: Codable, Sendable, Identifiable, Equatable {
         self.toolName = toolName
         self.summary = summary
         self.riskLevel = riskLevel
+        self.commandLine = nil
+        self.allowAlwaysSupported = nil
+        self.version = nil
         self.createdAtMs = createdAtMs
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        requestId = (try? c.decodeIfPresent(String.self, forKey: .requestId)) ?? UUID().uuidString
+        requestId = try c.decode(String.self, forKey: .requestId)
         sessionId = (try? c.decodeIfPresent(String.self, forKey: .sessionId)) ?? ""
         spaceId = try? c.decodeIfPresent(String.self, forKey: .spaceId)
         fingerprint = (try? c.decodeIfPresent(String.self, forKey: .fingerprint)) ?? ""
         toolName = (try? c.decodeIfPresent(String.self, forKey: .toolName)) ?? "tool"
         summary = (try? c.decodeIfPresent(String.self, forKey: .summary)) ?? ""
-        riskLevel = (try? c.decodeIfPresent(String.self, forKey: .riskLevel)) ?? "medium"
+        riskLevel = (try? c.decodeIfPresent(String.self, forKey: .riskLevel)) ?? "unknown"
         commandLine = try? c.decodeIfPresent(String.self, forKey: .commandLine)
         allowAlwaysSupported = try? c.decodeIfPresent(Bool.self, forKey: .allowAlwaysSupported)
         version = try? c.decodeIfPresent(Int.self, forKey: .version)
+        expiresAtMs = try c.decodeIfPresent(Int64.self, forKey: .expiresAtMs)
+        canonicalScope = try c.decodeIfPresent(String.self, forKey: .canonicalScope)
         createdAtMs = (try? c.decodeIfPresent(Int64.self, forKey: .createdAtMs)) ?? 0
     }
 }
@@ -629,6 +696,7 @@ struct QuestionnaireStepDTO: Codable, Sendable, Identifiable, Equatable {
     let question: String
     let selectionMode: String
     let options: [QuestionnaireOptionDTO]
+    var allowFreeText: Bool? = nil
 }
 
 struct PendingQuestionnaireDTO: Codable, Sendable, Identifiable, Equatable {
@@ -638,6 +706,10 @@ struct PendingQuestionnaireDTO: Codable, Sendable, Identifiable, Equatable {
     let spaceId: String?
     let title: String
     let steps: [QuestionnaireStepDTO]
+    var version: Int? = nil
+    var `async`: Bool? = nil
+    var originTaskId: String? = nil
+    var expiresAtMs: Int64? = nil
     let createdAtMs: Int64
 
     var id: String { requestId }
@@ -660,6 +732,7 @@ struct ArtifactRecordDTO: Codable, Sendable, Identifiable, Equatable {
     let mimeType: String
     let size: Int
     let deliveredAtMs: Int64
+    var version: String? = nil
 }
 
 struct HostFileEntryDTO: Codable, Sendable, Identifiable, Equatable {
@@ -863,15 +936,11 @@ struct UtilityFeatureFlagsDTO: Codable, Sendable, Equatable {
         memoryAndSkillExtract: true
     )
 
+}
 // MARK: - V3 Contracts (Magpie Bridge, T3 Usage, Decision Effort, Real Attachments, Host Terminal)
 
 extension WorkbenchSnapshotDTO {
-    static let empty = WorkbenchSnapshotDTO(
-        cursorSeq: 0,
-        generatedAtMs: 0,
-        inProgressSpaces: [],
-        inactiveSpaces: []
-    )
+    static let empty = WorkbenchSnapshotDTO(inProgressSpaces: [], inactiveSpaces: [], asOfSeq: 0)
 }
 
 enum ThinkingEffortPreference: String, Codable, CaseIterable, Sendable {
@@ -885,7 +954,7 @@ enum ThinkingEffortPreference: String, Codable, CaseIterable, Sendable {
 
     var chineseLabel: String {
         switch self {
-        case .auto: return "自动 (Auto)"
+        case .auto: return "自动（推荐）"
         case .off: return "关闭"
         case .minimal: return "最低"
         case .low: return "低"
@@ -897,7 +966,7 @@ enum ThinkingEffortPreference: String, Codable, CaseIterable, Sendable {
 
     var shortBadge: String {
         switch self {
-        case .auto: return "Auto"
+        case .auto: return "自动"
         case .off: return "关"
         case .minimal: return "最低"
         case .low: return "低"
@@ -1059,13 +1128,16 @@ struct MessageAttachmentDTO: Codable, Sendable, Identifiable, Equatable {
             return
         }
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        attachmentId = (try? c.decodeIfPresent(String.self, forKey: .attachmentId)) ?? "att_\(UUID().uuidString.prefix(8))"
-        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "attachment"
-        mimeType = (try? c.decodeIfPresent(String.self, forKey: .mimeType)) ?? "application/octet-stream"
-        sizeBytes = (try? c.decodeIfPresent(Int.self, forKey: .sizeBytes)) ?? 0
-        localPath = (try? c.decodeIfPresent(String.self, forKey: .localPath)) ?? ""
-        isImage = (try? c.decodeIfPresent(Bool.self, forKey: .isImage)) ?? mimeType.hasPrefix("image/")
-        uploadedAtMs = try? c.decodeIfPresent(Int64.self, forKey: .uploadedAtMs)
+        let mime = try c.decodeIfPresent(String.self, forKey: .mimeType) ?? "application/octet-stream"
+        self.init(
+            attachmentId: try c.decode(String.self, forKey: .attachmentId),
+            name: try c.decode(String.self, forKey: .name),
+            mimeType: mime,
+            sizeBytes: try c.decodeIfPresent(Int.self, forKey: .sizeBytes) ?? 0,
+            localPath: try c.decodeIfPresent(String.self, forKey: .localPath) ?? "",
+            isImage: try c.decodeIfPresent(Bool.self, forKey: .isImage) ?? mime.hasPrefix("image/"),
+            uploadedAtMs: try c.decodeIfPresent(Int64.self, forKey: .uploadedAtMs)
+        )
     }
 }
 
@@ -1123,7 +1195,8 @@ struct HostTerminalExecResultDTO: Codable, Sendable, Equatable {
 struct SpaceContextDocumentDTO: Codable, Sendable, Equatable {
     let spaceId: String
     let content: String
-    let revision: Int
+    let revision: String
+    let sections: [String: String]?
 }
 
 enum UsageFormatters {
@@ -1152,7 +1225,6 @@ enum UsageFormatters {
     }
 }
 
-}
 
 struct UtilityTranslationOverrideDTO: Codable, Sendable, Equatable {
     var enabled: Bool
@@ -1167,6 +1239,18 @@ struct UtilityTranslationOverrideDTO: Codable, Sendable, Equatable {
         self.model = model
         self.baseUrl = baseUrl
         self.apiKeyEnvVar = apiKeyEnvVar
+
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
+        provider = (try? c.decodeIfPresent(String.self, forKey: .provider)) ?? "openai-compatible"
+        model = (try? c.decodeIfPresent(String.self, forKey: .model)) ?? ""
+        baseUrl = try? c.decodeIfPresent(String.self, forKey: .baseUrl)
+        apiKeyEnvVar = (try? c.decodeIfPresent(String.self, forKey: .apiKeyEnvVar)) ?? "MAXMINI_TRANSLATE_API_KEY"
+    }
+}
 
 // MARK: - V3 Magpie Model Catalog & Full Usage Dashboard DTOs
 
@@ -1247,32 +1331,32 @@ struct ModelCatalogSnapshotDTO: Codable, Sendable, Equatable {
 }
 
 struct ExtendedUsageWindowDTO: Codable, Sendable, Equatable {
-    let inputTokens: Int
-    let outputTokens: Int
-    let cacheReadTokens: Int
-    let cacheWriteTokens: Int
-    let totalTokens: Int
+    let inputTokens: Int64
+    let outputTokens: Int64
+    let cacheReadTokens: Int64
+    let cacheWriteTokens: Int64
+    let totalTokens: Int64
     let estimatedCostUsd: Double
     let turns: Int
-    let reasoningTokens: Int
-    let decisionTokens: Int
+    let reasoningTokens: Int64
+    let decisionTokens: Int64
     let cacheHitRatePercent: Double
 }
 
 struct UsageDailyPointDTO: Codable, Sendable, Identifiable, Equatable {
     let dayKey: String
-    let inputTokens: Int
-    let outputTokens: Int
-    let cacheReadTokens: Int
-    let reasoningTokens: Int
-    let totalTokens: Int
+    let inputTokens: Int64
+    let outputTokens: Int64
+    let cacheReadTokens: Int64
+    let reasoningTokens: Int64
+    let totalTokens: Int64
     var id: String { dayKey }
 }
 
 struct UsageProviderBreakdownDTO: Codable, Sendable, Identifiable, Equatable {
     let providerId: String
     let providerName: String
-    let totalTokens: Int
+    let totalTokens: Int64
     let cacheHitRatePercent: Double
     let sharePercent: Double
     var id: String { providerId }
@@ -1281,7 +1365,7 @@ struct UsageProviderBreakdownDTO: Codable, Sendable, Identifiable, Equatable {
 struct UsageSourceBreakdownDTO: Codable, Sendable, Identifiable, Equatable {
     let sourceKind: String
     let label: String
-    let totalTokens: Int
+    let totalTokens: Int64
     let turns: Int
     let sharePercent: Double
     var id: String { sourceKind }
@@ -1310,18 +1394,6 @@ struct PermissionReplyResultDTO: Codable, Sendable, Equatable {
     let conflict: Bool?
     let authoritativeDecision: String?
     let rejectedReason: String?
-}
-
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
-        provider = (try? c.decodeIfPresent(String.self, forKey: .provider)) ?? "openai-compatible"
-        model = (try? c.decodeIfPresent(String.self, forKey: .model)) ?? ""
-        baseUrl = try? c.decodeIfPresent(String.self, forKey: .baseUrl)
-        apiKeyEnvVar = (try? c.decodeIfPresent(String.self, forKey: .apiKeyEnvVar)) ?? "MAXMINI_TRANSLATE_API_KEY"
-    }
 }
 
 struct UtilityModelConfigDTO: Codable, Sendable, Equatable {
@@ -1369,7 +1441,7 @@ struct UtilityModelConfigDTO: Codable, Sendable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         provider = (try? c.decodeIfPresent(String.self, forKey: .provider)) ?? "openai-compatible"
-        model = (try? c.decodeIfPresent(String.self, forKey: .model)) ?? "gpt-4o-mini"
+        model = (try? c.decodeIfPresent(String.self, forKey: .model)) ?? ""
         baseUrl = try? c.decodeIfPresent(String.self, forKey: .baseUrl)
         apiKeyEnvVar = (try? c.decodeIfPresent(String.self, forKey: .apiKeyEnvVar)) ?? "MAXMINI_UTILITY_API_KEY"
         thinkingMode = (try? c.decodeIfPresent(String.self, forKey: .thinkingMode)) ?? "off"
@@ -1385,7 +1457,7 @@ struct UtilityModelConfigDTO: Codable, Sendable, Equatable {
 
     static let defaultLocal = UtilityModelConfigDTO(
         provider: "openai-compatible",
-        model: "gpt-4o-mini",
+        model: "",
         baseUrl: nil,
         apiKeyEnvVar: "MAXMINI_UTILITY_API_KEY",
         thinkingMode: "off",
@@ -1850,46 +1922,28 @@ struct AgentSetupPromptResponseDTO: Codable, Sendable {
     let hostVersion: String?
 }
 
-struct BootstrapResponseDTO: Codable, Sendable {
-    let stewardName: String
+struct BootstrapResponseDTO: Decodable, Sendable {
     let hostName: String?
     let protocolVersion: Int
     let minClientProtocolVersion: Int
     let hostVersion: String
     let capabilities: [String]
-    let releaseTracks: ReleaseTracksDTO
-    let dynamicModules: [DynamicModuleDTO]
-    let agentSetupPromptVersion: String?
+    let dynamicModules: [DynamicModuleDTO]?
     let mainSessionId: String
-    let permissionMode: String
+    let sessions: [ChatSessionDTO]?
     let activeModels: [String]
     let utilityModel: UtilityModelConfigDTO?
+    let runtime: RuntimeConfigViewDTO?
+    let decision: DecisionModelConfigDTO?
+    let magpie: MagpieBridgeStatusDTO?
+    let modelCatalog: ModelCatalogSnapshotDTO?
+    let usageSummary: UsageSummaryDTO?
+    let usageDashboard: FullUsageDashboardDTO?
     let workbench: WorkbenchSnapshotDTO
     let pendingPermissions: [PendingPermissionDTO]
     let pendingQuestionnaires: [PendingQuestionnaireDTO]
-    let cursorSeq: Int
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        stewardName = (try? c.decodeIfPresent(String.self, forKey: .stewardName)) ?? "Sunny"
-        hostName = try? c.decodeIfPresent(String.self, forKey: .hostName)
-        protocolVersion = (try? c.decodeIfPresent(Int.self, forKey: .protocolVersion)) ?? 1
-        minClientProtocolVersion = (try? c.decodeIfPresent(Int.self, forKey: .minClientProtocolVersion)) ?? 1
-        hostVersion = (try? c.decodeIfPresent(String.self, forKey: .hostVersion)) ?? "0.2.0"
-        capabilities = (try? c.decodeIfPresent([String].self, forKey: .capabilities)) ?? []
-        releaseTracks = (try? c.decodeIfPresent(ReleaseTracksDTO.self, forKey: .releaseTracks)) ?? ReleaseTracksDTO()
-        dynamicModules = (try? c.decodeIfPresent([DynamicModuleDTO].self, forKey: .dynamicModules)) ?? []
-        agentSetupPromptVersion = try? c.decodeIfPresent(String.self, forKey: .agentSetupPromptVersion)
-        mainSessionId = (try? c.decodeIfPresent(String.self, forKey: .mainSessionId)) ?? "sunny_main"
-        permissionMode = (try? c.decodeIfPresent(String.self, forKey: .permissionMode)) ?? "default"
-        activeModels = (try? c.decodeIfPresent([String].self, forKey: .activeModels)) ?? []
-        utilityModel = try? c.decodeIfPresent(UtilityModelConfigDTO.self, forKey: .utilityModel)
-        workbench = (try? c.decodeIfPresent(WorkbenchSnapshotDTO.self, forKey: .workbench))
-            ?? WorkbenchSnapshotDTO(inProgressSpaces: [], inactiveSpaces: [], asOfSeq: 0)
-        pendingPermissions = (try? c.decodeIfPresent([PendingPermissionDTO].self, forKey: .pendingPermissions)) ?? []
-        pendingQuestionnaires = (try? c.decodeIfPresent([PendingQuestionnaireDTO].self, forKey: .pendingQuestionnaires)) ?? []
-        cursorSeq = (try? c.decodeIfPresent(Int.self, forKey: .cursorSeq)) ?? 0
-    }
+    let serverEpoch: String?
+    let cursorSeq: Int64
 }
 
 struct HostRoutesResponseDTO: Codable, Sendable {

@@ -12,6 +12,7 @@ struct VoiceInputSheet: View {
         VStack {
             Spacer(minLength: 0)
             VoiceDotWaveCapsuleView(
+                triggerOrigin: .composerVoice,
                 onInsertText: { text in
                     onInsertText(text)
                 },

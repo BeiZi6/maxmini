@@ -405,7 +405,7 @@ struct OrbitalPairingView: View {
                     .opacity(0.01)
                     .frame(height: 44)
                     .onChange(of: shortCodeDigits) { oldVal, newVal in
-                        let filtered = String(newVal.filter(\.isNumber).prefix(6))
+                        let filtered = String(newVal.filter { $0.isASCII && $0.isNumber }.prefix(6))
                         if filtered != shortCodeDigits {
                             shortCodeDigits = filtered
                         }
@@ -640,7 +640,7 @@ struct OrbitalPairingView: View {
             if ok {
                 finishPairingSuccess()
             } else {
-                withAnimation(MotionTokens.snappySpring) {
+                withAnimation(MotionTokens.resolve(MotionTokens.snappySpring, reduceMotion: reduceMotion)) {
                     isDocking = false
                     dockingProgress = 0.0
                 }
@@ -656,9 +656,10 @@ struct OrbitalPairingView: View {
         marqueeToken &+= 1
         marqueeOrigin = MarqueeTriggerOrigin(uv: SIMD2<Float>(0.86, 0.92), token: marqueeToken)
 
-        let candidateURL = displayHosts.first?.baseURL
-            ?? URL(string: manualLanAddress.trimmingCharacters(in: .whitespacesAndNewlines))
-            ?? URL(string: store.lanHostInput.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !isDocking, !store.isConnecting else { return }
+        let candidateURL = MaxminiPairingLink.lanURL(manualLanAddress)
+            ?? displayHosts.first?.baseURL
+            ?? MaxminiPairingLink.lanURL(store.lanHostInput)
 
         guard let hostURL = candidateURL else {
             errorNote = "请先等待局域网发现宿主机，或在下方填写局域网 IP"
@@ -667,7 +668,7 @@ struct OrbitalPairingView: View {
         }
 
         dockingHostName = displayHosts.first?.name ?? "宿主机"
-        withAnimation(MotionTokens.orbitalMerge) {
+        withAnimation(MotionTokens.resolve(MotionTokens.orbitalMerge, reduceMotion: reduceMotion)) {
             isDocking = true
             dockingProgress = 1.0
         }
@@ -678,7 +679,7 @@ struct OrbitalPairingView: View {
             if res.ok {
                 finishPairingSuccess()
             } else {
-                withAnimation(MotionTokens.snappySpring) {
+                withAnimation(MotionTokens.resolve(MotionTokens.snappySpring, reduceMotion: reduceMotion)) {
                     isDocking = false
                     dockingProgress = 0.0
                     shortCodeDigits = ""
@@ -696,9 +697,9 @@ struct OrbitalPairingView: View {
             SunnyHaptics.gentleWarning()
             return
         }
-        dockingHostName = link.hostName ?? link.hostDeviceId
+        dockingHostName = link.hostDeviceId
         SunnyHaptics.orbitalGravityDock()
-        withAnimation(MotionTokens.orbitalMerge) {
+        withAnimation(MotionTokens.resolve(MotionTokens.orbitalMerge, reduceMotion: reduceMotion)) {
             isDocking = true
             dockingProgress = 1.0
         }
@@ -707,11 +708,11 @@ struct OrbitalPairingView: View {
             if ok {
                 finishPairingSuccess()
             } else {
-                withAnimation(MotionTokens.snappySpring) {
+                withAnimation(MotionTokens.resolve(MotionTokens.snappySpring, reduceMotion: reduceMotion)) {
                     isDocking = false
                     dockingProgress = 0.0
                 }
-                errorNote = "配对成功但宿主机当前暂不可达"
+                errorNote = "尚未完成配对，请检查宿主机连接后重试"
                 SunnyHaptics.gentleWarning()
             }
         }
@@ -719,19 +720,17 @@ struct OrbitalPairingView: View {
 
     private func connectManualLan() {
         let trimmed = manualLanAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = trimmed.hasPrefix("http") ? trimmed : "http://\(trimmed)"
-        guard let url = URL(string: normalized) else {
+        guard let url = MaxminiPairingLink.lanURL(trimmed) else {
             errorNote = "地址格式无效"
             SunnyHaptics.gentleWarning()
             return
         }
         Task {
-            store.lanHostInput = normalized
             let ok = await store.connectAndSync(verifyLanURL: url)
             if ok {
                 finishPairingSuccess()
             } else {
-                errorNote = "无法连接到 \(normalized)"
+                errorNote = "无法连接到 \(url.absoluteString)"
                 SunnyHaptics.gentleWarning()
             }
         }

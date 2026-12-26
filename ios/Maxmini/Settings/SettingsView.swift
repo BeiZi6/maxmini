@@ -9,6 +9,7 @@ struct SettingsView: View {
     @State private var sideStoreStatus: String = ""
     @State private var checkingSideStore: Bool = false
     @State private var confirmUnpair: Bool = false
+    @State private var choosingRole: ModelRole?
 
     private static let sideStoreSourceURLString =
         "https://raw.githubusercontent.com/BeiZi6/maxmini/main/sidestore/sidestore-source.json"
@@ -127,24 +128,23 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings.row.pairing")
 
-                    Button {
-                        SunnyHaptics.crystallineTick()
-                        store.showModelPickerSheet = true
-                    } label: {
-                        HStack {
-                            Label("主对话模型", systemImage: "cpu")
-                                .foregroundStyle(Theme.Text.primary)
-                            Spacer()
-                            Text(store.activeModelShortName)
-                                .font(.footnote)
-                                .foregroundStyle(Theme.Text.secondary)
-                                .lineLimit(1)
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(Theme.Text.tertiary)
+                    ForEach(ModelRole.allCases) { role in
+                        let ref = store.modelCatalog?.roleBindings.ref(for: role) ?? ""
+                        let name = store.modelCatalog?.models.first(where: { $0.ref == ref })?.displayName ?? ref
+                        Button {
+                            SunnyHaptics.crystallineTick()
+                            choosingRole = role
+                        } label: {
+                            HStack {
+                                Label(role.label, systemImage: "cpu").foregroundStyle(Theme.Text.primary)
+                                Spacer()
+                                Text(name.isEmpty ? "未配置" : name).font(.footnote).foregroundStyle(Theme.Text.secondary).lineLimit(1)
+                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Theme.Text.tertiary)
+                            }
                         }
+                        .accessibilityIdentifier("settings.row.\(role.rawValue)Model")
                     }
-                    .accessibilityIdentifier("settings.row.primaryModel")
+                    .sheet(item: $choosingRole) { role in ModelPickerSheet(role: role).environment(store) }
 
                     NavigationLink {
                         ChannelStatusView()

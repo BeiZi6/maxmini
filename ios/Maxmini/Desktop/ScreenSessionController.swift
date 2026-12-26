@@ -259,12 +259,9 @@ final class ScreenSessionController {
                 availableWindows = list.windows
             }
         case "pong":
-            if let t = obj["t"] as? Int64 {
+            if let t = WireNumber.integer(obj["t"]), t >= 0 {
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
                 rttMs = max(0, nowMs - t)
-            } else if let t = obj["t"] as? Int {
-                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                rttMs = max(0, nowMs - Int64(t))
             }
         case "webrtc_answer":
             if let ans = try? JSONDecoder().decode(ScreenWebRTCAnswerDTO.self, from: data) {
@@ -453,17 +450,8 @@ final class ScreenSessionController {
         guard let ws = wsTask,
               let data = try? JSONSerialization.data(withJSONObject: dict),
               let str = String(data: data, encoding: .utf8) else {
-            // Offline preview loopback feedback
+            // Never acknowledge a remote input before the host confirms it.
             if let seq = dict["seq"] as? Int {
-                let ack = ScreenInputAckDTO(
-                    type: "input_ack",
-                    seq: seq,
-                    ok: true,
-                    dropped: nil,
-                    currentEpochId: boundStore?.screenStatus.epochId ?? frameEpochId
-                )
-                lastInputAck = ack
-                boundStore?.lastInputAck = ack
                 pendingDiscreteAcks.removeValue(forKey: seq)
                 inFlightCoalesceableSeqs.remove(seq)
             }

@@ -295,13 +295,13 @@ struct TokenUsageTabView: View {
         return Theme.Status.failed
     }
 
-    private func formatCompact(_ n: Int) -> String {
+    private func formatCompact(_ n: Int64) -> String {
         if n >= 1_000_000 { return String(format: "%.2fM", Double(n) / 1_000_000.0) }
         if n >= 1_000 { return String(format: "%.1fk", Double(n) / 1_000.0) }
         return "\(n)"
     }
 
-    private func formatResetCountdown(_ sec: Int) -> String {
+    private func formatResetCountdown(_ sec: Int64) -> String {
         let d = sec / 86400
         let h = (sec % 86400) / 3600
         let m = (sec % 3600) / 60

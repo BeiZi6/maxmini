@@ -71,6 +71,59 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
         capture("07-chat-voice-capsule-dark")
     }
 
+    private func launchTurn(_ scenario: String) -> XCUIApplication {
+        let app = launchAuditApp(extraArgs: ["--ui-audit-tab", "sunny", "--ui-audit-stop", scenario])
+        XCTAssertTrue(app.buttons["chat.composer.send"].waitForExistence(timeout: 8))
+        if scenario != "queued" {
+            let stop = app.buttons["chat.composer.stopGeneration"]
+            XCTAssertTrue(stop.waitForExistence(timeout: 8))
+            XCTAssertEqual(stop.label, "停止生成")
+            XCTAssertTrue(app.staticTexts["未提交片段"].exists)
+            stop.tap()
+        }
+        return app
+    }
+
+    func testQueueAndAcceptedStopAreNotTerminal() {
+        let queued = launchTurn("queued")
+        XCTAssertFalse(queued.buttons["chat.composer.stopGeneration"].exists)
+        queued.terminate()
+        let app = launchTurn("accepted")
+        let stop = app.buttons["chat.composer.stopGeneration"]
+        XCTAssertTrue(stop.wait(for: \.label, toEqual: "正在停止生成…", timeout: 4))
+        XCTAssertFalse(stop.isEnabled)
+        XCTAssertTrue(app.staticTexts["未提交片段"].exists)
+    }
+
+    func testDiscardRemovesOnlyTheUncommittedSegment() {
+        let app = launchTurn("discard")
+        XCTAssertTrue(app.staticTexts["未提交片段"].waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["本轮新回复"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["已提交片段"].exists)
+        XCTAssertTrue(app.buttons["chat.composer.stopGeneration"].exists)
+    }
+
+    func testCancelledTerminalAndLateConflictDoNotStopSuccessor() {
+        let cancelled = launchTurn("cancelled")
+        XCTAssertTrue(cancelled.buttons["chat.composer.stopGeneration"].waitForNonExistence(timeout: 4))
+        XCTAssertFalse(cancelled.staticTexts["未提交片段"].exists)
+        XCTAssertTrue(cancelled.staticTexts["已提交片段"].exists)
+        cancelled.terminate()
+        let app = launchTurn("successor")
+        XCTAssertTrue(app.staticTexts["后续回复"].waitForExistence(timeout: 4))
+        let stop = app.buttons["chat.composer.stopGeneration"]
+        XCTAssertTrue(stop.isEnabled)
+        XCTAssertEqual(stop.label, "停止生成")
+    }
+
+    func testExpiredStopDoesNotClaimCancellation() {
+        let app = launchTurn("expired")
+        let stop = app.buttons["chat.composer.stopGeneration"]
+        XCTAssertTrue(stop.wait(for: \.label, toEqual: "等待本轮结束…", timeout: 4))
+        XCTAssertFalse(stop.isEnabled)
+        XCTAssertTrue(app.staticTexts["未提交片段"].exists)
+    }
+
     func test04_FixedHeightStewardStatusCardFrontAndBack() {
         let app = launchAuditApp(extraArgs: ["--ui-audit-tab", "sunny", "--ui-audit-open-status", "--ui-audit-appearance", "dark"])
         XCTAssertTrue(app.buttons["steward.status.flipToDetails"].waitForExistence(timeout: 8))
