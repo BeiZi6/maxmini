@@ -1,7 +1,7 @@
 /**
  * Zero-dependency LAN Discovery broadcaster (mDNS / Bonjour `_maxmini._tcp.local.`).
  * Allows iOS 26 NWBrowser(.bonjour(type: "_maxmini._tcp", domain: nil)) to discover
- * running Maxmini hosts on the local network as floating orbs during Orbital Pairing.
+ * running Sunny hosts on the local network as floating orbs during Orbital Pairing.
  * Fails gracefully if multicast bind is unavailable (e.g. restricted sandbox/CI).
  */
 
@@ -24,18 +24,113 @@ export interface LanDiscoveryOptions {
   protocolVersion?: number;
 }
 
-export function detectLanIpv4Addresses(): string[] {
-  const ifaces = os.networkInterfaces();
-  const ips: string[] = [];
-  for (const entries of Object.values(ifaces)) {
+const PHYSICAL_IFACE_PATTERN =
+  /(?:^|\b)(?:wlan|wi-?fi|wireless|ethernet|eth\d*|en\d+|enp\d+|wlp\d+|以太网|无线局域网)/i;
+
+const VIRTUAL_IFACE_PATTERN =
+  /(?:tailscale|wireguard|\bwg\d*|wintun|utun\d*|tun\d*|tap\d*|vpn|clash|mihomo|sing-?box|meta|zerotier|hamachi|vethernet|hyper-?v|wsl|docker|vbox|virtualbox|vmware|virtual|bridge|br-\w+|npcap|loopback|teredo|isatap)/i;
+
+function isLinkLocalIpv4(ip: string): boolean {
+  return ip.startsWith("169.254.");
+}
+
+function isCgnatIpv4(ip: string): boolean {
+  const parts = ip.split(".").map(Number);
+  return parts.length === 4 && parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127;
+}
+
+function isRfc1918Priority(ip: string): number {
+  const parts = ip.split(".").map(Number);
+  if (parts.length !== 4) return 0;
+  if (parts[0] === 192 && parts[1] === 168) return 35;
+  if (parts[0] === 172 && parts[1]! >= 16 && parts[1]! <= 31) return 22;
+  if (parts[0] === 10) return 12;
+  return 0;
+}
+
+function hasRealMac(mac: string | undefined): boolean {
+  if (!mac) return false;
+  const clean = mac.trim().toLowerCase();
+  return clean.length > 0 && clean !== "00:00:00:00:00:00";
+}
+
+function isPointToPointMask(netmask: string | undefined, cidr: string | null | undefined): boolean {
+  if (cidr && cidr.endsWith("/32")) return true;
+  if (netmask) {
+    const parts = netmask.split(".");
+    if (parts.length === 4 && parts.every((p) => Number(p) === 255)) return true;
+  }
+  return false;
+}
+
+function scoreLanIpv4Candidate(ifaceName: string, info: os.NetworkInterfaceInfo): number {
+  let score = 0;
+  if (PHYSICAL_IFACE_PATTERN.test(ifaceName)) score += 60;
+  if (VIRTUAL_IFACE_PATTERN.test(ifaceName)) score -= 85;
+
+  if (hasRealMac(info.mac)) {
+    score += 40;
+  } else {
+    score -= 35;
+  }
+
+  if (isPointToPointMask(info.netmask, info.cidr)) {
+    score -= 60;
+  } else {
+    score += 25;
+  }
+
+  score += isRfc1918Priority(info.address);
+  if (isCgnatIpv4(info.address)) score -= 50;
+  if (isLinkLocalIpv4(info.address)) score -= 120;
+  return score;
+}
+
+/**
+ * Returns non-loopback IPv4 addresses ranked so real physical LAN interfaces
+ * (Wi-Fi / Ethernet, e.g. 192.168.x.x/24 with real MAC) always precede virtual
+ * TUN/VPN/Tailscale/Hyper-V adapters (e.g. /32 zero-MAC or 169.254.x.x APIPA).
+ */
+export function detectLanIpv4Addresses(
+  ifaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces()
+): string[] {
+  const routable: Array<{ address: string; score: number; order: number }> = [];
+  const linkLocal: Array<{ address: string; score: number; order: number }> = [];
+  const seen = new Set<string>();
+  let order = 0;
+
+  for (const [ifaceName, entries] of Object.entries(ifaces)) {
     if (!entries) continue;
     for (const info of entries) {
-      if (info.family === "IPv4" && !info.internal && info.address) {
-        ips.push(info.address);
+      const isV4 = info.family === "IPv4" || (info.family as unknown) === 4;
+      if (!isV4 || info.internal || !info.address) continue;
+      if (info.address === "0.0.0.0" || info.address.startsWith("127.")) continue;
+      if (seen.has(info.address)) continue;
+      seen.add(info.address);
+      const candidate = {
+        address: info.address,
+        score: scoreLanIpv4Candidate(ifaceName, info),
+        order: order++,
+      };
+      if (isLinkLocalIpv4(info.address)) {
+        linkLocal.push(candidate);
+      } else {
+        routable.push(candidate);
       }
     }
   }
-  return ips;
+
+  const sortByRank = (
+    a: { score: number; order: number },
+    b: { score: number; order: number }
+  ) => b.score - a.score || a.order - b.order;
+
+  if (routable.length > 0) {
+    routable.sort(sortByRank);
+    return routable.map((c) => c.address);
+  }
+  linkLocal.sort(sortByRank);
+  return linkLocal.map((c) => c.address);
 }
 
 function encodeDnsName(name: string): Buffer {
@@ -88,14 +183,18 @@ export function buildMdnsAnnouncementPacket(opts: {
   srvHeader.writeUInt16BE(opts.port, 4);
   const srvRdata = Buffer.concat([srvHeader, encodeDnsName(opts.hostFqdn)]);
 
-  const txtRdata = encodeTxtRdata([
+  const txtEntries = [
     `id=${opts.deviceId}`,
     `name=${opts.instanceName}`,
     `ver=${opts.hostVersion}`,
     `proto=${opts.protocolVersion}`,
     `port=${opts.port}`,
     `pairing=1`,
-  ]);
+  ];
+  if (opts.ipv4 && opts.ipv4 !== "127.0.0.1" && opts.ipv4 !== "0.0.0.0") {
+    txtEntries.push(`ip=${opts.ipv4}`);
+  }
+  const txtRdata = encodeTxtRdata(txtEntries);
 
   const octets = opts.ipv4.split(".").map((n) => Number(n) & 0xff);
   const aRdata = Buffer.from(octets.length === 4 ? octets : [127, 0, 0, 1]);
@@ -125,7 +224,7 @@ export class MaxminiLanDiscoveryBroadcaster {
 
   constructor(options: LanDiscoveryOptions) {
     this.opts = {
-      hostName: options.hostName.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 40) || "Maxmini-Host",
+      hostName: options.hostName.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 40) || "Sunny-Host",
       deviceId: options.deviceId,
       port: options.port,
       hostVersion: options.hostVersion ?? MAXMINI_HOST_VERSION,
@@ -143,21 +242,40 @@ export class MaxminiLanDiscoveryBroadcaster {
       try {
         const sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
         this.socket = sock;
+        const lowerHost = this.opts.hostName.toLowerCase();
         sock.on("error", () => {
           this.active = false;
           resolve(false);
         });
         sock.on("message", (msg) => {
-          // Respond to any query referencing _maxmini._tcp
-          if (msg.includes(Buffer.from("_maxmini"))) {
+          // Respond to any mDNS query referencing _maxmini._tcp, dns-sd browse, or our .local hostname
+          const text = msg.toString("latin1").toLowerCase();
+          if (text.includes("_maxmini") || text.includes("_services") || text.includes(lowerHost)) {
             this.announce();
           }
         });
         sock.bind(MDNS_PORT, () => {
           try {
-            sock.addMembership(MDNS_ADDR);
+            sock.setMulticastTTL(255);
           } catch {
-            // Multicast membership may fail on restricted interfaces; sending still works.
+            // Ignore on restricted platforms
+          }
+          const lanIps = detectLanIpv4Addresses();
+          let joinedAny = false;
+          for (const ip of lanIps) {
+            try {
+              sock.addMembership(MDNS_ADDR, ip);
+              joinedAny = true;
+            } catch {
+              // Interface may not support multicast
+            }
+          }
+          if (!joinedAny) {
+            try {
+              sock.addMembership(MDNS_ADDR);
+            } catch {
+              // Multicast membership may fail on restricted interfaces; sending still works.
+            }
           }
           this.active = true;
           this.announce();
@@ -185,6 +303,13 @@ export class MaxminiLanDiscoveryBroadcaster {
       protocolVersion: this.opts.protocolVersion,
     });
     try {
+      if (ipv4 !== "127.0.0.1") {
+        try {
+          this.socket.setMulticastInterface(ipv4);
+        } catch {
+          // Fall back to default multicast route
+        }
+      }
       this.socket.send(packet, 0, packet.length, MDNS_PORT, MDNS_ADDR);
     } catch {
       // Ignore transient network send errors

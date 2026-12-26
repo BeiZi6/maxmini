@@ -86,3 +86,27 @@ func TestSupervisorStartGracefulStopAndJobContainment(t *testing.T) {
 	}
 	_ = ln2.Close()
 }
+
+func TestSupervisorDefaultLanBindMapsControlOriginToLoopback(t *testing.T) {
+	base := t.TempDir()
+	sup, err := New(Config{
+		BaseDir: base,
+		DataDir: filepath.Join(base, "data"),
+		Port:    19788,
+	})
+	if err != nil {
+		t.Fatalf("New supervisor: %v", err)
+	}
+	if sup.BindHost() != "0.0.0.0" {
+		t.Fatalf("expected default BindHost '0.0.0.0', got %q", sup.BindHost())
+	}
+	if sup.Origin() != "http://127.0.0.1:19788" {
+		t.Fatalf("expected local control Origin 'http://127.0.0.1:19788', got %q", sup.Origin())
+	}
+	if got := localClientHost("::"); got != "127.0.0.1" {
+		t.Fatalf("expected wildcard IPv6 to map to 127.0.0.1, got %q", got)
+	}
+	if got := localClientHost("192.168.0.115"); got != "192.168.0.115" {
+		t.Fatalf("expected explicit IPv4 to stay unchanged, got %q", got)
+	}
+}

@@ -12,6 +12,7 @@ import {
 } from "../../../protocol/types.js";
 import {
   buildMdnsAnnouncementPacket,
+  detectLanIpv4Addresses,
   getAgentSetupPrompt,
   HostConfigSecretError,
   HostIsolationError,
@@ -285,11 +286,87 @@ describe("M2.5 Decoupled Updates, Dynamic Modules, Short-Code Redeem & mDNS", ()
       });
       assert.ok(packet.includes(Buffer.from("_maxmini")));
       assert.ok(packet.includes(Buffer.from("ver=" + MAXMINI_HOST_VERSION)));
+      assert.ok(packet.includes(Buffer.from("ip=192.168.1.42")));
+      assert.ok(packet.includes(Buffer.from([192, 168, 1, 42])));
+
+      const healthAliasRes = await fetch(`${listening.origin}/api/v1/health`);
+      assert.equal(healthAliasRes.status, 200);
+      const healthAlias = (await healthAliasRes.json()) as { ok: boolean; service: string };
+      assert.equal(healthAlias.ok, true);
+      assert.equal(healthAlias.service, "maxmini-host");
     } finally {
       await server.close();
       outlet.dispose();
       hostStore.close();
       bridge.close();
     }
+  });
+
+  it("detectLanIpv4Addresses prioritizes physical WLAN/Ethernet over virtual TUN/Tailscale/WSL adapters", () => {
+    const mask = (...octets: number[]) => octets.join(".");
+    const mockIfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = {
+      windows: [
+        {
+          address: "10.77.0.2",
+          netmask: mask(255, 255, 255, 255),
+          family: "IPv4",
+          mac: "00:00:00:00:00:00",
+          internal: false,
+          cidr: "10.77.0.2/32",
+        },
+      ],
+      Tailscale: [
+        {
+          address: "169.254.83.107",
+          netmask: mask(255, 255, 0, 0),
+          family: "IPv4",
+          mac: "00:00:00:00:00:00",
+          internal: false,
+          cidr: "169.254.83.107/16",
+        },
+        {
+          address: "100.88.1.2",
+          netmask: mask(255, 192, 0, 0),
+          family: "IPv4",
+          mac: "00:00:00:00:00:00",
+          internal: false,
+          cidr: "100.88.1.2/10",
+        },
+      ],
+      "vEthernet (WSL)": [
+        {
+          address: "172.24.16.1",
+          netmask: mask(255, 255, 240, 0),
+          family: "IPv4",
+          mac: "00:15:5d:aa:bb:cc",
+          internal: false,
+          cidr: "172.24.16.1/20",
+        },
+      ],
+      WLAN: [
+        {
+          address: "192.168.0.115",
+          netmask: mask(255, 255, 255, 0),
+          family: "IPv4",
+          mac: "d4:d8:53:ff:45:60",
+          internal: false,
+          cidr: "192.168.0.115/24",
+        },
+      ],
+      "Loopback Pseudo-Interface 1": [
+        {
+          address: "127.0.0.1",
+          netmask: mask(255, 0, 0, 0),
+          family: "IPv4",
+          mac: "00:00:00:00:00:00",
+          internal: true,
+          cidr: "127.0.0.1/8",
+        },
+      ],
+    };
+    const ranked = detectLanIpv4Addresses(mockIfaces);
+    assert.equal(ranked[0], "192.168.0.115");
+    assert.equal(ranked.includes("169.254.83.107"), false);
+    assert.equal(ranked.includes("127.0.0.1"), false);
   });
 });

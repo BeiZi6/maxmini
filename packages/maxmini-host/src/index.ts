@@ -8,7 +8,7 @@ import path from "node:path";
 import { mintPairingBundle, resolveIsolatedDataDir, runSetup } from "./cli-commands.js";
 import { MaxminiHostStore } from "./db/host-store.js";
 import { MaxminiHostServer } from "./http-ws-router.js";
-import { MaxminiLanDiscoveryBroadcaster } from "./lan-discovery.js";
+import { detectLanIpv4Addresses, MaxminiLanDiscoveryBroadcaster } from "./lan-discovery.js";
 import { MaxminiRealtimeOutlet } from "./realtime-outlet.js";
 import { MaxminiRelayAgent, type RelayEndpointConfig } from "./relay-agent.js";
 import { LocalBunnyRuntimeBridge } from "./runtime-bridge.js";
@@ -147,9 +147,10 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
     await relayAgent.start();
   }
 
+  const isLoopbackOnly = listening.host === "127.0.0.1" || listening.host === "::1" || listening.host === "localhost";
   const lanEnabled = options.enableLanDiscovery ?? Boolean(hostStore.getHostConfigValue<boolean>("lanDiscovery") ?? true);
   let lanDiscovery: MaxminiLanDiscoveryBroadcaster | null = null;
-  if (lanEnabled) {
+  if (lanEnabled && !isLoopbackOnly) {
     lanDiscovery = new MaxminiLanDiscoveryBroadcaster({
       hostName: setupRes.hostName,
       deviceId,
@@ -158,11 +159,15 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
     await lanDiscovery.start();
   }
 
+  const resolvedLanIp =
+    listening.host === "0.0.0.0" || listening.host === "::"
+      ? (detectLanIpv4Addresses()[0] ?? "127.0.0.1")
+      : listening.host;
   const bundle = mintPairingBundle(hostStore, {
     hostName: setupRes.hostName,
     primaryRelayOrigin: primaryRelay,
     backupRelayOrigin: backupRelay,
-    lanAddress: `${listening.host === "0.0.0.0" ? "127.0.0.1" : listening.host}:${listening.port}`,
+    lanAddress: `${resolvedLanIp}:${listening.port}`,
   });
 
   console.log(`[maxmini-host] listening on ${listening.origin} (steward=Sunny, version=${setupRes.hostVersion}, dataDir=${dataDir})`);
@@ -204,7 +209,7 @@ if (isMain) {
   const portRaw = parseArg("--port");
   await startHostDaemon({
     dataDir: parseArg("--data-dir") ?? path.join(os.tmpdir(), "maxmini-host-isolated"),
-    host: parseArg("--host") ?? "127.0.0.1",
+    host: parseArg("--host") ?? "0.0.0.0",
     port: portRaw ? Number(portRaw) : 18788,
     primaryRelay: parseArg("--relay-primary"),
     backupRelay: parseArg("--relay-backup"),

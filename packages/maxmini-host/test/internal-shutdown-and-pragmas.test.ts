@@ -7,6 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { MaxminiHostStore } from "../src/db/host-store.js";
 import { MaxminiHostServer } from "../src/http-ws-router.js";
+import { detectLanIpv4Addresses } from "../src/lan-discovery.js";
 import { MaxminiRealtimeOutlet } from "../src/realtime-outlet.js";
 import { LocalBunnyRuntimeBridge } from "../src/runtime-bridge.js";
 import { WorkbenchProjector } from "../src/workbench-projector.js";
@@ -221,6 +222,67 @@ test("CLI daemon gracefully exits on stdin EOF when --shutdown-on-stdin-eof is s
     if (child.exitCode === null) {
       child.kill("SIGKILL");
     }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("0.0.0.0 LAN bind serves /healthz & /api/v1/health on LAN IPv4 while rejecting non-loopback POST /internal/shutdown", async () => {
+  const lanIp = detectLanIpv4Addresses()[0];
+  if (!lanIp) {
+    return;
+  }
+  const dir = makeTempDir("maxmini-lan-shutdown-guard-");
+  const token = "lan-shutdown-guard-test-token-32bytes";
+  let shutdownCalled = 0;
+  const bridge = new LocalBunnyRuntimeBridge({ bunnyDataDir: path.join(dir, "bunny") });
+  const hostStore = new MaxminiHostStore(path.join(dir, "host"));
+  const projector = new WorkbenchProjector(bridge, hostStore);
+  const outlet = new MaxminiRealtimeOutlet(hostStore);
+  const server = new MaxminiHostServer({
+    host: "0.0.0.0",
+    port: 0,
+    bridge,
+    hostStore,
+    projector,
+    outlet,
+    internalShutdownToken: token,
+    onShutdownRequested: () => {
+      shutdownCalled += 1;
+    },
+  });
+  try {
+    const { port } = await server.listen();
+    const lanOrigin = `http://${lanIp}:${port}`;
+    const loopbackOrigin = `http://127.0.0.1:${port}`;
+
+    const lanHealth = await fetch(`${lanOrigin}/healthz`);
+    assert.equal(lanHealth.status, 200);
+    const healthBody = (await lanHealth.json()) as { ok: boolean; lanAddress: string };
+    assert.equal(healthBody.ok, true);
+    assert.equal(healthBody.lanAddress, `${lanIp}:${port}`);
+
+    const lanHealthAlias = await fetch(`${lanOrigin}/api/v1/health`);
+    assert.equal(lanHealthAlias.status, 200);
+
+    // Even with the exact valid internal token, calling /internal/shutdown via non-loopback LAN IP MUST be 403
+    const lanShutdown = await httpPost(lanOrigin, "/internal/shutdown", {
+      "X-Maxmini-Internal-Token": token,
+    });
+    assert.equal(lanShutdown.status, 403);
+    assert.equal(shutdownCalled, 0);
+
+    // Calling from loopback with valid token succeeds with 200
+    const loopbackShutdown = await httpPost(loopbackOrigin, "/internal/shutdown", {
+      "X-Maxmini-Internal-Token": token,
+    });
+    assert.equal(loopbackShutdown.status, 200);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(shutdownCalled, 1);
+  } finally {
+    await server.close();
+    outlet.dispose();
+    hostStore.close();
+    bridge.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

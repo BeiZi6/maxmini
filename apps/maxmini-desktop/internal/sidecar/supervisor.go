@@ -78,7 +78,7 @@ func New(cfg Config) (*Supervisor, error) {
 	}
 	cfg.DataDir = cleanData
 	if cfg.Host == "" {
-		cfg.Host = "127.0.0.1"
+		cfg.Host = "0.0.0.0"
 	}
 	if cfg.Port <= 0 {
 		cfg.Port = 18788
@@ -101,8 +101,24 @@ func New(cfg Config) (*Supervisor, error) {
 	}, nil
 }
 
+func localClientHost(bindHost string) string {
+	h := strings.TrimSpace(bindHost)
+	switch h {
+	case "", "0.0.0.0", "::", "[::]":
+		return "127.0.0.1"
+	}
+	if strings.Contains(h, ":") && !strings.HasPrefix(h, "[") {
+		return "[" + h + "]"
+	}
+	return h
+}
+
+func (s *Supervisor) BindHost() string {
+	return s.cfg.Host
+}
+
 func (s *Supervisor) Origin() string {
-	return fmt.Sprintf("http://%s:%d", s.cfg.Host, s.cfg.Port)
+	return fmt.Sprintf("http://%s:%d", localClientHost(s.cfg.Host), s.cfg.Port)
 }
 
 func (s *Supervisor) DataDir() string {

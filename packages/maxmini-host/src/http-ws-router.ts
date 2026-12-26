@@ -637,7 +637,7 @@ export class MaxminiHostServer {
         return;
       }
 
-      if (method === "GET" && pathname === "/healthz") {
+      if (method === "GET" && (pathname === "/healthz" || pathname === "/api/v1/health")) {
         const rtView = this.agentRuntime.getConfigView();
         const searchView = this.searchRegistry.getConfigView();
         this.sendJson(res, 200, {
@@ -847,6 +847,8 @@ export class MaxminiHostServer {
           fallbackChannels: this.outlet.listChannels().filter((c) => c !== "ios_stream"),
           ...this.getProtocolMeta(),
           routes: {
+            health: "/healthz",
+            healthAlias: "/api/v1/health",
             bootstrap: "/api/v1/bunny/bootstrap",
             hostVersion: "/api/v1/host/version",
             setupPrompt: "/api/v1/host/setup-prompt",

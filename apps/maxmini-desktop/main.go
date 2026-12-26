@@ -26,7 +26,8 @@ func main() {
 	minimized := flag.Bool("minimized", false, "Start collapsed to system tray without opening a window")
 	dataDirFlag := flag.String("data-dir", "", "Isolated Sunny data directory (must never be inside .minimax)")
 	baseDirFlag := flag.String("base-dir", "", "Isolated Sunny base directory")
-	hostPort := flag.Int("port", 18788, "Loopback port for maxmini-host")
+	hostBind := flag.String("host", "0.0.0.0", "Bind address for maxmini-host (0.0.0.0 allows LAN pairing)")
+	hostPort := flag.Int("port", 18788, "Listen port for maxmini-host")
 	screenPort := flag.Int("screen-port", 18789, "Loopback port for embedded M3 maxmini-screen")
 	manifestURL := flag.String("manifest-url", "", "Override host-manifest.json URL")
 	updatedFrom := flag.String("updated-from", "", "Previous version when relaunched after Layer 2 self-update")
@@ -102,7 +103,7 @@ func main() {
 	sup, err := sidecar.New(sidecar.Config{
 		BaseDir:          baseDir,
 		DataDir:          cleanDataDir,
-		Host:             "127.0.0.1",
+		Host:             *hostBind,
 		Port:             *hostPort,
 		ScreenListenAddr: screenListen,
 		ScreenAuthToken:  embScreen.AuthToken(),

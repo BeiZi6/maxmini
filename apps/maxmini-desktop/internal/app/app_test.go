@@ -299,3 +299,15 @@ func TestChatComposerCtrlVDispatchesNativeMarkdownPaste(t *testing.T) {
 		t.Fatalf("expected lossless plain Markdown fallback %q, got %q", rawMd, a.draftText)
 	}
 }
+
+func TestResolveDisplayLanLabelPrefersRealLanOverLoopbackAndWildcard(t *testing.T) {
+	if got := resolveDisplayLanLabel("192.168.0.115:18788", "127.0.0.1:18788"); got != "LAN Direct · http://192.168.0.115:18788" {
+		t.Fatalf("unexpected LAN label: %q", got)
+	}
+	if got := resolveDisplayLanLabel("127.0.0.1:18788", "192.168.0.115:18788"); got != "LAN Direct · http://192.168.0.115:18788" {
+		t.Fatalf("expected health real LAN IP to override loopback bundle LAN, got %q", got)
+	}
+	if got := resolveDisplayLanLabel("0.0.0.0:18788", ""); got != "LAN Direct · Detecting local network address…" {
+		t.Fatalf("expected wildcard 0.0.0.0 to never be displayed, got %q", got)
+	}
+}

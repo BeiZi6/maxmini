@@ -2,8 +2,9 @@ package app
 
 import (
 	"context"
-	"image/color"
 	"fmt"
+	"image/color"
+	"strings"
 	"time"
 
 	"github.com/BeiZi6/maxmini/apps/maxmini-desktop/internal/qr"
@@ -78,14 +79,7 @@ func (a *App) viewPairingCenter(c *ui.Context, p Palette) {
 							Children(func() {
 								ui.Text(c, code).FontSize(32).Bold().LetterSpacing(2).TextColor(p.Foreground)
 							})
-						lan := a.pairingBundle.LanAddress
-						if lan == "" {
-							lan = a.hostHealth.LanAddress
-						}
-						if lan == "" {
-							lan = "127.0.0.1:18788"
-						}
-						ui.Text(c, "LAN Direct · http://"+lan).FontSize(12).TextColor(p.SecondaryFg)
+						ui.Text(c, resolveDisplayLanLabel(a.pairingBundle.LanAddress, a.hostHealth.LanAddress)).FontSize(12).TextColor(p.SecondaryFg)
 						ui.Row(c).Gap(8).PaddingY(2).Children(func() {
 							if solidPillButton(c, "pair-refresh", "Refresh Code & QR", true, false, p).Clicked() {
 								a.pairRefreshCount++
@@ -219,6 +213,47 @@ func formatDeviceTime(ms int64) string {
 		return "just now"
 	}
 	return time.UnixMilli(ms).Format("2006-01-02 15:04")
+}
+
+func isLoopbackOrWildcardLan(addr string) bool {
+	a := strings.TrimSpace(strings.ToLower(addr))
+	a = strings.TrimPrefix(a, "http://")
+	a = strings.TrimPrefix(a, "https://")
+	return a == "" ||
+		strings.HasPrefix(a, "127.") ||
+		strings.HasPrefix(a, "0.0.0.0") ||
+		strings.HasPrefix(a, "localhost") ||
+		strings.HasPrefix(a, "[::]") ||
+		strings.HasPrefix(a, "[::1]")
+}
+
+func resolveDisplayLanAddress(bundleLan, healthLan string) string {
+	b := strings.TrimSpace(bundleLan)
+	h := strings.TrimSpace(healthLan)
+	if b != "" && !isLoopbackOrWildcardLan(b) {
+		return b
+	}
+	if h != "" && !isLoopbackOrWildcardLan(h) {
+		return h
+	}
+	if b != "" && !strings.HasPrefix(b, "0.0.0.0") {
+		return b
+	}
+	if h != "" && !strings.HasPrefix(h, "0.0.0.0") {
+		return h
+	}
+	return ""
+}
+
+func resolveDisplayLanLabel(bundleLan, healthLan string) string {
+	lan := resolveDisplayLanAddress(bundleLan, healthLan)
+	if lan == "" {
+		return "LAN Direct · Detecting local network address…"
+	}
+	if strings.HasPrefix(lan, "http://") || strings.HasPrefix(lan, "https://") {
+		return "LAN Direct · " + lan
+	}
+	return "LAN Direct · http://" + lan
 }
 
 func fallbackStr(s, def string) string {
