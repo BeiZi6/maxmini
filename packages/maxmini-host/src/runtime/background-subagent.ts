@@ -179,7 +179,7 @@ export class BackgroundSubagentManager {
     const now = this.nowFn();
     const entry = entryFor({
       taskId: `${namespace}_${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`,
-      namespace, ownerSessionId: input.ownerSessionId, title: input.title, status: "running", goalOwner:input.goalOwner,
+      namespace, ownerSessionId: input.ownerSessionId, title: input.title, status: "running", ...(input.goalOwner === undefined ? {} : { goalOwner: input.goalOwner }),
       model: input.model ?? null, writableRoot: input.writableRoot ?? null, ...(input.verification ? { verification: true } : {}),
       maxSteps: command ? 1 : maxSteps, stepsUsed: command ? 1 : 0,
       maxTokens: command ? 0 : maxTokens, tokensUsed: 0, maxOutputChars, ...(timeoutMs === undefined ? {} : { timeoutMs }),
