@@ -10,6 +10,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func sourceName(src hostclient.UsageSourceBreakdown) string {
+	switch src.SourceKind {case "chat":return "主对话"; case "subtask":return "子任务"; case "utility":return "轻量工具";case "decision":return "思考判档"};return src.Label
+}
+
 func formatCompactTokens(n int64) string {
 	if n >= 1_000_000 {
 		return fmt.Sprintf("%.2fM", float64(n)/1_000_000.0)
@@ -104,7 +108,6 @@ func (a *App) viewTopBarUsagePill(c *ui.Context, p Palette) {
 			a.CloseSettings()
 		} else {
 			a.OpenSettings(TabUsage)
-			go a.refreshUsageAsync()
 		}
 	}
 	pill.Children(func() {
@@ -158,7 +161,7 @@ func (a *App) viewFullUsageDashboard(c *ui.Context, p Palette) {
 						for _, w := range []struct{ id, lbl string }{
 							{"today", "今日"},
 							{"week", "本周"},
-							{"days30", "30天"},
+							{"days30", "近 30 天"},
 						} {
 							if pillActionButton(c, "ufw-"+w.id, w.lbl, winKey == w.id, p, nil).Clicked() {
 								a.usageWindow = w.id
@@ -166,16 +169,16 @@ func (a *App) viewFullUsageDashboard(c *ui.Context, p Palette) {
 						}
 					})
 					if pillActionButton(c, "uf-refresh", "刷新", false, p, nil).Clicked() {
-						go a.refreshUsageAsync()
+						go a.refreshUsageAsync(a.activeSessionID)
 					}
 				})
 
 				// Row 1: 4 KPI cards
 				ui.Row(c).FillWidth().Gap(10).Children(func() {
-					a.viewUsageKPICard(c, p, winTitle+"总消耗", formatCompactTokens(activeWin.TotalTokens), fmt.Sprintf("%d 轮 · 今日 %s", activeWin.Turns, formatCompactTokens(dash.Windows.Today.TotalTokens)), p.Foreground)
+					a.viewUsageKPICard(c, p, winTitle+"总消耗", formatCompactTokens(activeWin.TotalTokens), fmt.Sprintf("共 %d 轮对话",activeWin.Turns), p.Foreground)
 					a.viewUsageKPICard(c, p, "缓存命中率", fmt.Sprintf("%.1f%%", activeWin.CacheHitRatePercent), fmt.Sprintf("复用 %s Token", formatCompactTokens(activeWin.CacheReadTokens)), p.Green)
 					a.viewUsageKPICard(c, p, "新增输入 / 输出", fmt.Sprintf("%s / %s", formatCompactTokens(activeWin.InputTokens), formatCompactTokens(activeWin.OutputTokens)), fmt.Sprintf("含思维链 %s", formatCompactTokens(activeWin.ReasoningTokens)), p.Foreground)
-					a.viewUsageKPICard(c, p, "自动思考判档", formatCompactTokens(activeWin.DecisionTokens), "Decision 独立计量", p.Amber)
+					a.viewUsageKPICard(c, p, "自动思考判档", formatCompactTokens(activeWin.DecisionTokens), "决策模型独立计量", p.Amber)
 				})
 
 				// Row 2: 14-day stacked bar trend chart + Real-time Magpie Quota Pools
@@ -262,10 +265,12 @@ func (a *App) viewFullUsageDashboard(c *ui.Context, p Palette) {
 							} else {
 								for _, bm := range dash.ByModel {
 									mRef := bm.Model
+									entry:=a.findCatalogModel(mRef)
+									if entry!=nil {mRef=entry.Ref}
 									ui.Row(c.Key("ubm-"+mRef)).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-										ui.Text(c, mRef).FontSize(12).TextColor(p.Foreground).Grow(1).MaxLines(1).Ellipsis("…")
+										ui.Text(c, bm.Model).FontSize(12).TextColor(p.Foreground).Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…").Tooltip(mRef)
 										ui.Text(c, fmt.Sprintf("%s (%.0f%%)", formatCompactTokens(bm.TotalTokens), bm.SharePercent)).FontSize(11.5).TextColor(p.SecondaryFg).NoWrap()
-										if pillActionButton(c, "ubm-set-"+mRef, "选用", a.activeChatModelRef() == mRef, p, nil).Clicked() {
+										if entry!=nil && entry.Enabled && !entry.Delisted && pillActionButton(c, "ubm-set-"+mRef, "设为主模型", a.modelCatalog.RoleBindings.Primary == mRef, p, nil).Clicked() {
 											a.modelPickerTarget = "primary"
 											a.applySelectedModelForTarget(mRef)
 										}
@@ -283,7 +288,7 @@ func (a *App) viewFullUsageDashboard(c *ui.Context, p Palette) {
 						} else {
 							for _, src := range dash.BySource {
 								ui.Row(c.Key("usrc-"+src.SourceKind)).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-									ui.Text(c, src.Label).FontSize(12).TextColor(p.Foreground).Grow(1)
+									ui.Text(c, sourceName(src)).FontSize(12).TextColor(p.Foreground).Grow(1)
 									ui.Text(c, fmt.Sprintf("%s · %.1f%%", formatCompactTokens(src.TotalTokens), src.SharePercent)).FontSize(11.5).TextColor(p.SecondaryFg).NoWrap()
 								})
 							}
@@ -383,7 +388,7 @@ func (a *App) syncMagpieCatalogAsync() {
 			a.magpieStatus = cat.MagpieStatus
 			if cat.MagpieStatus.Online {
 				a.setToast(fmt.Sprintf("已同步本机 Magpie（%d 个模型 · %d 组）", cat.MagpieStatus.ModelCount, len(cat.Groups)))
-				go a.refreshUsageAsync()
+				go a.refreshUsageAsync(a.activeSessionID)
 			} else {
 				a.setToast("未检测到在线的本机 Magpie 网关")
 			}

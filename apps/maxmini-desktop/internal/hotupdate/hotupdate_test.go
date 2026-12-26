@@ -78,6 +78,10 @@ func TestLayer1HostHotUpdateSuccessTamperRejectAndAutoRollback(t *testing.T) {
 		t.Fatalf("ed25519 keygen: %v", err)
 	}
 	base := t.TempDir()
+	// Both the factory and updated stub use require, even under a type:module workspace.
+	if err := os.WriteFile(filepath.Join(base, "package.json"), []byte(`{"type":"commonjs"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	dataDir := filepath.Join(base, "data")
 	_ = os.MkdirAll(dataDir, 0o755)
 	sentinelFile := filepath.Join(dataDir, "user-sentinel.txt")

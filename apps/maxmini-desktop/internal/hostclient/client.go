@@ -37,6 +37,10 @@ func New(origin string) *Client {
 func (c *Client) Origin() string { return c.origin }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, out any) error {
+	return c.doJSONStatus(ctx, method, path, reqBody, out, 0)
+}
+
+func (c *Client) doJSONStatus(ctx context.Context, method, path string, reqBody any, out any, expected int) error {
 	var body io.Reader
 	if reqBody != nil {
 		b, err := json.Marshal(reqBody)
@@ -61,10 +65,16 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, o
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("%s %s: status %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(raw)))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || (expected != 0 && resp.StatusCode != expected) {
+		failure := &HTTPError{Status:resp.StatusCode}
+
+		if resp.StatusCode == http.StatusConflict {
+			if result,ok:=out.(*ActionReceipt);ok { _=json.Unmarshal(raw,result) }
+			if result, ok := out.(*PermissionReplyResult); ok { _ = json.Unmarshal(raw, result) }
+		}
+		return failure
 	}
-	if out != nil && len(raw) > 0 {
+	if out != nil {
 		if err := json.Unmarshal(raw, out); err != nil {
 			return fmt.Errorf("decode %s: %w", path, err)
 		}
@@ -99,7 +109,30 @@ func (c *Client) GetMessages(ctx context.Context, sessionID string) ([]ChatMessa
 		Messages  []ChatMessage `json:"messages"`
 	}
 	err := c.doJSON(ctx, http.MethodGet, "/api/v1/bunny/sessions/"+url.PathEscape(sessionID)+"/messages", nil, &resp)
+	if err == nil && (resp.SessionID != sessionID || resp.Messages == nil) {
+		return nil, fmt.Errorf("会话消息快照无效")
+	}
+	for _, msg := range resp.Messages {
+		if msg.SessionID != sessionID {
+			return nil, fmt.Errorf("消息所属会话不匹配")
+		}
+	}
 	return resp.Messages, err
+}
+
+// CancelTurn acknowledges a request. The terminal state arrives separately over WS.
+func (c *Client) CancelTurn(ctx context.Context, sessionID, turnID string) error {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(turnID) == "" {
+		return fmt.Errorf("缺少会话或回合编号")
+	}
+	var reply struct {
+		Accepted  bool   `json:"accepted"`
+		SessionID string `json:"sessionId"`
+		TurnID    string `json:"turnId"`
+	}
+	path := bunny + "sessions/" + url.PathEscape(sessionID) + "/turns/" + url.PathEscape(turnID) + "/cancel"
+	err := c.doJSONStatus(ctx, http.MethodPost, path, struct{}{}, &reply, http.StatusAccepted)
+	return acknowledged(reply.Accepted && reply.SessionID == sessionID && reply.TurnID == turnID, err)
 }
 
 func (c *Client) SendMessage(ctx context.Context, sessionID, spaceID, clientMsgID, text string, attachments []string) error {
@@ -127,25 +160,14 @@ func (c *Client) SendMessageWithEffort(ctx context.Context, sessionID, spaceID, 
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/sessions/"+url.PathEscape(sessionID)+"/messages", payload, nil)
 }
 
-func (c *Client) ReplyPermissions(ctx context.Context, requestIDs []string, decision string) (PermissionReplyResult, error) {
+func (c *Client) ReplyPermission(ctx context.Context, req PermissionRequest, decision string) (PermissionReplyResult, error) {
 	var out PermissionReplyResult
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/permissions/reply", map[string]any{
-		"requestIds": requestIDs,
-		"decision":   decision,
-		"actorId":    "desktop",
-	}, &out)
-	return out, err
-}
-
-func (c *Client) ReplyQuestionnaire(ctx context.Context, questionnaireID string, answers []map[string]any) error {
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/questionnaires/"+url.PathEscape(questionnaireID)+"/reply", map[string]any{
-		"answers":     answers,
-		"submittedAt": time.Now().UnixMilli(),
-	}, nil)
-}
-
-func (c *Client) DismissQuestionnaire(ctx context.Context, questionnaireID string) error {
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/questionnaires/"+url.PathEscape(questionnaireID)+"/dismiss", map[string]any{}, nil)
+	if req.RequestID=="" || req.SessionID=="" || (decision=="allowAlways" && !req.CanAllowAlways()) {return out,fmt.Errorf("审批范围无效")}
+	body:=replyOwner(req.SessionID,req.SpaceID,req.OriginTaskID,req.Version)
+	body["requestIds"]=[]string{req.RequestID};body["decision"]=decision;body["actorId"]="desktop"
+	err:=c.doJSON(ctx,http.MethodPost,bunny+"permissions/reply",body,&out)
+	if out.Conflict && out.AuthoritativeDecision!="" && IsStatus(err,http.StatusConflict){return out,nil}
+	return out,err
 }
 
 func (c *Client) MintPairingCode(ctx context.Context) (PairingBundle, error) {
@@ -286,13 +308,18 @@ func (c *Client) UploadAttachment(ctx context.Context, localPath string) (Messag
 		"dataBase64": base64.StdEncoding.EncodeToString(bytesData),
 	}
 	err = c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/attachments", payload, &out)
+	if err == nil && out.AttachmentID == "" { err = fmt.Errorf("宿主未返回附件编号") }
 	return out, err
 }
 
 func (c *Client) SendMessageWithAttachments(ctx context.Context, sessionID, spaceID, clientMsgID, text, effort string, attachments []MessageAttachment) error {
-	if sessionID == "" {
-		sessionID = "mvs_sunny_root"
-	}
+	_, err := c.PostMessage(ctx, sessionID, spaceID, clientMsgID, text, effort, "preempt", attachments)
+	return err
+}
+
+func (c *Client) PostMessage(ctx context.Context, sessionID, spaceID, clientMsgID, text, effort, mode string, attachments []MessageAttachment) (MessageReceipt, error) {
+	var receipt MessageReceipt
+	if sessionID == "" || clientMsgID == "" { return receipt, fmt.Errorf("缺少会话或消息编号") }
 	payload := map[string]any{
 		"clientMsgId": clientMsgID,
 		"text":        text,
@@ -304,9 +331,13 @@ func (c *Client) SendMessageWithAttachments(ctx context.Context, sessionID, spac
 		payload["spaceId"] = spaceID
 	}
 	if len(attachments) > 0 {
-		payload["attachments"] = attachments
+		ids := make([]map[string]string, 0, len(attachments))
+		for _, a := range attachments { ids = append(ids, map[string]string{"attachmentId":a.AttachmentID}) }
+		payload["attachments"] = ids
 	}
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/sessions/"+url.PathEscape(sessionID)+"/messages", payload, nil)
+	payload["mode"] = mode
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/sessions/"+url.PathEscape(sessionID)+"/messages", payload, &receipt)
+	return receipt, acknowledged(receipt.Accepted, err)
 }
 
 func (c *Client) ListSessions(ctx context.Context) ([]ChatSessionSummary, string, error) {
@@ -319,8 +350,12 @@ func (c *Client) ListSessions(ctx context.Context) ([]ChatSessionSummary, string
 }
 
 func (c *Client) CreateSession(ctx context.Context, title, spaceID string) (ChatSessionSummary, error) {
+	return c.CreateSessionWithID(ctx, "", title, spaceID)
+}
+
+func (c *Client) CreateSessionWithID(ctx context.Context, id, title, spaceID string) (ChatSessionSummary, error) {
 	var out ChatSessionSummary
-	body := map[string]any{}
+	body := map[string]any{"sessionId":id}
 	if strings.TrimSpace(title) != "" {
 		body["title"] = strings.TrimSpace(title)
 	}
@@ -357,15 +392,11 @@ func (c *Client) UpdateModelRoles(ctx context.Context, patch map[string]any) (Mo
 	return resp.Catalog, err
 }
 
-func (c *Client) SetSessionModel(ctx context.Context, sessionID, modelRef, effort string, setAsPrimary bool) error {
-	body := map[string]any{
-		"modelRef":     modelRef,
-		"setAsPrimary": setAsPrimary,
-	}
-	if effort != "" {
-		body["effort"] = effort
-	}
-	return c.doJSON(ctx, http.MethodPatch, "/api/sessions/"+url.PathEscape(sessionID)+"/model", body, nil)
+func (c *Client) SetSessionModel(ctx context.Context, sessionID, modelRef, effort string) (ChatSessionSummary, error) {
+	var out ChatSessionSummary
+	body := map[string]any{"modelRef":modelRef, "effort":effort, "setAsPrimary":false}
+	err := c.doJSON(ctx, http.MethodPatch, "/api/sessions/"+url.PathEscape(sessionID)+"/model", body, &out)
+	return out, acknowledged(out.SessionID==sessionID && out.ModelRef==modelRef && out.Effort!="", err)
 }
 
 func (c *Client) GetProviderSheet(ctx context.Context, providerID string) (ProviderSheetResponse, error) {
@@ -402,6 +433,7 @@ func (c *Client) FetchProviderModels(ctx context.Context, providerID string) ([]
 
 func (c *Client) UpdateProviderEnabledModels(ctx context.Context, providerID string, enabledModels []string, customAdditions []string) (ModelProviderRecord, error) {
 	var out ModelProviderRecord
+	if enabledModels == nil { enabledModels = []string{} }
 	err := c.doJSON(ctx, http.MethodPatch, "/api/models/providers/"+url.PathEscape(providerID), map[string]any{
 		"enabledModels":   enabledModels,
 		"customAdditions": customAdditions,

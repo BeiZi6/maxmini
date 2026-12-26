@@ -47,7 +47,7 @@ func (a *App) viewChatPane(c *ui.Context, p Palette) {
 				if showUp || showDown {
 					ui.Column(c).Absolute().Right(22).Bottom(16).Gap(7).Children(func() {
 						if showUp {
-							upBtn := ui.Box(c.Key("smart-scroll-up")).Size(btnSize, btnSize).Radius(btnSize/2).Background(p.Popover).Border(1, p.Border).Shadow(0, 6, 18, -4, p.CardShadow).Center().Cursor(ui.CursorPointer).Tooltip("Click: start of reply · Double-click: top").
+							upBtn := ui.Box(c.Key("smart-scroll-up")).Size(btnSize, btnSize).Radius(btnSize/2).Background(p.Popover).Border(1, p.Border).Shadow(0, 6, 18, -4, p.CardShadow).Center().Cursor(ui.CursorPointer).Tooltip("单击回到回复开头，双击回到顶部").
 								Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6, Opacity: 0}, Exit: &ui.Motion{Y: 4, Opacity: 0}, Animation: &MotionSnappySpring})
 							if upBtn.Hovered() {
 								upBtn.Background(p.CardHover)
@@ -62,7 +62,7 @@ func (a *App) viewChatPane(c *ui.Context, p Palette) {
 						}
 
 						if showDown {
-							dnBtn := ui.Box(c.Key("smart-scroll-down")).Size(btnSize, btnSize).Radius(btnSize/2).Background(p.Popover).Border(1, p.Border).Shadow(0, 6, 18, -4, p.CardShadow).Center().Cursor(ui.CursorPointer).Tooltip("Follow bottom").
+							dnBtn := ui.Box(c.Key("smart-scroll-down")).Size(btnSize, btnSize).Radius(btnSize/2).Background(p.Popover).Border(1, p.Border).Shadow(0, 6, 18, -4, p.CardShadow).Center().Cursor(ui.CursorPointer).Tooltip("跟随最新消息").
 								Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6, Opacity: 0}, Exit: &ui.Motion{Y: 4, Opacity: 0}, Animation: &MotionSnappySpring})
 							if dnBtn.Hovered() {
 								dnBtn.Background(p.CardHover)
@@ -80,13 +80,16 @@ func (a *App) viewChatPane(c *ui.Context, p Palette) {
 			}
 		})
 
-		for _, req := range a.approvals {
-			a.viewApprovalCard(c, p, req)
-		}
-		for _, q := range a.questionnaires {
-			a.viewQuestionnaireCard(c, p, q)
-		}
+if len(a.approvals)+len(a.questionnaires)>0 {
+ ui.Scroll(c.Key("pending")).FillWidth().MaxHeight(338).Children(func(){
+ ui.Column(c).FillWidth().Children(func(){
+ for _,req:= range a.approvals { a.viewApprovalCard(c,p,req) }
+ for _,q:= range a.questionnaires {a.viewQuestionnaireCard(c,p,q)}
+ })
+ })
+}
 
+		a.viewStopGeneration(c, p)
 		a.viewComposerDock(c, p)
 	})
 }
@@ -394,11 +397,14 @@ func (a *App) viewApprovalCard(c *ui.Context, p Palette, req hostclient.Permissi
 				ui.Spacer(c)
 			})
 			ui.Text(c, req.Summary).FontSize(12.5).LineHeight(1.42).TextColor(p.SecondaryFg)
+ui.Text(c,a.requestSource(req.SessionID,req.SpaceID)+"  ·  "+req.CanonicalScope).FontSize(11).TextColor(p.MutedFg)
 			if req.CommandLine != "" {
 				ui.Box(c).FillWidth().PaddingX(10).PaddingY(6).Radius(8).Background(p.CodeBlockBg).Border(1, p.CodeBlockEdge).Children(func() {
 					ui.Text(c, req.CommandLine).FontSize(11.5).TextColor(p.Foreground)
 				})
 			}
+if a.pendingBusy[req.RequestID] {ui.Text(c,"正在确认…").FontSize(12).TextColor(p.MutedFg);return}
+if req.ExpiresAtMs>0 && time.Now().UnixMilli()>=req.ExpiresAtMs {ui.Text(c,"已过期").FontSize(12).TextColor(p.MutedFg);return}
 			ui.Row(c).Gap(8).PaddingY(2).Children(func() {
 				if solidPillButton(c, "perm-once-"+req.RequestID, "批准一次", true, false, p).Clicked() {
 					a.submitPermissionDecision(req.RequestID, "allowOnce")
@@ -417,20 +423,23 @@ func (a *App) viewApprovalCard(c *ui.Context, p Palette, req hostclient.Permissi
 }
 
 func (a *App) submitPermissionDecision(requestID, decision string) {
-	go func() {
+ if a.pendingBusy[requestID] {return}
+ var pending hostclient.PermissionRequest
+ for _,req:=range a.approvals { if req.RequestID==requestID && (req.Status==""||req.Status=="pending") && (req.ExpiresAtMs==0||req.ExpiresAtMs>time.Now().UnixMilli()) && (decision!="allowAlways"||req.CanAllowAlways()) {pending=req;break} }
+ if pending.SessionID=="" || a.audit{return};a.pendingBusy[requestID]=true
+ go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
-		res, err := a.client.ReplyPermissions(ctx, []string{requestID}, decision)
-		a.runOnUI(func() {
-			if err != nil {
-				a.setToast("审批提交失败，请重试：" + err.Error())
+		res, err := a.client.ReplyPermission(ctx, pending, decision)
+a.runOnUI(func(){
+ delete(a.pendingBusy,requestID)
+ for _,r:=range a.approvals {if r.RequestID==requestID && r.Version!=pending.Version {return}}
+ if err!=nil {
+ a.setToast("审批提交失败，请重试："+err.Error())
 				return
 			}
-			if res.RejectedReason != "" {
-				a.setToast("服务端拒绝该授权范围：" + res.RejectedReason)
-				return
-			}
-			removed := map[string]bool{requestID: true}
+if !res.Conflict && (res.RejectedReason!="" || !sliceContainsStr(res.ResolvedIDs,requestID) && !(res.Deduplicated && res.AuthoritativeDecision==decision)) { a.setToast("宿主机未确认该请求，请刷新后重试");return }
+ removed:=map[string]bool{requestID:true}
 			for _, id := range res.ResolvedIDs {
 				removed[id] = true
 			}
@@ -442,7 +451,7 @@ func (a *App) submitPermissionDecision(requestID, decision string) {
 			}
 			a.approvals = kept
 			if res.Conflict {
-				a.setToast("该请求已由其他设备决策：" + res.AuthoritativeDecision)
+a.setToast("其他设备已处理："+map[string]string{"allowOnce":"批准一次","allowAlways":"本会话允许","deny":"拒绝"}[res.AuthoritativeDecision])
 			} else {
 				a.setToast("已提交审批决定")
 			}
@@ -459,31 +468,22 @@ func (a *App) viewQuestionnaireCard(c *ui.Context, p Palette, q hostclient.Quest
 				title = "需要你补充决定"
 			}
 			ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(p.Foreground)
-			if a.questSelectedIDs == nil {
-				a.questSelectedIDs = map[string]map[string][]string{}
-			}
-			if a.questSelectedIDs[qID] == nil {
-				a.questSelectedIDs[qID] = map[string][]string{}
-			}
-			if a.questFreeText == nil {
-				a.questFreeText = map[string]map[string]string{}
-			}
-			if a.questFreeText[qID] == nil {
-				a.questFreeText[qID] = map[string]string{}
-			}
-
+ui.Text(c,a.requestSource(q.SessionID,q.SpaceID)).FontSize(11).TextColor(p.MutedFg)
+if q.ExpiresAtMs>0 && time.Now().UnixMilli()>=q.ExpiresAtMs {ui.Text(c,"问卷已过期").FontSize(12).TextColor(p.MutedFg);return}
+if a.questSelectedIDs[qID]==nil {a.questSelectedIDs[qID]=map[string][]string{}}
+if a.questFreeText[qID]==nil {a.questFreeText[qID]=map[string]*string{}}
 			for _, step := range q.Steps {
 				isMulti := strings.EqualFold(step.SelectionMode, "multiple")
 				ui.Text(c, step.Question).FontSize(12.5).TextColor(p.SecondaryFg)
 				ui.Row(c).Wrap().Gap(6).Children(func() {
 					curIDs := a.questSelectedIDs[qID][step.ID]
 					for _, opt := range step.Options {
-						optID := opt.ID
-						if optID == "" {
-							optID = opt.Label
-						}
+optID:=opt.ID
+if optID=="" {continue}
 						selected := sliceContainsStr(curIDs, optID)
-						if pillActionButton(c, "qopt-"+qID+"-"+step.ID+"-"+optID, opt.Label, selected, p, nil).Clicked() {
+label:=opt.Label
+if opt.Recommended {label+=" · 推荐"}
+if pillActionButton(c,"qopt-"+qID+"-"+step.ID+"-"+optID,label,selected,p,nil).Tooltip(opt.Description).Clicked() {
 							if isMulti {
 								a.questSelectedIDs[qID][step.ID] = toggleStrInSlice(curIDs, optID)
 							} else {
@@ -492,54 +492,18 @@ func (a *App) viewQuestionnaireCard(c *ui.Context, p Palette, q hostclient.Quest
 						}
 					}
 				})
-				ft := a.questFreeText[qID][step.ID]
-				ui.TextInput(c.Key("qft-"+qID+"-"+step.ID), &ft).FillWidth().Placeholder("可选：补充文字说明…")
-				a.questFreeText[qID][step.ID] = ft
-			}
-
-			allAnswered := true
-			for _, step := range q.Steps {
-				if len(a.questSelectedIDs[qID][step.ID]) == 0 && strings.TrimSpace(a.questFreeText[qID][step.ID]) == "" {
-					allAnswered = false
-					break
-				}
-			}
-
-			ui.Row(c).Gap(8).Children(func() {
-				if solidPillButton(c, "qsub-"+qID, "提交回答", true, !allAnswered, p).Clicked() && allAnswered {
-					var answers []map[string]any
-					for _, step := range q.Steps {
-						entry := map[string]any{
-							"stepId":            step.ID,
-							"selectedOptionIds": a.questSelectedIDs[qID][step.ID],
-						}
-						if ft := strings.TrimSpace(a.questFreeText[qID][step.ID]); ft != "" {
-							entry["freeText"] = ft
-						}
-						answers = append(answers, entry)
-					}
-					go func() {
-						ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-						defer cancel()
-						if err := a.client.ReplyQuestionnaire(ctx, qID, answers); err != nil {
-							a.runOnUI(func() { a.setToast("提交问卷失败，请检查后重试：" + err.Error()) })
-							return
-						}
-						a.runOnUI(func() {
-							a.removeQuestionnaire(qID)
-							a.setToast("已提交问卷回答")
-						})
-					}()
-				}
-				if pillActionButton(c, "qdis-"+qID, "取消", false, p, nil).Clicked() {
-					go func() {
-						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-						defer cancel()
-						_ = a.client.DismissQuestionnaire(ctx, qID)
-						a.runOnUI(func() { a.removeQuestionnaire(qID) })
-					}()
-				}
-			})
+if a.questFreeText[qID][step.ID]==nil {a.questFreeText[qID][step.ID]=new(string)}
+if step.AllowFreeText==nil || *step.AllowFreeText {
+label:="补充说明（可选）";if len(step.Options)==0 || step.AllowFreeText!=nil {label="补充说明或直接回答…"}
+ui.TextInput(c.Key("qft-"+qID+"-"+step.ID),a.questFreeText[qID][step.ID]).FillWidth().Placeholder(label)
+}
+}
+answers:=a.questionAnswers(q)
+if a.pendingBusy[qID] {ui.Text(c,"正在提交…").FontSize(12).TextColor(p.MutedFg);return}
+ui.Row(c).Gap(8).Children(func(){
+if solidPillButton(c,"qsub-"+qID,"提交回答",true,len(answers)==0,p).Clicked() && len(answers)>0 {a.submitQuestions(q,answers)}
+if pillActionButton(c,"qdis-"+qID,"取消问卷",false,p,nil).Clicked(){a.submitQuestions(q,nil)}
+})
 		})
 	})
 }
@@ -588,7 +552,7 @@ func (a *App) viewComposerDock(c *ui.Context, p Palette) {
 		// Exact Alma composer geometry: Radius 18.875 + 1px p.Border + p.ComposerBg
 		dock := ui.Column(c).FillWidth().MaxWidth(740).PaddingX(14).PaddingY(10).Radius(18.875).Background(p.ComposerBg).Border(1, p.Border).Shadow(0, 6, 20, -4, p.CardShadow).Gap(8)
 		if dropped := dock.DroppedFiles(); len(dropped) > 0 {
-			a.draftAttachments = append(a.draftAttachments, dropped...)
+			a.AddDraftAttachments(dropped)
 		}
 		dock.Children(func() {
 			if len(a.draftAttachments) > 0 {
@@ -615,7 +579,7 @@ func (a *App) viewComposerDock(c *ui.Context, p Palette) {
 				})
 			}
 
-			ui.TextAreaBase(c.Key("chat-composer"), &a.draftText).
+			ui.TextAreaBase(c.Key("chat-composer-"+a.activeSessionID), &a.draftText).
 				Bind(&a.chatInputHandle).
 				Label("向 Sunny 发消息").
 				FillWidth().
@@ -648,9 +612,9 @@ func (a *App) viewComposerDock(c *ui.Context, p Palette) {
 
 				// Icon-only magic wand button (no "Optimize" text per user preference)
 				optDisabled := a.optimizing || strings.TrimSpace(a.draftText) == ""
-				optTip := "Optimize prompt"
+				optTip := "优化提示词"
 				if a.optimizing {
-					optTip = "Optimizing..."
+					optTip = "正在优化…"
 				}
 				optBtn := ui.Box(c.Key("btn-optimize")).Size(30, 30).Radius(15).Background(p.Secondary).Border(1, p.Hairline).Center().Disabled(optDisabled).Tooltip(optTip)
 				if optDisabled {
@@ -662,7 +626,8 @@ func (a *App) viewComposerDock(c *ui.Context, p Palette) {
 					}
 				}
 				if optBtn.Clicked() && !optDisabled {
-					draft := a.draftText
+					sessionID:=a.activeSessionID
+draft := a.draftText
 					a.optimizing = true
 					go func() {
 						ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -670,9 +635,9 @@ func (a *App) viewComposerDock(c *ui.Context, p Palette) {
 						opt, err := a.client.OptimizePrompt(ctx, draft)
 						a.runOnUI(func() {
 							a.optimizing = false
-							if err == nil && opt != "" {
+							if err == nil && opt != "" && a.activeSessionID==sessionID && a.draftText==draft {
 								a.draftText = opt
-								a.setToast("Prompt optimized")
+								a.setToast("已优化提示词")
 							}
 						})
 					}()
@@ -756,7 +721,8 @@ func (a *App) viewComposerDock(c *ui.Context, p Palette) {
 				ui.Spacer(c)
 
 				// Alma circular send button using achromatic Primary / PrimaryFg
-				canSend := strings.TrimSpace(a.draftText) != "" || len(a.draftAttachments) > 0
+				mode:="立即发送";if a.nextTurn {mode="下一轮发送"};if pillActionButton(c,"send-mode",mode,a.nextTurn,p,nil).Clicked(){a.nextTurn=!a.nextTurn}
+canSend := !a.modelBusy && !a.sending[a.activeSessionID] && (strings.TrimSpace(a.draftText) != "" || len(a.draftAttachments)>0)
 				sendBg := p.Secondary
 				sendFg := p.MutedFg
 				if canSend {
@@ -824,7 +790,8 @@ func (a *App) RemoveDraftAttachment(index int) {
 }
 
 func (a *App) openAttachmentPicker() {
-	win := a.currentWindow()
+	session:=a.activeSessionID
+win := a.currentWindow()
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:      win,
@@ -841,12 +808,13 @@ func (a *App) openAttachmentPicker() {
 			return
 		}
 		a.runOnUI(func() {
-			a.AddDraftAttachments(paths)
+			if session==a.activeSessionID {a.AddDraftAttachments(paths)}
 		})
 	}()
 }
 
 func (a *App) sendCurrentDraft() {
+ if a.audit || a.modelBusy || a.sending[a.activeSessionID] {return}
 	text := strings.TrimSpace(a.draftText)
 	if text == "" && len(a.draftAttachments) == 0 {
 		return
@@ -855,25 +823,10 @@ func (a *App) sendCurrentDraft() {
 	sessionID := a.activeSessionID
 	spaceID := a.activeSpaceID
 	rawPaths := append([]string(nil), a.draftAttachments...)
-	previewAtts := make(hostclient.AttachmentList, 0, len(rawPaths))
-	for _, p := range rawPaths {
-		previewAtts = append(previewAtts, hostclient.MessageAttachment{Name: filepath.Base(p), LocalPath: p})
-	}
-
-	a.draftText = ""
-	a.draftAttachments = nil
-	a.messages = append(a.messages, hostclient.ChatMessage{
-		ID:          clientMsgID,
-		SessionID:   sessionID,
-		Role:        "user",
-		Text:        text,
-		Attachments: previewAtts,
-		CreatedAtMs: time.Now().UnixMilli(),
-	})
-	a.chatList.FollowEnd = true
-	a.chatList.ScrollToEnd()
-
-	effort := a.selectedEffort
+	a.sending[sessionID]=true
+ mode:="preempt";if a.nextTurn {mode="next_turn"}
+ original:=a.draftText
+ effort := a.selectedEffort
 	if effort == "" {
 		effort = "auto"
 	}
@@ -886,15 +839,15 @@ func (a *App) sendCurrentDraft() {
 				uploaded = append(uploaded, rec)
 			} else {
 				a.runOnUI(func() {
-					a.setToast("附件上传失败（" + filepath.Base(lp) + "）：" + err.Error())
+					delete(a.sending,sessionID);a.setToast("附件上传失败（" + filepath.Base(lp) + "）：" + err.Error())
 				})
 				return
 			}
 		}
-		if err := a.client.SendMessageWithAttachments(ctx, sessionID, spaceID, clientMsgID, text, effort, uploaded); err != nil {
-			a.runOnUI(func() {
-				a.setToast("发送失败：" + err.Error())
-			})
-		}
+		receipt,err:=a.client.PostMessage(ctx,sessionID,spaceID,clientMsgID,text,effort,mode,uploaded)
+ a.runOnUI(func(){
+ delete(a.sending,sessionID);if err!=nil {a.setToast("发送失败，已保留草稿："+err.Error());return}
+ a.acceptDraft(sessionID,original,rawPaths,receipt)
+ })
 	}()
 }

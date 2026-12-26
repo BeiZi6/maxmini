@@ -10,6 +10,9 @@ import (
 // with --ui-audit-fixture or --showcase for isolated visual inspection screenshots.
 // Normal startup NEVER calls this function and always starts 100% zero-preset clean.
 func (a *App) SeedShowcaseData() {
+	a.audit = true
+	// A non-HTTP scheme makes even accidental button callbacks fail locally.
+	a.client = hostclient.New("audit://offline")
 	now := time.Now().UnixMilli()
 	resetSec1 := int64(4*86400 + 13*3600)
 	resetSec2 := int64(1*86400 + 9*3600)
@@ -126,16 +129,16 @@ func (a *App) SeedShowcaseData() {
 		InProgress: []hostclient.SpaceCard{
 			{
 				SpaceID:          "sp-v3",
-				Name:             "Sunny V3 宿主机与桌面端升级",
-				TotalTasks:       3,
+				Name:             "Sunny 桌面端升级",
+				TotalTasks:       2,
 				RunningCount:     1,
-				LatestProgress:   "已完成灰度头像图标、Magpie 原生接入、T3 额度账本与 Auto 思考判档。",
+				LatestProgress:   "检查模型选择、用量统计与思考强度设置。",
 				RelativeTimeText: "刚刚",
 				ActiveTasks: []hostclient.TaskNode{
-					{SessionID: "t-v3-ui", SpaceID: "sp-v3", Title: "Windows 11 桌面端 V3 实拍验收", State: "running", LatestArtifact: "sunny-grayscale-avatar-icon-check.png", RelativeTimeText: "进行中"},
+					{SessionID: "t-v3-ui", SpaceID: "sp-v3", Title: "Windows 11 桌面验收", State: "running", LatestArtifact: "界面验收清单.md", RelativeTimeText: "进行中"},
 				},
 				EndedTasks: []hostclient.TaskNode{
-					{SessionID: "t-v3-host", SpaceID: "sp-v3", Title: "宿主机 Magpie + Decision + 账本落地", State: "completed"},
+					{SessionID: "t-v3-host", SpaceID: "sp-v3", Title: "核对网关路由与用量统计", State: "completed"},
 				},
 			},
 		},
@@ -160,8 +163,8 @@ func (a *App) SeedShowcaseData() {
 			EffortResolved:  "high",
 			EffortReason:    "跨模块路由与判档核验",
 			EffortLatencyMs: 182,
-			ThinkingText:    "1. 只读读取 ~/.config/magpie/gateway.json 发现本地回环端口 3425。\n2. 拉取 /v1/models 校验模型能力表并将主模型、工具模型与 Decision 模型无感绑定。\n3. 确认 effort=auto 已按目标模型能力钳位，无非法枚举风险。",
-			Markdown:        "已自动只读探测并接入本机 **Magpie v0.1.7612**（`127.0.0.1:3425`），当前链路状态如下：\n\n| 角色 | 绑定路由 | 状态 |\n| --- | --- | --- |\n| 主模型 | `agy-cli/gemini-4-neon` | 已就绪 · `Auto` 思考 |\n| 工具 / 决策模型 | `deepseek-v4.1-flash-free` | 在线低延迟 |\n| 本地 MCP 搜索 | `/mcp/magpie/tools` | 已接通 |\n\n> [!NOTE]\n> 所有配置变更均隔离写入 `~/.maxmini-host`，未修改 `~/.minimax` 或任何敏感凭据。",
+			ThinkingText:    "1. 检查网关是否在线。\n2. 核对主对话、工具与决策模型的能力。\n3. 确认所选思考强度可用。",
+			Markdown:        "已自动只读探测并接入本机 **Magpie v0.1.7612**（`127.0.0.1:3425`），当前链路状态如下：\n\n| 角色 | 绑定路由 | 状态 |\n| --- | --- | --- |\n| 主模型 | `agy-cli/gemini-4-neon` | 已就绪 · `Auto` 思考 |\n| 工具 / 决策模型 | `deepseek-v4.1-flash-free` | 在线低延迟 |\n| 本地 MCP 搜索 | `/mcp/magpie/tools` | 已接通 |\n\n> 这里只显示审计示例，不会修改本机配置。",
 			CreatedAtMs:     now - 38000,
 		},
 	}

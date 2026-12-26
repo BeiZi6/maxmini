@@ -11,7 +11,7 @@ import (
 )
 
 func (a *App) checkUpdatesAsync() {
-	if a.updateBusy {
+	if a.audit || a.updateBusy {
 		return
 	}
 	a.updateBusy = true
@@ -128,10 +128,11 @@ func (a *App) viewUpdateSettings(c *ui.Context, p Palette) {
 				ui.Column(c).FillWidth().Padding(18).Radius(16).Background(p.Card).Border(1, p.CardEdge).Gap(14).Children(func() {
 					statusLine := a.updateBanner
 					if statusLine == "" {
-						statusLine = "当前已是最新版本"
+						statusLine = "尚未检查更新"
 					}
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 						dot := p.Green
+						if a.updateBanner=="" {dot=p.MutedFg}
 						if a.updateBusy {
 							dot = p.Amber
 						}

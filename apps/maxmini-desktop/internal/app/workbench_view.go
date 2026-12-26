@@ -24,13 +24,13 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 				}
 				ui.Text(c, "Sunny").FontSize(13).FontWeight(600).TextColor(p.Foreground).NoWrap()
 				dot := p.Amber
-				if a.wsConnected || a.hostHealth.OK {
+				if a.wsConnected {
 					dot = p.Green
 				}
 				ui.Box(c).Size(6, 6).Radius(3).Background(dot)
 			})
 			ui.Spacer(c)
-			searchBtn := ui.Box(c.Key("wb-search-toggle")).Size(26, 26).Radius(7).Center().Cursor(ui.CursorPointer).Tooltip("Filter items")
+			searchBtn := ui.Box(c.Key("wb-search-toggle")).Size(26, 26).Radius(7).Center().Cursor(ui.CursorPointer).Tooltip("筛选事项")
 			if a.showSearchBox || a.searchQuery != "" {
 				searchBtn.Background(p.Secondary)
 			} else if searchBtn.Hovered() {
@@ -46,7 +46,7 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 				drawIconSearch(pt, ui.Rect{X: r.X + 5, Y: r.Y + 5, W: 16, H: 16}, p.SecondaryFg)
 			})
 
-			addBtn := ui.Box(c.Key("wb-new-toggle")).Size(26, 26).Radius(7).Center().Cursor(ui.CursorPointer).Tooltip("New item")
+			addBtn := ui.Box(c.Key("wb-new-toggle")).Size(26, 26).Radius(7).Center().Cursor(ui.CursorPointer).Tooltip("新建事项")
 			if a.showNewSpaceBox {
 				addBtn.Background(p.Secondary)
 			} else if addBtn.Hovered() {
@@ -67,14 +67,14 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 			if a.showSearchBox || a.searchQuery != "" {
 				ui.Row(c).FillWidth().PaddingX(10).PaddingY(6).Radius(8).Background(p.RecessedWell).Border(1, p.Border).AlignItems(ui.Center).Gap(7).Children(func() {
 					ui.Box(c).Size(13, 13).Draw(func(pt *ui.Painter, r ui.Rect) { drawIconSearch(pt, r, p.MutedFg) })
-					ui.TextInputBase(c.Key("wb-search"), &a.searchQuery).Grow(1).Placeholder("Filter items...").TextColor(p.Foreground).PlaceholderColor(p.MutedFg)
+					ui.TextInputBase(c.Key("wb-search"), &a.searchQuery).Grow(1).Placeholder("筛选事项…").TextColor(p.Foreground).PlaceholderColor(p.MutedFg)
 				})
 			}
 
 			if a.showNewSpaceBox {
 				ui.Row(c).FillWidth().Padding(7).Radius(9).Background(p.RecessedWell).Border(1, p.Border).Gap(7).AlignItems(ui.Center).Children(func() {
-					ui.TextInputBase(c.Key("wb-new-name"), &a.newSpaceDraft).Grow(1).Placeholder("New item title...").TextColor(p.Foreground).PlaceholderColor(p.MutedFg)
-					if solidPillButton(c, "wb-new-submit", "Add", true, strings.TrimSpace(a.newSpaceDraft) == "", p).Clicked() {
+					ui.TextInputBase(c.Key("wb-new-name"), &a.newSpaceDraft).Grow(1).Placeholder("新事项名称…").TextColor(p.Foreground).PlaceholderColor(p.MutedFg)
+					if solidPillButton(c, "wb-new-submit", "添加", true, strings.TrimSpace(a.newSpaceDraft) == "", p).Clicked() {
 						name := strings.TrimSpace(a.newSpaceDraft)
 						if name != "" {
 							a.newSpaceDraft = ""
@@ -82,7 +82,16 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 							go func() {
 								ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 								defer cancel()
-								_, _ = a.client.CreateSpace(ctx, name, "")
+								if _, err := a.client.CreateSpace(ctx, name, ""); err != nil {
+									a.runOnUI(func() {
+										if a.newSpaceDraft == "" {
+											a.newSpaceDraft = name
+											a.showNewSpaceBox = true
+										}
+										a.setToast("创建事项失败，请重试")
+									})
+									return
+								}
 								a.RefreshAll(ctx)
 							}()
 						}
@@ -106,6 +115,16 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 						a.viewSpaceCardInProgress(c, p, sp)
 					}
 
+					archived := false
+					for _, s := range a.spaces {
+						if s.ArchivedAtMs != nil && s.MergedInto == "" && containsFold(s.Name, a.searchQuery) {
+							if !archived {
+								ui.Text(c, "已归档").FontSize(11.5).TextColor(p.MutedFg)
+								archived = true
+							}
+							a.viewSpaceCardCompact(c, p, hostclient.SpaceCard{SpaceID: s.ID, Name: s.Name, Goal: s.Goal})
+						}
+					}
 					if len(a.workbench.NoRecentActivity) > 0 {
 						ui.Box(c).Height(4)
 						ui.Text(c, "近期无活动").FontSize(11.5).FontWeight(500).TextColor(p.MutedFg).PaddingStart(2)
@@ -124,7 +143,7 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 		ui.Row(c).FillWidth().PaddingX(10).PaddingY(7).BorderWidth(1, 0, 0, 0).BorderColor(p.Hairline).AlignItems(ui.Center).Gap(6).Children(func() {
 			dot := p.MutedFg
 			label := "未连接"
-			if a.wsConnected || a.hostHealth.OK {
+			if a.wsConnected {
 				dot = p.Green
 				if a.hostHealth.HostName != "" {
 					label = "已连接 · " + a.hostHealth.HostName
@@ -133,6 +152,9 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 				}
 			}
 			ui.Box(c).Size(6, 6).Radius(3).Background(dot)
+			if a.wsConnected && a.magpieStatus.Online {
+				label = fmt.Sprintf("Magpie · %d 个模型", a.magpieStatus.ModelCount)
+			}
 			ui.Text(c, label).FontSize(11).TextColor(p.MutedFg).MaxLines(1).Ellipsis("…").Shrink(1).MinWidth(0)
 			ui.Spacer(c)
 			settingsActive := a.settingsOpen || a.activeTab != TabChat
@@ -175,7 +197,10 @@ func (a *App) hasActiveStream() bool {
 
 func (a *App) viewSpaceCardInProgress(c *ui.Context, p Palette, sp hostclient.SpaceCard) {
 	selected := a.activeSpaceID == sp.SpaceID
-	card := ui.Column(c.Key("space-"+sp.SpaceID)).FillWidth().Padding(12).Radius(14).Gap(8)
+	if a.detail != nil {
+		selected = a.detail.space.SpaceID == sp.SpaceID
+	}
+	card := ui.Column(c.Key("space-" + sp.SpaceID)).FillWidth().Padding(12).Radius(14).Gap(8)
 	targetBg := p.RecessedWell
 	targetBorder := p.Hairline
 	if selected {
@@ -192,17 +217,17 @@ func (a *App) viewSpaceCardInProgress(c *ui.Context, p Palette, sp hostclient.Sp
 		}
 		hdr := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
 		if hdr.Clicked() {
-			a.openNamedSession(sp.SpaceID, "mvs_sunny_root", "Sunny")
+			a.openDetail(sp, "")
 		}
 		hdr.Children(func() {
-			ui.Text(c, fmt.Sprintf("%s · %d", sp.Name, sp.TotalTasks)).FontSize(13).FontWeight(600).TextColor(p.Foreground).Grow(1)
+			ui.Text(c, fmt.Sprintf("%s · %d", sp.Name, sp.TotalTasks)).FontSize(13).FontWeight(600).TextColor(p.Foreground).Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…").Tooltip(sp.Name)
 			if sp.RunningCount > 0 {
 				ui.Box(c).Size(9, 9).Draw(func(pt *ui.Painter, r ui.Rect) {
 					pt.Stroke(ui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: 8, H: 8}, p.MutedFg, 4, 1.1)
 				})
 				ui.Text(c, fmt.Sprintf("%d 运行中", sp.RunningCount)).FontSize(11).TextColor(p.SecondaryFg)
 			}
-			if sp.RelativeTimeText != "" {
+			if sp.RunningCount == 0 && sp.RelativeTimeText != "" {
 				ui.Text(c, sp.RelativeTimeText).FontSize(10.5).TextColor(p.MutedFg)
 			}
 		})
@@ -211,6 +236,9 @@ func (a *App) viewSpaceCardInProgress(c *ui.Context, p Palette, sp hostclient.Sp
 			ui.Text(c, sp.LatestProgress).FontSize(12).LineHeight(1.42).TextColor(p.SecondaryFg)
 		}
 
+		if sp.FailedCount+sp.StalledCount+sp.AwaitingCount > 0 {
+			ui.Text(c, fmt.Sprintf("待处理 %d · 失败 %d · 停滞 %d", sp.AwaitingCount, sp.FailedCount, sp.StalledCount)).FontSize(11).TextColor(p.Amber)
+		}
 		if len(sp.ActiveTasks) > 0 {
 			ui.Column(c).FillWidth().PaddingX(9).PaddingY(6).Radius(10).Background(p.Background).Border(1, p.Hairline).Gap(0).Children(func() {
 				for idx, task := range sp.ActiveTasks {
@@ -243,23 +271,23 @@ func (a *App) viewSpaceCardInProgress(c *ui.Context, p Palette, sp hostclient.Sp
 					ui.Spacer(c)
 				})
 				if open {
-					ui.Column(c.Key("ended-list-"+sp.SpaceID)).FillWidth().PaddingX(9).PaddingY(4).Gap(2).
+					ui.Column(c.Key("ended-list-" + sp.SpaceID)).FillWidth().PaddingX(9).PaddingY(4).Gap(2).
 						Transition(ui.ElementTransition{Enter: &ui.Motion{Collapse: true}, Exit: &ui.Motion{Collapse: true}, Animation: &MotionMorphSpring}).
 						Children(func() {
-						for _, t := range sp.EndedTasks {
-							erow := ui.Row(c.Key("et-"+t.SessionID)).FillWidth().PaddingX(6).PaddingY(4).Radius(6).AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
-							if erow.Hovered() {
-								erow.Background(p.HoverFill)
+							for _, t := range sp.EndedTasks {
+								erow := ui.Row(c.Key("et-" + t.SessionID)).FillWidth().PaddingX(6).PaddingY(4).Radius(6).AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
+								if erow.Hovered() {
+									erow.Background(p.HoverFill)
+								}
+								if erow.Clicked() {
+									a.openNamedSession(sp.SpaceID, t.SessionID, t.Title)
+								}
+								erow.Children(func() {
+									ui.Box(c).Size(4, 4).Radius(2).Background(p.MutedFg)
+									ui.Text(c, t.Title).FontSize(11.5).TextColor(p.SecondaryFg).Grow(1)
+								})
 							}
-							if erow.Clicked() {
-								a.openNamedSession(sp.SpaceID, t.SessionID, t.Title)
-							}
-							erow.Children(func() {
-								ui.Box(c).Size(4, 4).Radius(2).Background(p.MutedFg)
-								ui.Text(c, t.Title).FontSize(11.5).TextColor(p.SecondaryFg).Grow(1)
-							})
-						}
-					})
+						})
 				}
 			})
 		}
@@ -268,12 +296,12 @@ func (a *App) viewSpaceCardInProgress(c *ui.Context, p Palette, sp hostclient.Sp
 
 func (a *App) viewTaskTreeRow(c *ui.Context, p Palette, spaceID string, task hostclient.TaskNode, isLast bool) {
 	isRunning := task.State == "running"
-	row := ui.Row(c.Key("task-"+task.SessionID)).FillWidth().AlignItems(ui.Center).Gap(7).PaddingY(4).PaddingX(4).Radius(7).Cursor(ui.CursorPointer)
+	row := ui.Row(c.Key("task-" + task.SessionID)).FillWidth().AlignItems(ui.Center).Gap(7).PaddingY(4).PaddingX(4).Radius(7).Cursor(ui.CursorPointer)
 	if row.Hovered() {
 		row.Background(p.HoverFill)
 	}
 	if row.Clicked() {
-		a.switchActiveSession(spaceID, task.SessionID)
+		a.openNamedSession(spaceID, task.SessionID, task.Title)
 	}
 	row.Children(func() {
 		ui.Box(c).Size(22, 34).Draw(func(pt *ui.Painter, r ui.Rect) {
@@ -302,20 +330,23 @@ func (a *App) viewTaskTreeRow(c *ui.Context, p Palette, spaceID string, task hos
 				pt.Stroke(ui.Rect{X: cx - 4, Y: cy - 4, W: 8, H: 8}, p.Amber, 4, 1.15)
 			}
 		})
-		ui.Column(c).Grow(1).Gap(1.5).Children(func() {
-			ui.Text(c, task.Title).FontSize(12).FontWeight(500).TextColor(p.Foreground)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Text(c, task.Title).FontSize(12).FontWeight(500).TextColor(p.Foreground).MaxLines(2).Ellipsis("…").Tooltip(task.Title)
 			if task.LatestArtifact != "" {
-				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-					ui.Box(c).Size(11, 11).Draw(func(pt *ui.Painter, r ui.Rect) { drawIconDoc(pt, r, p.MutedFg) })
-					ui.Text(c, task.LatestArtifact).FontSize(10.5).TextColor(p.MutedFg)
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
+					ui.Box(c).Size(11, 11).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) { drawIconDoc(pt, r, p.MutedFg) })
+					ui.Text(c, task.LatestArtifact).Grow(1).MinWidth(0).FontSize(10.5).TextColor(p.MutedFg).MaxLines(1).Ellipsis("…").Tooltip(task.LatestArtifact)
 				})
-			} else if isRunning {
-				ui.Text(c, "Running").FontSize(10.5).TextColor(p.MutedFg)
 			}
 		})
-		if task.RelativeTimeText != "" {
-			ui.Text(c, task.RelativeTimeText).FontSize(10.5).TextColor(p.MutedFg)
+		if pillActionButton(c, "task-detail-"+task.SessionID, taskStatusText(task), false, p, nil).Clicked() {
+			for _, sp := range a.workbench.InProgress {
+				if sp.SpaceID == spaceID {
+					a.openDetail(sp, task.SessionID)
+				}
+			}
 		}
+
 	})
 }
 
@@ -325,7 +356,7 @@ func (a *App) viewSpaceCardCompact(c *ui.Context, p Palette, sp hostclient.Space
 		row.Background(p.CardHover)
 	}
 	if row.Clicked() {
-		a.openNamedSession(sp.SpaceID, "mvs_sunny_root", "Sunny")
+		a.openDetail(sp, "")
 	}
 	row.Children(func() {
 		label := sp.Name

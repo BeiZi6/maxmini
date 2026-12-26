@@ -187,12 +187,12 @@ func resolveDisplayLanAddress(bundleLan, healthLan string) string {
 func resolveDisplayLanLabel(bundleLan, healthLan string) string {
 	lan := resolveDisplayLanAddress(bundleLan, healthLan)
 	if lan == "" {
-		return "LAN Direct · 正在探测局域网地址…"
+		return "局域网直连 · 正在探测局域网地址…"
 	}
 	if strings.HasPrefix(lan, "http://") || strings.HasPrefix(lan, "https://") {
-		return "LAN Direct · " + lan
+		return "局域网直连 · " + lan
 	}
-	return "LAN Direct · http://" + lan
+	return "局域网直连 · http://" + lan
 }
 
 func fallbackStr(s, def string) string {

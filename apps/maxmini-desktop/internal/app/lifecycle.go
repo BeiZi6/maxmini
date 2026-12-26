@@ -97,7 +97,13 @@ func (a *App) EnsureWindow() (time.Duration, error) {
 	// Fresh ListState per window engine (mygo requires widget state separate per window)
 	a.chatList = ui.ListState{FollowEnd: true}
 	a.RestoreCursor()
-	w := mygo.NewWindow(a.mainWindowOptions())
+	opts := a.mainWindowOptions()
+	if a.audit {
+		opts.StateKey = ""
+		opts.Title = "Sunny · 界面审计"
+		opts.Hidden = true
+	}
+	w := mygo.NewWindow(opts)
 	a.winMu.Lock()
 	a.win = w
 	a.winMu.Unlock()
@@ -119,8 +125,12 @@ func (a *App) EnsureWindow() (time.Duration, error) {
 		a.onWindowDestroyedToTray()
 	})
 
-	w.Show()
-	w.Focus()
+	if a.audit {
+		w.ShowInactive()
+	} else {
+		w.Show()
+		w.Focus()
+	}
 	return time.Since(started), nil
 }
 

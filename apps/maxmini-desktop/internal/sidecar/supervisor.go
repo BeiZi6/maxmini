@@ -179,7 +179,7 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	}
 	entry := s.ResolveEntryScript()
 	if entry == "" {
-		return errors.New("maxmini-host entry script not found")
+		return errors.New("找不到 Sunny 宿主机入口，请修复安装包")
 	}
 	return s.StartWithEntry(ctx, entry, 5*time.Second)
 }
@@ -204,7 +204,7 @@ func (s *Supervisor) StartWithEntry(ctx context.Context, entryScript string, rea
 	}
 	nodePath := s.resolveNodePath()
 	if nodePath == "" {
-		return errors.New("node executable not found")
+		return errors.New("找不到内置 Node.js，请修复 Sunny 安装包")
 	}
 	if err := os.MkdirAll(s.cfg.DataDir, 0o755); err != nil {
 		return fmt.Errorf("create dataDir: %w", err)
@@ -494,6 +494,7 @@ func (s *Supervisor) resolveNodePath() string {
 		if st, err := os.Stat(s.cfg.NodePath); err == nil && !st.IsDir() {
 			return s.cfg.NodePath
 		}
+		return ""
 	}
 	if exe, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exe)
@@ -506,8 +507,10 @@ func (s *Supervisor) resolveNodePath() string {
 			return bundledUnix
 		}
 	}
-	if p, err := exec.LookPath("node"); err == nil {
-		return p
+	if s.cfg.BundledEntryJS != "" || os.Getenv("SUNNY_DEVELOPMENT_RUNTIME") == "1" {
+		if p, err := exec.LookPath("node"); err == nil {
+			return p
+		}
 	}
 	return ""
 }
@@ -521,7 +524,7 @@ func discoverFactoryHostEntry() string {
 			filepath.Join(exeDir, "runtime", "maxmini-host", "cli.js"),
 		)
 	}
-	if wd, err := os.Getwd(); err == nil {
+	if wd, err := os.Getwd(); err == nil && os.Getenv("SUNNY_DEVELOPMENT_RUNTIME") == "1" {
 		candidates = append(candidates,
 			filepath.Join(wd, "resources", "windows", "runtime", "maxmini-host", "dist", "packages", "maxmini-host", "src", "cli.js"),
 			filepath.Join(wd, "..", "..", "packages", "maxmini-host", "dist", "packages", "maxmini-host", "src", "cli.js"),

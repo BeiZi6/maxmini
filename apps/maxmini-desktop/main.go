@@ -38,7 +38,19 @@ func main() {
 	smokeControlDir := flag.String("smoke-control-dir", "", "Internal automated smoke-test control directory")
 	showcase := flag.Bool("showcase", false, "Seed visual audit fixture data in isolated visual audit mode")
 	uiAuditFixture := flag.Bool("ui-audit-fixture", false, "Seed isolated UI audit fixture data (never enabled in normal startup)")
+	auditOut := flag.String("ui-audit-out", "", "Capture the isolated native audit window to this directory")
 	flag.Parse()
+
+	// Never hand audit arguments to a live instance or start a watchdog, tray or server.
+	if *uiAuditFixture || *showcase || *auditOut != "" {
+		if !*uiAuditFixture && !*showcase {
+			log.Fatal("--ui-audit-out requires --ui-audit-fixture")
+		}
+		if err := runUIAudit(*auditOut, *smokeControlDir); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	// Detached Layer 2 crash-rollback watchdog mode (<5 MB, no GUI)
 	if *watchUpgradePID > 0 && *pendingPath != "" {
@@ -196,15 +208,8 @@ func main() {
 				_, _ = hotupdate.CommitPendingUpgrade(baseDir)
 				go hotupdate.CleanupOldLeftovers(exeDir, 10*time.Minute)
 			}
-			auditMode := *showcase || *uiAuditFixture
-			if !auditMode {
-				desktopApp.StartBackgroundSync()
-			}
+			desktopApp.StartBackgroundSync()
 		}()
-
-		if *showcase || *uiAuditFixture {
-			desktopApp.SeedShowcaseData()
-		}
 		_ = desktopApp.SetupTray()
 		if !*minimized {
 			_, _ = desktopApp.EnsureWindow()
@@ -264,6 +269,10 @@ func runSmokeController(a *app.App, sup *sidecar.Supervisor, dir string, quit fu
 		}
 		_ = os.Remove(cmdPath)
 		cmd := strings.TrimSpace(string(raw))
+		if sup==nil && (cmd=="open" || cmd=="close" || cmd=="cycle20") {
+			_ = os.WriteFile(ackPath,[]byte("lifecycle unavailable during UI audit"),0600)
+			continue
+		}
 		switch cmd {
 		case "close":
 			a.CloseToTray()

@@ -2,6 +2,7 @@ package hostclient
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -65,6 +66,23 @@ type HealthResponse struct {
 }
 
 type TaskNode struct {
+	AwaitingSync          bool   `json:"awaitingSync"`
+	TaskID                string `json:"taskId"`
+	Generation            int64  `json:"generation"`
+	AssignedAt            int64  `json:"assignedAt"`
+	ReportKey             string `json:"reportKey"`
+	Review                string `json:"review"`
+	VerdictResult         string `json:"verdictResult"`
+	VerdictRevision       int64  `json:"verdictRevision"`
+	VerdictClaim          int64  `json:"verdictClaim"`
+	CompletionReason      string `json:"completionReason"`
+	ReportID              string `json:"reportId"`
+	ReportAttempts        int    `json:"reportAttempts"`
+	ReportPending         bool   `json:"reportPending"`
+	AssignerSessionID     string `json:"assignerSessionId"`
+	Model                 string `json:"model"`
+	Verdict               string `json:"verdict"`
+	WorkspaceDir          string `json:"workspaceDir"`
 	SessionID             string `json:"sessionId"`
 	SpaceID               string `json:"spaceId"`
 	Title                 string `json:"title"`
@@ -116,8 +134,7 @@ func (s *StringOrList) UnmarshalJSON(data []byte) error {
 		*s = out
 		return nil
 	}
-	*s = nil
-	return nil
+	return fmt.Errorf("无法识别推进建议格式")
 }
 
 type SpaceCard struct {
@@ -148,6 +165,11 @@ func (s *SpaceCard) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
+	for _, tasks := range [][]TaskNode{raw.ActiveTasks, raw.EndedTasks} {
+		for i := range tasks {
+			tasks[i].SpaceID = raw.SpaceID
+		}
+	}
 	if raw.TotalTasks == 0 && raw.TotalTaskCount > 0 {
 		raw.TotalTasks = raw.TotalTaskCount
 	}
@@ -173,14 +195,12 @@ func (w *WorkbenchSnapshot) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	if raw.CursorSeq == 0 && raw.AsOfSeq > 0 {
+	if raw.InProgressSpaces != nil && raw.InactiveSpaces != nil {
 		raw.CursorSeq = raw.AsOfSeq
-	}
-	if len(raw.InProgress) == 0 && len(raw.InProgressSpaces) > 0 {
 		raw.InProgress = raw.InProgressSpaces
-	}
-	if len(raw.NoRecentActivity) == 0 && len(raw.InactiveSpaces) > 0 {
 		raw.NoRecentActivity = raw.InactiveSpaces
+	} else if raw.InProgress == nil || raw.NoRecentActivity == nil {
+		return fmt.Errorf("无法识别工作台快照，请检查宿主版本")
 	}
 	*w = WorkbenchSnapshot(raw)
 	return nil
@@ -218,6 +238,8 @@ func (a *AttachmentList) UnmarshalJSON(data []byte) error {
 }
 
 type ChatSessionSummary struct {
+	ModelRef     string `json:"modelRef,omitempty"`
+	Effort       string `json:"effort,omitempty"`
 	SessionID    string `json:"sessionId"`
 	Title        string `json:"title"`
 	SpaceID      string `json:"spaceId,omitempty"`
@@ -228,22 +250,22 @@ type ChatSessionSummary struct {
 }
 
 type ChatMessage struct {
-	ID          string         `json:"id"`
-	SessionID   string         `json:"sessionId"`
-	Role        string         `json:"role"`
-	StewardName string         `json:"stewardName,omitempty"`
-	Text        string         `json:"text"`
-	Markdown    string         `json:"markdown,omitempty"`
-	Streaming   bool           `json:"streaming,omitempty"`
-	TurnID      string         `json:"turnId,omitempty"`
+	ID              string         `json:"id"`
+	SessionID       string         `json:"sessionId"`
+	Role            string         `json:"role"`
+	StewardName     string         `json:"stewardName,omitempty"`
+	Text            string         `json:"text"`
+	Markdown        string         `json:"markdown,omitempty"`
+	Streaming       bool           `json:"streaming,omitempty"`
+	TurnID          string         `json:"turnId,omitempty"`
 	CreatedAtMs     int64          `json:"createdAtMs"`
 	Attachments     AttachmentList `json:"attachments,omitempty"`
-	ThinkingText    string   `json:"thinkingText,omitempty"`
-	EffortMode      string   `json:"effortMode,omitempty"`
-	EffortResolved  string   `json:"effortResolved,omitempty"`
-	EffortReason    string   `json:"effortReason,omitempty"`
-	EffortLatencyMs int      `json:"effortLatencyMs,omitempty"`
-	ToolProgress    string   `json:"toolProgress,omitempty"`
+	ThinkingText    string         `json:"thinkingText,omitempty"`
+	EffortMode      string         `json:"effortMode,omitempty"`
+	EffortResolved  string         `json:"effortResolved,omitempty"`
+	EffortReason    string         `json:"effortReason,omitempty"`
+	EffortLatencyMs int            `json:"effortLatencyMs,omitempty"`
+	ToolProgress    string         `json:"toolProgress,omitempty"`
 }
 
 func (m ChatMessage) Content() string {
@@ -254,6 +276,9 @@ func (m ChatMessage) Content() string {
 }
 
 type PermissionRequest struct {
+	OriginTaskID         string `json:"originTaskId"`
+	Status               string `json:"status"`
+	ExpiresAtMs          int64  `json:"expiresAtMs"`
 	RequestID            string `json:"requestId"`
 	SessionID            string `json:"sessionId"`
 	SpaceID              string `json:"spaceId,omitempty"`
@@ -269,10 +294,8 @@ type PermissionRequest struct {
 }
 
 func (p PermissionRequest) CanAllowAlways() bool {
-	if p.AllowAlwaysSupported != nil {
-		return *p.AllowAlwaysSupported
-	}
-	return p.RiskLevel != "high"
+	return p.AllowAlwaysSupported != nil && *p.AllowAlwaysSupported &&
+		(p.RiskLevel == "low" || p.RiskLevel == "medium") && p.SessionID != "" && p.CanonicalScope != ""
 }
 
 type QuestionnaireOption struct {
@@ -283,6 +306,7 @@ type QuestionnaireOption struct {
 }
 
 type QuestionnaireStep struct {
+	AllowFreeText *bool                 `json:"allowFreeText,omitempty"`
 	ID            string                `json:"id"`
 	Header        string                `json:"header,omitempty"`
 	Question      string                `json:"question"`
@@ -291,6 +315,9 @@ type QuestionnaireStep struct {
 }
 
 type QuestionnaireRequest struct {
+	ExpiresAtMs     int64               `json:"expiresAtMs"`
+	Status          string              `json:"status"`
+	OriginTaskID    string              `json:"originTaskId"`
 	RequestID       string              `json:"requestId"`
 	QuestionnaireID string              `json:"questionnaireId,omitempty"`
 	SessionID       string              `json:"sessionId"`
@@ -467,14 +494,14 @@ type DecisionModelConfig struct {
 }
 
 type MagpieProbeResponse struct {
-	Status              MagpieBridgeStatus    `json:"status"`
-	BoundPrimaryModel   string                `json:"boundPrimaryModel,omitempty"`
-	BoundUtilityModel   string                `json:"boundUtilityModel,omitempty"`
-	BoundDecisionModel  string                `json:"boundDecisionModel,omitempty"`
-	BoundMCPSearch      bool                  `json:"boundMcpSearch"`
-	Runtime             *RuntimeHealthSummary `json:"runtime,omitempty"`
-	UtilityModel        *UtilityModelConfig   `json:"utilityModel,omitempty"`
-	Decision            *DecisionModelConfig  `json:"decision,omitempty"`
+	Status             MagpieBridgeStatus    `json:"status"`
+	BoundPrimaryModel  string                `json:"boundPrimaryModel,omitempty"`
+	BoundUtilityModel  string                `json:"boundUtilityModel,omitempty"`
+	BoundDecisionModel string                `json:"boundDecisionModel,omitempty"`
+	BoundMCPSearch     bool                  `json:"boundMcpSearch"`
+	Runtime            *RuntimeHealthSummary `json:"runtime,omitempty"`
+	UtilityModel       *UtilityModelConfig   `json:"utilityModel,omitempty"`
+	Decision           *DecisionModelConfig  `json:"decision,omitempty"`
 }
 
 type SessionContextFill struct {
@@ -527,26 +554,26 @@ type UsageSummaryResponse struct {
 }
 
 type BootstrapResponse struct {
-	StewardName             string                 `json:"stewardName"`
-	HostName                string                 `json:"hostName"`
-	HostVersion             string                 `json:"hostVersion"`
-	ProtocolVersion         int                    `json:"protocolVersion"`
-	MainSessionID           string                 `json:"mainSessionId"`
-	Sessions                []ChatSessionSummary   `json:"sessions,omitempty"`
-	ActiveModels            []string               `json:"activeModels"`
-	Runtime                 *RuntimeHealthSummary  `json:"runtime,omitempty"`
-	Decision                *DecisionModelConfig   `json:"decision,omitempty"`
-	Magpie                  *MagpieBridgeStatus    `json:"magpie,omitempty"`
-	ServerEpoch             string                     `json:"serverEpoch,omitempty"`
-	ModelCatalog            *ModelCatalogSnapshot      `json:"modelCatalog,omitempty"`
-	UsageSummary            *UsageSummaryResponse      `json:"usageSummary,omitempty"`
-	UsageDashboard          *FullUsageDashboardResponse `json:"usageDashboard,omitempty"`
-	UtilityModel            *UtilityModelConfig    `json:"utilityModel,omitempty"`
-	Workbench               *WorkbenchSnapshot     `json:"workbench,omitempty"`
-	PendingPermissions      []PermissionRequest    `json:"pendingPermissions,omitempty"`
-	PendingQuestionnaires   []QuestionnaireRequest `json:"pendingQuestionnaires,omitempty"`
-	DynamicModules          []DynamicModuleSchema  `json:"dynamicModules,omitempty"`
-	CursorSeq               int64                  `json:"cursorSeq"`
+	StewardName           string                      `json:"stewardName"`
+	HostName              string                      `json:"hostName"`
+	HostVersion           string                      `json:"hostVersion"`
+	ProtocolVersion       int                         `json:"protocolVersion"`
+	MainSessionID         string                      `json:"mainSessionId"`
+	Sessions              []ChatSessionSummary        `json:"sessions,omitempty"`
+	ActiveModels          []string                    `json:"activeModels"`
+	Runtime               *RuntimeHealthSummary       `json:"runtime,omitempty"`
+	Decision              *DecisionModelConfig        `json:"decision,omitempty"`
+	Magpie                *MagpieBridgeStatus         `json:"magpie,omitempty"`
+	ServerEpoch           string                      `json:"serverEpoch,omitempty"`
+	ModelCatalog          *ModelCatalogSnapshot       `json:"modelCatalog,omitempty"`
+	UsageSummary          *UsageSummaryResponse       `json:"usageSummary,omitempty"`
+	UsageDashboard        *FullUsageDashboardResponse `json:"usageDashboard,omitempty"`
+	UtilityModel          *UtilityModelConfig         `json:"utilityModel,omitempty"`
+	Workbench             *WorkbenchSnapshot          `json:"workbench,omitempty"`
+	PendingPermissions    []PermissionRequest         `json:"pendingPermissions,omitempty"`
+	PendingQuestionnaires []QuestionnaireRequest      `json:"pendingQuestionnaires,omitempty"`
+	DynamicModules        []DynamicModuleSchema       `json:"dynamicModules,omitempty"`
+	CursorSeq             int64                       `json:"cursorSeq"`
 }
 
 type ModelProviderEndpoints struct {
@@ -620,21 +647,21 @@ type ModelCatalogEntry struct {
 }
 
 type ModelRoutingGroup struct {
-	ID              string   `json:"id"`
-	Ref             string   `json:"ref"`
-	Name            string   `json:"name"`
-	Source          string   `json:"source"`
-	Members         []string `json:"members"`
-	DisabledMembers []string `json:"disabledMembers,omitempty"`
-	Routing         string   `json:"routing"`
-	ManualPick      string   `json:"manualPick,omitempty"`
-	Affinity        string   `json:"affinity"`
-	SinkOnRateLimit bool     `json:"sinkOnRateLimit"`
-	DefaultEffort   string   `json:"defaultEffort"`
-	Note            string   `json:"note,omitempty"`
-	ActiveMemberRef string   `json:"activeMemberRef,omitempty"`
-	FailoverCount24h int     `json:"failoverCount24h,omitempty"`
-	UpdatedAtMs     int64    `json:"updatedAtMs"`
+	ID               string   `json:"id"`
+	Ref              string   `json:"ref"`
+	Name             string   `json:"name"`
+	Source           string   `json:"source"`
+	Members          []string `json:"members"`
+	DisabledMembers  []string `json:"disabledMembers,omitempty"`
+	Routing          string   `json:"routing"`
+	ManualPick       string   `json:"manualPick,omitempty"`
+	Affinity         string   `json:"affinity"`
+	SinkOnRateLimit  bool     `json:"sinkOnRateLimit"`
+	DefaultEffort    string   `json:"defaultEffort"`
+	Note             string   `json:"note,omitempty"`
+	ActiveMemberRef  string   `json:"activeMemberRef,omitempty"`
+	FailoverCount24h int      `json:"failoverCount24h,omitempty"`
+	UpdatedAtMs      int64    `json:"updatedAtMs"`
 }
 
 type RoleModelBindings struct {
@@ -718,4 +745,3 @@ type PermissionReplyResult struct {
 	AuthoritativeDecision string   `json:"authoritativeDecision,omitempty"`
 	RejectedReason        string   `json:"rejectedReason,omitempty"`
 }
-

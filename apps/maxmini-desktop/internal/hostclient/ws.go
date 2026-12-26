@@ -23,6 +23,8 @@ import (
 const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 type EventStream struct {
+	// BeforeConnect reconciles a fresh snapshot before requesting its replay tail.
+	BeforeConnect func(context.Context) (int64, string, error)
 	origin  string
 	lastSeq atomic.Int64
 	onFrame func(EventFrame)
@@ -68,6 +70,13 @@ func (s *EventStream) Run(ctx context.Context) {
 }
 
 func (s *EventStream) connectOnce(ctx context.Context) error {
+	var epoch string
+	if s.BeforeConnect != nil {
+		seq,serverEpoch,err := s.BeforeConnect(ctx)
+		epoch=serverEpoch
+		if err != nil { return err }
+		s.lastSeq.Store(seq)
+	}
 	u, err := url.Parse(s.origin)
 	if err != nil {
 		return err
@@ -84,17 +93,16 @@ func (s *EventStream) connectOnce(ctx context.Context) error {
 	}
 	defer conn.Close()
 
-	go func() {
-		<-ctx.Done()
-		_ = conn.SetDeadline(time.Now())
-		_ = conn.Close()
-	}()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
 
 	keyBytes := make([]byte, 16)
 	_, _ = rand.Read(keyBytes)
 	wsKey := base64.StdEncoding.EncodeToString(keyBytes)
 
 	path := "/ws/bunny/events?afterSeq=" + strconv.FormatInt(s.lastSeq.Load(), 10)
+	if epoch!="" {path+="&serverEpoch="+url.QueryEscape(epoch)}
 	reqStr := fmt.Sprintf(
 		"GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
 		path, host, wsKey,
@@ -117,6 +125,7 @@ func (s *EventStream) connectOnce(ctx context.Context) error {
 		return errors.New("ws invalid Sec-WebSocket-Accept")
 	}
 
+	_ = conn.SetDeadline(time.Time{})
 	if s.onState != nil {
 		s.onState(true)
 	}
@@ -129,14 +138,14 @@ func (s *EventStream) connectOnce(ctx context.Context) error {
 		switch op {
 		case 0x1:
 			var frame EventFrame
-			if err := json.Unmarshal(payload, &frame); err == nil {
-				if frame.Seq > s.lastSeq.Load() {
-					s.lastSeq.Store(frame.Seq)
-				}
-				if s.onFrame != nil {
-					s.onFrame(frame)
-				}
+			if err := json.Unmarshal(payload, &frame); err != nil { return err }
+			if frame.Type == "bunny.seq_expired" || frame.Type == "bunny.seqExpired" || frame.Seq > s.lastSeq.Load()+1 {
+				s.lastSeq.Store(0)
+				return errors.New("事件游标已过期")
 			}
+			if frame.Seq <= s.lastSeq.Load() { continue }
+			if s.onFrame != nil { s.onFrame(frame) }
+			s.lastSeq.Store(frame.Seq)
 		case 0x8:
 			return io.EOF
 		case 0x9:

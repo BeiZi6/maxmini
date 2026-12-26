@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 	"fmt"
 	"strings"
 	"sync"
@@ -87,10 +89,25 @@ type App struct {
 	workbench      hostclient.WorkbenchSnapshot
 	messages       []hostclient.ChatMessage
 	approvals      []hostclient.PermissionRequest
+ pendingBusy map[string]bool
+ detail *workspaceDetail
+ tabs map[string]tabDraft
+ closedTabs map[string]hostclient.ChatSessionSummary
+ tabListOpen bool
+ mainSessionID string
+ spaces []hostclient.SpaceRecord
+ sending map[string]bool
+	turns           map[string]*chatTurn
+	messageRevision uint64
+	toastSessionID  string
+ nextTurn bool
+ audit bool
+ modelBusy bool
+ sheetBusy bool
 	questionnaires []hostclient.QuestionnaireRequest
 	questChoices     map[string]map[string]string
 	questSelectedIDs map[string]map[string][]string
-	questFreeText    map[string]map[string]string
+	questFreeText    map[string]map[string]*string
 
 	chatList         ui.ListState
 	mdOpts           markdown.Options
@@ -190,6 +207,7 @@ func New(cfg Config) *App {
 	dMd := buildMarkdownTheme(darkPalette)
 	lMd := buildMarkdownTheme(lightPalette)
 	return &App{
+		turns:           make(map[string]*chatTurn),
 		cfg:             cfg,
 		client:          hostclient.New(cfg.HostOrigin),
 		guard:           cfg.Guard,
@@ -212,12 +230,13 @@ func New(cfg Config) *App {
 		selectedEffort:   "auto",
 		usageWindow:      "today",
 		endedOpen:        map[string]bool{},
+ pendingBusy:map[string]bool{},tabs:map[string]tabDraft{},closedTabs:map[string]hostclient.ChatSessionSummary{},mainSessionID:"mvs_sunny_root",sending:map[string]bool{},
 		thinkingExpanded: map[string]bool{},
 		appearanceMode:   "system",
 		lightMode:        detectSystemPrefersLight(),
 		questChoices:     map[string]map[string]string{},
 		questSelectedIDs: map[string]map[string][]string{},
-		questFreeText:    map[string]map[string]string{},
+		questFreeText:    map[string]map[string]*string{},
 		modelSheetSelected: map[string]bool{},
 		dynamicStrVals:   map[string]map[string]string{},
 		dynamicBoolVals:  map[string]map[string]bool{},
@@ -303,9 +322,9 @@ func (a *App) currentWindow() *mygo.Window {
 }
 
 func (a *App) StartBackgroundSync() {
+	if a.audit {return}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.streamCancel = cancel
-	go a.RefreshAll(ctx)
 	stream := hostclient.NewEventStream(a.client.Origin(), func(frame hostclient.EventFrame) {
 		a.runOnUI(func() {
 			a.applyEventFrame(frame)
@@ -316,7 +335,8 @@ func (a *App) StartBackgroundSync() {
 			a.updateTrayTooltip()
 		})
 	})
-	go stream.Run(ctx)
+	stream.BeforeConnect=a.reconcile
+ go stream.Run(ctx)
 }
 
 func (a *App) StopBackgroundSync() {
@@ -325,34 +345,29 @@ func (a *App) StopBackgroundSync() {
 	}
 }
 
-func (a *App) RefreshAll(ctx context.Context) {
-	boot, berr := a.client.GetBootstrap(ctx)
+func (a *App) RefreshAll(ctx context.Context) { _,_,_=a.reconcile(ctx) }
+func (a *App) reconcile(ctx context.Context)(int64,string,error){
+ if a.audit {return 0,"",fmt.Errorf("审计模式禁止连接宿主机")}
+ boot,berr:=a.client.GetBootstrap(ctx)
+ if berr!=nil {return 0,"",berr}
 	health, herr := a.client.GetHealth(ctx)
 	prompt, perr := a.client.GetSetupPrompt(ctx)
 	devs, devErr := a.client.GetPairedDevices(ctx)
-
-	targetSession := a.activeSessionID
-	if berr == nil && boot.MainSessionID != "" && (targetSession == "" || targetSession == "bunny-main" || targetSession == "mvs_sunny_root") {
-		targetSession = boot.MainSessionID
-	}
+	spaces, spacesErr:=a.client.Spaces(ctx)
 
 	a.runOnUI(func() {
-		if herr == nil {
+ if spacesErr==nil {a.spaces=spaces}
+ targetSession:=a.activeSessionID
+ if boot.MainSessionID!="" {
+ if targetSession=="" || targetSession==a.mainSessionID {targetSession=boot.MainSessionID}
+ a.mainSessionID=boot.MainSessionID
+ }
+ if herr == nil {
 			a.hostHealth = health
 		}
-		if berr == nil {
-			if targetSession != "" {
-				a.activeSessionID = targetSession
-			}
-			if boot.Workbench != nil {
-				a.workbench = *boot.Workbench
-				if a.activeSpaceID == "" && len(a.workbench.InProgress) > 0 {
-					a.activeSpaceID = a.workbench.InProgress[0].SpaceID
-				}
-			if len(boot.Sessions) > 0 {
-				a.syncChatSessions(boot.Sessions)
-			}
-			}
+a.activeSessionID=targetSession
+			if boot.Workbench!=nil {a.workbench=*boot.Workbench}
+			a.syncChatSessions(boot.Sessions)
 			if boot.UtilityModel != nil {
 				a.utilityCfg = *boot.UtilityModel
 			}
@@ -380,38 +395,34 @@ func (a *App) RefreshAll(ctx context.Context) {
 			if len(boot.DynamicModules) > 0 {
 				a.setDynamicModules(boot.DynamicModules)
 			}
-			a.approvals = boot.PendingPermissions
-			a.questionnaires = boot.PendingQuestionnaires
-		} else {
-			if wb, werr := a.client.GetWorkbench(ctx); werr == nil {
-				a.workbench = wb
-			}
-			if utl, uerr := a.client.GetUtilityConfig(ctx); uerr == nil {
-				a.utilityCfg = utl
-			}
-		}
-		if perr == nil {
+			a.approvals=nil;a.questionnaires=nil
+ for _,v:=range boot.PendingPermissions {a.addApproval(v)}
+ for _,v:=range boot.PendingQuestionnaires {a.addQuestion(v)}
+ if perr == nil {
 			a.setupPrompt = prompt
 		}
 		if devErr == nil {
 			a.pairedDevices = devs.Devices
 		}
 		a.updateTrayTooltip()
-	})
-	a.loadSessionMessages(ctx, targetSession)
+		a.loadSessionMessages(targetSession, true)
+ if targetSession!=boot.MainSessionID {go a.refreshUsageAsync(targetSession)}
+ })
+ return boot.CursorSeq,boot.ServerEpoch,nil
 }
 
-func (a *App) refreshUsageAsync() {
+func (a *App) refreshUsageAsync(id string) {
+ if a.audit {return}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	if dash, err := a.client.GetFullUsageDashboard(ctx, a.activeSessionID); err == nil {
+	if dash, err := a.client.GetFullUsageDashboard(ctx, id); err == nil {
 		a.runOnUI(func() {
-			a.usageDashboard = dash
+			if a.activeSessionID==id {a.usageDashboard=dash}
 		})
 	}
-	if sum, err := a.client.GetUsageSummary(ctx, a.activeSessionID); err == nil {
+	if sum, err := a.client.GetUsageSummary(ctx, id); err == nil {
 		a.runOnUI(func() {
-			a.usageSummary = sum
+			if a.activeSessionID==id {a.usageSummary=sum}
 		})
 	}
 }
@@ -442,7 +453,7 @@ func (a *App) probeMagpieAsync(autoBind, force bool) {
 			}
 			if res.Status.Online {
 				a.setToast("已自动接入本机 Magpie (" + res.Status.Endpoint + ")")
-				go a.refreshUsageAsync()
+				go a.refreshUsageAsync(a.activeSessionID)
 			} else {
 				a.setToast("未检测到在线的本机 Magpie 服务")
 			}
@@ -450,19 +461,33 @@ func (a *App) probeMagpieAsync(autoBind, force bool) {
 	}()
 }
 
-func (a *App) loadSessionMessages(ctx context.Context, sessionID string) {
-	if sessionID == "" {
-		sessionID = "mvs_sunny_root"
-	}
-	msgs, err := a.client.GetMessages(ctx, sessionID)
-	if err != nil {
+// A snapshot must not replace a newer request for the same tab.
+func (a *App) loadSessionMessages(sessionID string, reconcile bool) {
+	if sessionID == "" || a.audit || sessionID != a.activeSessionID {
 		return
 	}
-	a.runOnUI(func() {
-		if a.activeSessionID == sessionID {
-			a.messages = msgs
-		}
-	})
+	a.messageRevision++
+	revision := a.messageRevision
+	turn := a.turns[sessionID]
+	refreshStop := turn != nil && (turn.stop == stopAccepted || turn.stop == stopConflict)
+	client := a.client
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		msgs, err := client.GetMessages(ctx, sessionID)
+		a.runOnUI(func() {
+			if a.quitting.Load() || a.activeSessionID != sessionID || a.messageRevision != revision {
+				return
+			}
+			if err != nil {
+				if refreshStop && a.turns[sessionID] == turn {
+					a.turnToast(sessionID, "对话刷新失败，请重试")
+				}
+				return
+			}
+			a.applySessionMessages(sessionID, turn, refreshStop, reconcile, msgs)
+		})
+	}()
 }
 
 func (a *App) runOnUI(fn func()) {
@@ -473,10 +498,11 @@ func (a *App) runOnUI(fn func()) {
 		w.Update(fn)
 		return
 	}
-	fn()
+	if a.streamCancel!=nil { mygo.RunOnMain(fn) } else {fn()}
 }
 
 func (a *App) setToast(msg string) {
+	a.toastSessionID = ""
 	a.statusToast = msg
 	a.statusToastAt = time.Now()
 }
@@ -554,7 +580,7 @@ func (a *App) View(c *ui.Context) {
 		// Right: Main canvas with integrated Alma topBar (no harsh bar slicing across sidebar)
 		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Clip().Background(p.Background).Children(func() {
 			a.viewMainTopBar(c, p)
-			if a.statusToast != "" && time.Since(a.statusToastAt) < 7*time.Second {
+			if a.statusToast != "" && (a.toastSessionID == "" || a.toastSessionID == a.activeSessionID) && time.Since(a.statusToastAt) < 7*time.Second {
 				ui.Row(c).FillWidth().Justify(ui.Center).PaddingX(24).PaddingY(4).Children(func() {
 					ui.Row(c).FillWidth().MaxWidth(760).PaddingX(12).PaddingY(7).Radius(9).Background(p.Card).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
 						ui.Box(c).Size(6, 6).Radius(3).Background(p.Green)
@@ -570,8 +596,9 @@ func (a *App) View(c *ui.Context) {
 					})
 				})
 			}
-			a.viewMainRightPane(c, p)
+			if a.detail!=nil && !a.settingsOpen {a.viewDetail(c,p)}else{a.viewMainRightPane(c, p)}
 			a.viewUsagePopoverOverlay(c, p)
+			if a.tabListOpen {a.viewTabList(c,p)}
 			a.viewModelPickerOverlay(c, p)
 			a.viewProviderModelSheetOverlay(c, p)
 			a.viewProviderEditorOverlay(c, p)
@@ -585,7 +612,14 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 
 		// Left: Restrained Alma/browser-style multi-conversation tab bar + '+' new tab
 		ui.Row(c).Padding(3).Radius(10).Background(p.RecessedWell).Border(1, p.Border).Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-			for idx, sess := range a.chatSessions {
+			width,_:=c.Size()
+			limit:=max(1,int((width-a.splitWidth-355)/150))
+			visible:=a.chatSessions
+			if len(visible)>limit {
+				visible=append([]hostclient.ChatSessionSummary(nil),visible[:limit]...)
+				for _,s:=range a.chatSessions[limit:] {if s.SessionID==a.activeSessionID {visible[limit-1]=s}}
+			}
+			for idx, sess := range visible {
 				isSelected := !a.settingsOpen && a.activeTab == TabChat && a.activeSessionID == sess.SessionID
 				tabKey := "chat-tab-" + sess.SessionID
 				btn := ui.Row(c.Key(tabKey)).Height(30).PaddingX(9).Radius(8).Gap(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).Shrink(0)
@@ -626,7 +660,7 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 					}
 					labelNode := ui.Text(c, sTitle).FontSize(12.5).FontWeight(500).TextColor(tc).MaxLines(1).Ellipsis("…")
 					if isPrimary {
-						labelNode.NoWrap()
+						labelNode.MaxWidth(100)
 					} else {
 						labelNode.MaxWidth(120)
 					}
@@ -635,9 +669,7 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 						if closeTab.Hovered() {
 							closeTab.Background(p.HoverFill)
 						}
-						if closeTab.Clicked() {
-							a.CloseChatSession(sID)
-						}
+						closeTab.OnClick(func(){a.CloseChatSession(sID)})
 						closeTab.Draw(func(pt *ui.Painter, r ui.Rect) {
 							drawIconCloseSmall(pt, ui.Rect{X: r.X + 3, Y: r.Y + 3, W: 10, H: 10}, p.MutedFg)
 						})
@@ -645,6 +677,9 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 				})
 			}
 
+			if len(a.closedTabs)>0 || len(visible)<len(a.chatSessions) {
+				if pillActionButton(c,"chat-tab-list","全部对话",a.tabListOpen,p,nil).Clicked(){a.tabListOpen=!a.tabListOpen}
+			}
 			addBtn := ui.Box(c.Key("btn-new-chat-tab")).Size(28, 28).Radius(7).Center().Cursor(ui.CursorPointer).Shrink(0).Tooltip("新建独立对话")
 			if addBtn.Hovered() {
 				addBtn.Background(p.HoverFill)
@@ -709,6 +744,17 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 	})
 }
 
+func (a *App) viewTabList(c *ui.Context,p Palette){
+	ui.Column(c.Key("tab-list")).Absolute().Top(46).Left(12).Width(300).MaxHeight(430).Padding(10).Background(p.Popover).Border(1,p.Border).Radius(12).Children(func(){
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func(){ui.Text(c,"全部对话").FontSize(13).Bold().TextColor(p.Foreground);ui.Spacer(c);if pillActionButton(c,"tab-list-close","收起",false,p,nil).Clicked(){a.tabListOpen=false}})
+		ui.Scroll(c).FillWidth().MaxHeight(365).Children(func(){ui.Column(c).FillWidth().Gap(4).Children(func(){
+			row:=func(s hostclient.ChatSessionSummary,closed bool){label:=s.Title;if closed{label="重新打开 · "+label};if pillActionButton(c,"reopen-"+s.SessionID,label,s.SessionID==a.activeSessionID,p,nil).Clicked(){a.openNamedSession(s.SpaceID,s.SessionID,s.Title)}}
+			for _,s:=range a.chatSessions {row(s,false)}
+			for _,id:=range slices.Sorted(maps.Keys(a.closedTabs)) {row(a.closedTabs[id],true)}
+		})})
+	})
+}
+
 func (a *App) viewMainRightPane(c *ui.Context, p Palette) {
 	if !a.settingsOpen && a.activeTab == TabChat {
 		ui.Column(c.Key("right-pane-chat")).FillWidth().Grow(1).Background(p.Background).Children(func() {
@@ -760,9 +806,6 @@ func (a *App) viewMainRightPane(c *ui.Context, p Palette) {
 				tabTarget := item.tab
 				if row.Clicked() {
 					a.OpenSettings(tabTarget)
-					if tabTarget == TabUsage {
-						go a.refreshUsageAsync()
-					}
 				}
 				row.Children(func() {
 					ui.Text(c, item.label).FontSize(12.5).FontWeight(500).TextColor(tc)
@@ -795,68 +838,19 @@ func (a *App) applyEventFrame(frame hostclient.EventFrame) {
 			defer cancel()
 			if wb, err := a.client.GetWorkbench(ctx); err == nil {
 				a.runOnUI(func() {
-					a.workbench = wb
-					a.updateTrayTooltip()
+					if wb.CursorSeq>=a.workbench.CursorSeq {a.workbench=wb}
+ a.updateTrayTooltip()
 				})
 			}
 		}()
-	case "bunny.message.delta":
-		var p struct {
-			SessionID string `json:"sessionId"`
-			TurnID    string `json:"turnId"`
-			DeltaText string `json:"deltaText"`
-		}
-		if json.Unmarshal(frame.Payload, &p) == nil && (p.SessionID == a.activeSessionID || p.SessionID == "") {
-			msgID := "stream-" + p.TurnID
-			if n := len(a.messages); n > 0 && a.messages[n-1].ID == msgID {
-				a.messages[n-1].Markdown += p.DeltaText
-				a.messages[n-1].Streaming = true
-			} else {
-				a.messages = append(a.messages, hostclient.ChatMessage{
-					ID:          msgID,
-					SessionID:   p.SessionID,
-					Role:        "assistant",
-					StewardName: "Sunny",
-					Markdown:    p.DeltaText,
-					Streaming:   true,
-					TurnID:      p.TurnID,
-					CreatedAtMs: frame.Ts,
-				})
-			}
-		}
-	case "bunny.message.final":
-		var p struct {
-			SessionID string `json:"sessionId"`
-			TurnID    string `json:"turnId"`
-			Markdown  string `json:"markdown"`
-		}
-		if json.Unmarshal(frame.Payload, &p) == nil && (p.SessionID == a.activeSessionID || p.SessionID == "") {
-			msgID := "stream-" + p.TurnID
-			found := false
-			for i := len(a.messages) - 1; i >= 0; i-- {
-				if a.messages[i].ID == msgID {
-					a.messages[i].Markdown = p.Markdown
-					a.messages[i].Streaming = false
-					found = true
-					break
-				}
-			}
-			if !found {
-				a.messages = append(a.messages, hostclient.ChatMessage{
-					ID:          fmt.Sprintf("msg-%d", frame.Seq),
-					SessionID:   p.SessionID,
-					Role:        "assistant",
-					StewardName: "Sunny",
-					Markdown:    p.Markdown,
-					CreatedAtMs: frame.Ts,
-				})
-			}
-		}
+	case "bunny.turn.started", "bunny.turn.ended", "bunny.assistant.response_discarded",
+		"bunny.message.delta", "bunny.message.committed", "bunny.message.final",
+		"bunny.turn.effort_decided", "bunny.turn.thinking_delta", "bunny.turn.tool_progress":
+		a.applyTurnFrame(frame)
 	case "bunny.permission.ask":
 		var req hostclient.PermissionRequest
-		if json.Unmarshal(frame.Payload, &req) == nil && req.RequestID != "" {
-			a.approvals = append(a.approvals, req)
-			a.notifyUser("Sunny Approval Needed", req.ToolName+": "+req.Summary)
+		if json.Unmarshal(frame.Payload, &req) == nil && a.addApproval(req) {
+ a.notifyUser("Sunny 需要授权", req.ToolName+": "+req.Summary)
 		}
 	case "bunny.permission.resolved":
 		var res struct {
@@ -868,9 +862,7 @@ func (a *App) applyEventFrame(frame hostclient.EventFrame) {
 			for _, id := range res.ResolvedIDs {
 				resolved[id] = true
 			}
-			for _, id := range res.RequestIDs {
-				resolved[id] = true
-			}
+			if res.ResolvedIDs==nil {for _,id:=range res.RequestIDs {resolved[id]=true}}
 			kept := a.approvals[:0]
 			for _, req := range a.approvals {
 				if !resolved[req.RequestID] {
@@ -881,8 +873,7 @@ func (a *App) applyEventFrame(frame hostclient.EventFrame) {
 		}
 	case "bunny.questionnaire.ask":
 		var q hostclient.QuestionnaireRequest
-		if json.Unmarshal(frame.Payload, &q) == nil && q.ID() != "" {
-			a.questionnaires = append(a.questionnaires, q)
+		if json.Unmarshal(frame.Payload, &q) == nil && a.addQuestion(q) {
 			a.notifyUser("Sunny 需要你确认", q.Title)
 		}
 	case "bunny.questionnaire.state":
@@ -890,10 +881,15 @@ func (a *App) applyEventFrame(frame hostclient.EventFrame) {
 			RequestID string `json:"requestId"`
 			Status    string `json:"status"`
 		}
-		if json.Unmarshal(frame.Payload, &st) == nil && st.RequestID != "" && st.Status != "pending" {
+		if json.Unmarshal(frame.Payload, &st) == nil && st.RequestID != "" && (st.Status=="answered"||st.Status=="dismissed"||st.Status=="expired") {
 			a.removeQuestionnaire(st.RequestID)
 		}
+	case "bunny.thread.title_updated":
+		var summary hostclient.ChatSessionSummary
+		if json.Unmarshal(frame.Payload,&summary)==nil && summary.Title!="" {for i,s:=range a.chatSessions {if s.SessionID==summary.SessionID {a.chatSessions[i].Title=summary.Title}}}
 	case "bunny.models.updated":
+		var override hostclient.ChatSessionSummary
+		if json.Unmarshal(frame.Payload,&override)==nil && override.SessionID!="" && override.ModelRef!="" {a.applySessionModel(override);return}
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -923,85 +919,8 @@ func (a *App) applyEventFrame(frame hostclient.EventFrame) {
 		if json.Unmarshal(frame.Payload, &p) == nil && len(p.Modules) > 0 {
 			a.setDynamicModules(p.Modules)
 		}
-	case "bunny.turn.effort_decided":
-		var p struct {
-			SessionID      string `json:"sessionId"`
-			TurnID         string `json:"turnId"`
-			Mode           string `json:"mode"`
-			ResolvedEffort string `json:"resolvedEffort"`
-			Reason         string `json:"reason"`
-			LatencyMs      int    `json:"latencyMs"`
-		}
-		if json.Unmarshal(frame.Payload, &p) == nil && (p.SessionID == a.activeSessionID || p.SessionID == "") {
-			msgID := "stream-" + p.TurnID
-			idx := -1
-			for i := len(a.messages) - 1; i >= 0; i-- {
-				if a.messages[i].ID == msgID || a.messages[i].TurnID == p.TurnID {
-					idx = i
-					break
-				}
-			}
-			if idx >= 0 {
-				a.messages[idx].EffortMode = p.Mode
-				a.messages[idx].EffortResolved = p.ResolvedEffort
-				a.messages[idx].EffortReason = p.Reason
-				a.messages[idx].EffortLatencyMs = p.LatencyMs
-			} else {
-				a.messages = append(a.messages, hostclient.ChatMessage{
-					ID:              msgID,
-					SessionID:       p.SessionID,
-					Role:            "assistant",
-					StewardName:     "Sunny",
-					Streaming:       true,
-					TurnID:          p.TurnID,
-					EffortMode:      p.Mode,
-					EffortResolved:  p.ResolvedEffort,
-					EffortReason:    p.Reason,
-					EffortLatencyMs: p.LatencyMs,
-					CreatedAtMs:     frame.Ts,
-				})
-			}
-		}
-	case "bunny.turn.thinking_delta":
-		var p struct {
-			SessionID string `json:"sessionId"`
-			TurnID    string `json:"turnId"`
-			Delta     string `json:"delta"`
-		}
-		if json.Unmarshal(frame.Payload, &p) == nil && p.Delta != "" && (p.SessionID == a.activeSessionID || p.SessionID == "") {
-			msgID := "stream-" + p.TurnID
-			if n := len(a.messages); n > 0 && (a.messages[n-1].ID == msgID || a.messages[n-1].TurnID == p.TurnID) {
-				a.messages[n-1].ThinkingText += p.Delta
-				a.messages[n-1].Streaming = true
-			} else {
-				a.messages = append(a.messages, hostclient.ChatMessage{
-					ID:           msgID,
-					SessionID:    p.SessionID,
-					Role:         "assistant",
-					StewardName:  "Sunny",
-					ThinkingText: p.Delta,
-					Streaming:    true,
-					TurnID:       p.TurnID,
-					CreatedAtMs:  frame.Ts,
-				})
-			}
-		}
-	case "bunny.turn.tool_progress":
-		var p struct {
-			SessionID string `json:"sessionId"`
-			TurnID    string `json:"turnId"`
-			Summary   string `json:"summary"`
-		}
-		if json.Unmarshal(frame.Payload, &p) == nil && (p.SessionID == a.activeSessionID || p.SessionID == "") {
-			for i := len(a.messages) - 1; i >= 0; i-- {
-				if a.messages[i].TurnID == p.TurnID {
-					a.messages[i].ToolProgress = p.Summary
-					break
-				}
-			}
-		}
 	case "bunny.usage.updated":
-		go a.refreshUsageAsync()
+		go a.refreshUsageAsync(a.activeSessionID)
 	case "bunny.magpie.status":
 		var p struct {
 			Status hostclient.MagpieBridgeStatus `json:"status"`
@@ -1020,20 +939,25 @@ func (a *App) applyEventFrame(frame hostclient.EventFrame) {
 }
 
 func (a *App) ensurePrimarySessionTab() {
-	for _, s := range a.chatSessions {
-		if s.IsPrimary || s.SessionID == "mvs_sunny_root" {
-			return
-		}
-	}
-	a.chatSessions = append([]hostclient.ChatSessionSummary{{SessionID: "mvs_sunny_root", Title: "Sunny", IsPrimary: true}}, a.chatSessions...)
+	for _,s:=range a.chatSessions {if s.IsPrimary {return}}
+	a.chatSessions=append([]hostclient.ChatSessionSummary{{SessionID:a.mainSessionID,Title:"Sunny",IsPrimary:true}},a.chatSessions...)
 }
 
 func (a *App) syncChatSessions(incoming []hostclient.ChatSessionSummary) {
-	if len(incoming) == 0 {
-		a.ensurePrimarySessionTab()
-		return
+	seen:=map[string]bool{}
+	var open []hostclient.ChatSessionSummary
+	for _,s:=range incoming {
+		if s.SessionID=="" || seen[s.SessionID] {continue}
+		seen[s.SessionID]=true
+		if s.IsPrimary {a.mainSessionID=s.SessionID}
+		if _,closed:=a.closedTabs[s.SessionID];closed && !s.IsPrimary {a.closedTabs[s.SessionID]=s;continue}
+		open=append(open,s)
+		if s.SessionID==a.activeSessionID {a.activeSpaceID=s.SpaceID}
+		if s.ModelRef!="" {a.applySessionModel(s)}
 	}
-	a.chatSessions = append([]hostclient.ChatSessionSummary(nil), incoming...)
+	// A task conversation may not be part of the host's named chat list.
+	for _,s:=range a.chatSessions {if !seen[s.SessionID] && !s.IsPrimary && (s.SpaceID!="" || s.SessionID==a.activeSessionID || a.sending[s.SessionID]) {open=append(open,s)}}
+	a.chatSessions=open
 	a.ensurePrimarySessionTab()
 }
 
@@ -1041,7 +965,7 @@ func (a *App) currentSettingsSubTab() Tab {
 	if a.activeTab != TabChat {
 		return a.activeTab
 	}
-	if a.settingsSubTab == TabPairing || a.settingsSubTab == TabUpdate || a.settingsSubTab == TabUtility {
+	if a.settingsSubTab != TabChat {
 		return a.settingsSubTab
 	}
 	return TabUtility
@@ -1051,14 +975,20 @@ func (a *App) OpenSettings(sub Tab) {
 	if sub == TabChat {
 		sub = TabUtility
 	}
-	a.settingsOpen = true
+	if sub == TabUsage && !a.audit {
+		go a.refreshUsageAsync(a.activeSessionID)
+	}
+	a.detail=nil
+ a.tabListOpen=false
+ a.settingsOpen = true
 	a.modelPickerOpen = false
 	a.modelSheetOpen = false
 	a.providerEditorOpen = false
+	a.provEditRawKey=""
 	a.settingsSubTab = sub
 	a.activeTab = sub
 	a.usageOpen = false
-	if sub == TabPairing {
+	if sub == TabPairing && !a.audit {
 		if a.pairingBundle.Code == "" {
 			go a.refreshPairingBundle()
 		}
@@ -1071,23 +1001,25 @@ func (a *App) CloseSettings() {
 	a.modelPickerOpen = false
 	a.modelSheetOpen = false
 	a.providerEditorOpen = false
+	a.provEditRawKey=""
 	a.activeTab = TabChat
 }
 
 func (a *App) selectChatSessionTab(spaceID, sessionID string) {
-	a.settingsOpen = false
-	a.usageOpen = false
-	if a.activeTab == TabChat && a.activeSessionID == sessionID && a.activeSpaceID == spaceID {
-		return
-	}
+	a.detail=nil
+	a.tabListOpen=false
+	a.CloseSettings()
+	a.usageOpen=false
+	if a.activeSessionID==sessionID && a.activeSpaceID==spaceID {return}
 	a.switchActiveSession(spaceID, sessionID)
 }
 
 func (a *App) openNamedSession(spaceID, sessionID, title string) {
 	if sessionID == "" {
-		sessionID = "mvs_sunny_root"
+		sessionID = a.mainSessionID
 	}
 	a.ensurePrimarySessionTab()
+	if s,ok:=a.closedTabs[sessionID];ok {delete(a.closedTabs,sessionID);a.chatSessions=append(a.chatSessions,s)}
 	found := false
 	for _, s := range a.chatSessions {
 		if s.SessionID == sessionID {
@@ -1103,7 +1035,7 @@ func (a *App) openNamedSession(spaceID, sessionID, title string) {
 			SessionID: sessionID,
 			Title:     title,
 			SpaceID:   spaceID,
-			IsPrimary: sessionID == "mvs_sunny_root",
+			IsPrimary: sessionID == a.mainSessionID,
 		})
 	}
 	a.selectChatSessionTab(spaceID, sessionID)
@@ -1113,7 +1045,7 @@ func (a *App) CreateNewChatSession() {
 	a.ensurePrimarySessionTab()
 	a.settingsOpen = false
 	a.activeTab = TabChat
-	localID := fmt.Sprintf("mvs_chat_%x", time.Now().UnixNano()&0xffffffff)
+	localID := fmt.Sprintf("mvs_chat_%x", time.Now().UnixNano())
 	label := fmt.Sprintf("新对话 %d", len(a.chatSessions))
 	a.chatSessions = append(a.chatSessions, hostclient.ChatSessionSummary{
 		SessionID:   localID,
@@ -1122,13 +1054,12 @@ func (a *App) CreateNewChatSession() {
 		CreatedAtMs: time.Now().UnixMilli(),
 		UpdatedAtMs: time.Now().UnixMilli(),
 	})
-	a.activeSpaceID = ""
-	a.activeSessionID = localID
-	a.messages = nil
+	a.switchActiveSession("",localID)
+	if a.audit{return}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if created, err := a.client.CreateSession(ctx, label, ""); err == nil && created.SessionID != "" {
+		if created, err := a.client.CreateSessionWithID(ctx,localID,label,""); err == nil && created.SessionID != "" {
 			a.runOnUI(func() {
 				for i := range a.chatSessions {
 					if a.chatSessions[i].SessionID == localID {
@@ -1145,14 +1076,16 @@ func (a *App) CreateNewChatSession() {
 }
 
 func (a *App) CloseChatSession(sessionID string) {
-	if sessionID == "" || sessionID == "mvs_sunny_root" {
+	if a.sending[sessionID] {a.setToast("请等待发送完成");return}
+ for _,s:=range a.chatSessions {if s.SessionID==sessionID && s.IsPrimary {return}}
+ if sessionID == "" || sessionID == a.mainSessionID {
 		return
 	}
 	kept := make([]hostclient.ChatSessionSummary, 0, len(a.chatSessions))
 	for _, s := range a.chatSessions {
 		if s.SessionID != sessionID || s.IsPrimary {
 			kept = append(kept, s)
-		}
+		} else {a.closedTabs[s.SessionID]=s}
 	}
 	a.chatSessions = kept
 	a.ensurePrimarySessionTab()
@@ -1160,11 +1093,7 @@ func (a *App) CloseChatSession(sessionID string) {
 		fallback := a.chatSessions[len(a.chatSessions)-1]
 		a.switchActiveSession(fallback.SpaceID, fallback.SessionID)
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = a.client.DeleteSession(ctx, sessionID)
-	}()
+
 }
 
 func (a *App) ChatSessions() []hostclient.ChatSessionSummary {
@@ -1176,19 +1105,19 @@ func (a *App) SettingsOpen() bool { return a.settingsOpen || a.activeTab != TabC
 
 func (a *App) switchActiveSession(spaceID, sessionID string) {
 	if sessionID == "" {
-		sessionID = "mvs_sunny_root"
+		sessionID = a.mainSessionID
 	}
-	a.activeSpaceID = spaceID
+	a.saveDraft();a.detail=nil;a.CloseSettings();a.effortMenuOpen=false
+ a.activeSpaceID = spaceID
 	a.activeSessionID = sessionID
+ a.restoreDraft(sessionID)
+ a.usageSummary.SessionContext=hostclient.SessionContextFill{};a.usageDashboard.SessionContext=hostclient.SessionContextFill{}
 	a.settingsOpen = false
 	a.activeTab = TabChat
 	a.messages = nil
 	a.chatList.FollowEnd = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		a.loadSessionMessages(ctx, sessionID)
-	}()
+ if a.audit {return};go a.refreshUsageAsync(sessionID)
+	a.loadSessionMessages(sessionID, false)
 }
 
 func (a *App) SeedWorkbenchForTest(wb hostclient.WorkbenchSnapshot, msgs []hostclient.ChatMessage, approvals []hostclient.PermissionRequest, mods []hostclient.DynamicModuleSchema) {

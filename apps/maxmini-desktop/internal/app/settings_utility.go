@@ -93,7 +93,9 @@ func (a *App) viewUtilityAndModules(c *ui.Context, p Palette) {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 						ui.Text(c, "角色模型指派").FontSize(14).FontWeight(600).TextColor(p.Foreground)
 						ui.Spacer(c)
-						statusTag(c, "主对话默认思考: 自动 (Auto)", p.SecondaryFg, p.RecessedWell)
+						eff:=a.modelCatalog.RoleBindings.DefaultEffort
+						if eff=="" {eff="auto"}
+						statusTag(c,"主对话默认思考："+effortPillShortLabel(eff),p.SecondaryFg,p.RecessedWell)
 					})
 
 					primaryRef := a.modelCatalog.RoleBindings.Primary
@@ -142,20 +144,9 @@ func (a *App) viewUtilityAndModules(c *ui.Context, p Palette) {
 
 					providers := a.modelCatalog.Providers
 					if len(providers) == 0 {
-						providers = []hostclient.ModelProviderRecord{{
-							ID:                   "magpie-local",
-							Name:                 "本机 Magpie 网关",
-							Protocol:             "openai-chat",
-							BaseURL:              a.magpieStatus.Endpoint,
-							AuthMode:             "magpie-bridge",
-							CredentialConfigured: a.magpieStatus.Online,
-							Enabled:              true,
-							Builtin:              true,
-							PickedFromCount:      a.magpieStatus.ModelCount,
-						}}
-					}
-
-					for _, prov := range providers {
+						ui.Text(c,"尚无可用渠道").FontSize(12).TextColor(p.MutedFg)
+ }
+ for _, prov := range providers {
 						a.viewProviderRowCard(c, p, prov)
 					}
 				})
@@ -263,8 +254,8 @@ func (a *App) viewProviderRowCard(c *ui.Context, p Palette, prov hostclient.Mode
 			ui.Box(c).Size(7, 7).Radius(3.5).Background(dotCol).Shrink(0)
 			ui.Text(c, prov.Name).FontSize(13).FontWeight(600).TextColor(p.Foreground).NoWrap()
 			if prov.Builtin {
-				if prov.CredentialConfigured {
-					statusTag(c, "在线 · 127.0.0.1:3425", p.Green, p.GreenSoft)
+				if a.magpieStatus.Online && prov.Enabled {
+					statusTag(c, "在线", p.Green, p.GreenSoft)
 				} else {
 					statusTag(c, "离线", p.Amber, p.AmberSoft)
 				}
@@ -292,10 +283,10 @@ func (a *App) viewProviderRowCard(c *ui.Context, p Palette, prov hostclient.Mode
 				go func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 					defer cancel()
-					lat, ok, errMsg, err := a.client.TestProviderConnectivity(ctx, pid)
+					lat, ok, _, err := a.client.TestProviderConnectivity(ctx, pid)
 					a.runOnUI(func() {
 						if err != nil || !ok {
-							a.setToast("测速失败：" + errMsg)
+							a.setToast("测速失败，请检查渠道配置")
 						} else {
 							a.setToast(fmt.Sprintf("%s 连通正常（%d ms）", prov.Name, lat))
 						}
@@ -370,7 +361,7 @@ func (a *App) viewAssistToggleRow(c *ui.Context, p Palette, key, label string, v
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				_, _ = a.client.SaveUtilityConfig(ctx, cfg)
+				if _,err:=a.client.SaveUtilityConfig(ctx,cfg);err!=nil {a.runOnUI(func(){if *val!=prev {*val=prev};a.setToast("辅助能力保存失败，请重试")})}
 			}()
 		}
 	})

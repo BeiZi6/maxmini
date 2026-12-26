@@ -64,84 +64,42 @@ func (a *App) activeChatModelShortName() string {
 }
 
 func (a *App) applySelectedModelForTarget(modelRef string) {
-	target := a.modelPickerTarget
-	a.modelPickerOpen = false
-	a.modelPickerSearch = ""
-
-	if target == "chat" {
-		a.sessionModelRef = modelRef
-		a.modelCatalog.RoleBindings.Primary = modelRef
-		a.runtimeCfg.Model = modelRef
-		// Real-time effort clamping against new model capabilities
-		if entry := a.findCatalogModel(modelRef); entry != nil {
-			a.clampSelectedEffortForEntry(entry)
-		}
-		eff := a.selectedEffort
-		if eff == "" {
-			eff = "auto"
-		}
-		sessID := a.activeSessionID
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-			defer cancel()
-			if err := a.client.SetSessionModel(ctx, sessID, modelRef, eff, true); err != nil {
-				a.runOnUI(func() { a.setToast("切换模型失败：" + err.Error()) })
-				return
-			}
-			a.runOnUI(func() { a.setToast("已切换模型为 " + modelRef) })
-		}()
-		return
-	}
-
-	// Role matrix assignment: primary / subtask / utility / decision
-	patch := map[string]any{}
+	if a.modelBusy || a.audit {return}
+	target, session, effort := a.modelPickerTarget, a.activeSessionID, a.selectedEffort
 	switch target {
-	case "primary":
-		a.modelCatalog.RoleBindings.Primary = modelRef
-		a.sessionModelRef = modelRef
-		a.runtimeCfg.Model = modelRef
-		patch["primary"] = modelRef
-	case "subtask":
-		a.modelCatalog.RoleBindings.Subtask = modelRef
-		patch["subtask"] = modelRef
-	case "utility":
-		a.modelCatalog.RoleBindings.Utility = modelRef
-		patch["utility"] = modelRef
-	case "decision":
-		a.modelCatalog.RoleBindings.Decision = modelRef
-		patch["decision"] = modelRef
+	case "chat", "primary", "subtask", "utility", "decision":
+	default: return
 	}
+	a.modelBusy = true
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		ctx,cancel:=context.WithTimeout(context.Background(),6*time.Second)
 		defer cancel()
-		if cat, err := a.client.UpdateModelRoles(ctx, patch); err == nil {
-			a.runOnUI(func() {
-				a.modelCatalog = cat
-				a.setToast("已更新角色模型：" + modelRef)
-			})
+		var cat hostclient.ModelCatalogSnapshot
+		var override hostclient.ChatSessionSummary
+		var err error
+		if target=="chat" {
+			override,err=a.client.SetSessionModel(ctx,session,modelRef,effort)
+		} else {
+			cat,err=a.client.UpdateModelRoles(ctx,map[string]any{target:modelRef})
 		}
+		a.runOnUI(func(){
+			a.modelBusy=false
+			if err!=nil {a.setToast("模型切换失败，已保留原设置："+err.Error());return}
+			if target=="chat" {a.applySessionModel(override)} else {a.modelCatalog=cat}
+			if a.modelPickerTarget==target && (target!="chat" || session==a.activeSessionID) {a.modelPickerOpen=false;a.modelPickerSearch=""}
+			a.setToast("已更新模型："+modelRef)
+		})
 	}()
 }
 
-func (a *App) clampSelectedEffortForEntry(entry *hostclient.ModelCatalogEntry) {
-	if entry == nil {
-		return
+func (a *App) applySessionModel(update hostclient.ChatSessionSummary) {
+	id:=update.SessionID
+	if id=="" || update.ModelRef=="" {return}
+	for i,s:=range a.chatSessions {
+		if s.SessionID==id {a.chatSessions[i].ModelRef=update.ModelRef;a.chatSessions[i].Effort=update.Effort}
 	}
-	if a.selectedEffort == "" || a.selectedEffort == "auto" {
-		a.selectedEffort = "auto"
-		return
-	}
-	if !entry.Reasoning || len(entry.SupportedEfforts) == 0 {
-		a.selectedEffort = "auto"
-		return
-	}
-	for _, e := range entry.SupportedEfforts {
-		if strings.EqualFold(e, a.selectedEffort) {
-			return
-		}
-	}
-	// Clamp smoothly to closest supported tier
-	a.selectedEffort = entry.SupportedEfforts[len(entry.SupportedEfforts)-1]
+	if draft,ok:=a.tabs[id];ok {draft.model,draft.effort=update.ModelRef,update.Effort;a.tabs[id]=draft}
+	if id==a.activeSessionID {a.sessionModelRef,a.selectedEffort=update.ModelRef,update.Effort;a.effortMenuOpen=false}
 }
 
 func (a *App) openProviderModelSheet(providerID string) {
@@ -171,6 +129,9 @@ func (a *App) openProviderModelSheet(providerID string) {
 		}
 	}
 	a.modelSheetItems = localItems
+	if a.audit {
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
@@ -278,7 +239,7 @@ func (a *App) viewModelPickerOverlay(c *ui.Context, p Palette) {
 					var groups []hostclient.ModelCatalogEntry
 					var normals []hostclient.ModelCatalogEntry
 					for _, m := range a.modelCatalog.Models {
-						if !m.Enabled {
+						if !m.Enabled || m.Delisted {
 							continue
 						}
 						if !matchesModelFilter(m, a.modelPickerSearch, a.modelPickerFilter) {
@@ -292,7 +253,7 @@ func (a *App) viewModelPickerOverlay(c *ui.Context, p Palette) {
 					}
 
 					if len(groups) > 0 {
-						ui.Text(c, "智能路由组 (group/*)").FontSize(11).FontWeight(600).TextColor(p.MutedFg).PaddingStart(4)
+						ui.Text(c, "智能路由组").FontSize(11).FontWeight(600).TextColor(p.MutedFg).PaddingStart(4)
 						for _, m := range groups {
 							a.viewModelPickerItemRow(c, p, m, curSelected == m.Ref)
 						}
@@ -380,6 +341,7 @@ func (a *App) viewProviderModelSheetOverlay(c *ui.Context, p Palette) {
 					}
 					ui.Text(c, fmt.Sprintf("候选 %d 个 · 已勾选启用 %d 个", len(a.modelSheetItems), enabledCnt)).FontSize(11.5).TextColor(p.MutedFg)
 				})
+				if pillActionButton(c,"ms-cancel","取消",false,p,nil).Clicked() {a.modelSheetOpen=false}
 				if pillActionButton(c, "ms-fetch", "拉取远端", false, p, nil).Clicked() {
 					pid := a.modelSheetProviderID
 					go func() {
@@ -395,25 +357,24 @@ func (a *App) viewProviderModelSheetOverlay(c *ui.Context, p Palette) {
 						}
 					}()
 				}
-				if solidPillButton(c, "ms-done", "完成", true, false, p).Clicked() {
-					pid := a.modelSheetProviderID
-					var enabled []string
-					for id, on := range a.modelSheetSelected {
-						if on {
-							enabled = append(enabled, id)
-						}
-					}
-					a.modelSheetOpen = false
-					go func() {
-						ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-						defer cancel()
-						_, _ = a.client.UpdateProviderEnabledModels(ctx, pid, enabled, nil)
-						if cat, err := a.client.GetModelCatalog(ctx); err == nil {
-							a.runOnUI(func() {
-								a.modelCatalog = cat
-								a.setToast("已保存启用模型列表")
-							})
-						}
+				if solidPillButton(c,"ms-done","完成",true,a.sheetBusy,p).Clicked() && !a.sheetBusy {
+					pid:=a.modelSheetProviderID
+					var enabled,custom []string
+					for id,on:=range a.modelSheetSelected {if on {enabled=append(enabled,id)}}
+					for _,m:=range a.modelSheetItems {if m.CustomAdded && a.modelSheetSelected[m.ModelID] {custom=append(custom,m.ModelID)}}
+					a.sheetBusy=true
+					go func(){
+						ctx,cancel:=context.WithTimeout(context.Background(),8*time.Second);defer cancel()
+						_,err:=a.client.UpdateProviderEnabledModels(ctx,pid,enabled,custom)
+						var cat hostclient.ModelCatalogSnapshot
+						if err==nil {cat,err=a.client.GetModelCatalog(ctx)}
+						a.runOnUI(func(){
+							a.sheetBusy=false
+							if err!=nil {a.setToast("模型列表保存或刷新失败："+err.Error());return}
+							a.modelCatalog=cat
+							if a.modelSheetProviderID==pid {a.modelSheetOpen=false}
+							a.setToast("已保存启用模型列表")
+						})
 					}()
 				}
 			})
@@ -437,13 +398,14 @@ func (a *App) viewProviderModelSheetOverlay(c *ui.Context, p Palette) {
 					id := strings.TrimSpace(a.modelSheetCustomID)
 					if id != "" {
 						a.modelSheetSelected[id] = true
+						for _,m:=range a.modelSheetItems {if m.ModelID==id {a.modelSheetCustomID="";return}}
 						a.modelSheetItems = append([]hostclient.ModelCatalogEntry{{
 							Ref:           a.modelSheetProviderID + "/" + id,
 							ProviderID:    a.modelSheetProviderID,
 							ModelID:       id,
 							DisplayName:   id,
 							Enabled:       true,
-							ContextWindow: 128000,
+							CustomAdded: true,
 							Modalities:    []string{"text"},
 						}}, a.modelSheetItems...)
 						a.modelSheetCustomID = ""
@@ -512,7 +474,7 @@ func (a *App) viewProviderModelSheetOverlay(c *ui.Context, p Palette) {
 										go func() {
 											ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 											defer cancel()
-											_ = a.client.UpsertModelOverride(ctx, ov)
+											if err:=a.client.UpsertModelOverride(ctx,ov);err!=nil {a.runOnUI(func(){a.setToast("覆写失败："+err.Error())});return}
 											a.runOnUI(func() {
 												a.modelSheetExpandedID = ""
 												a.setToast("已保存单模型能力覆写")
@@ -540,6 +502,7 @@ func (a *App) viewProviderEditorOverlay(c *ui.Context, p Palette) {
 				ui.Text(c, "添加 / 编辑自定义渠道").FontSize(15).FontWeight(600).TextColor(p.Foreground)
 				ui.Spacer(c)
 				if pillActionButton(c, "pe-cancel", "取消", false, p, nil).Clicked() {
+					a.provEditRawKey=""
 					a.providerEditorOpen = false
 				}
 			})
@@ -567,11 +530,12 @@ func (a *App) viewProviderEditorOverlay(c *ui.Context, p Palette) {
 				for _, au := range auths {
 					if pillActionButton(c, "pe-a-"+au.id, au.label, a.provEditAuthMode == au.id, p, nil).Clicked() {
 						a.provEditAuthMode = au.id
+						a.provEditRawKey=""
 					}
 				}
 			})
 			if a.provEditAuthMode == "os-vault" {
-				ui.TextInput(c.Key("pe-key"), &a.provEditRawKey).FillWidth().Placeholder("输入 API Key（加密写入本机保险箱，绝不明文回显）")
+				ui.TextInput(c.Key("pe-key"), &a.provEditRawKey).Password().FillWidth().Placeholder("输入 API Key（加密写入本机保险箱，绝不明文回显）")
 			} else if a.provEditAuthMode == "env" {
 				ui.TextInput(c.Key("pe-env"), &a.provEditEnvVar).FillWidth().Placeholder("环境变量名（如 OPENAI_API_KEY）")
 			}

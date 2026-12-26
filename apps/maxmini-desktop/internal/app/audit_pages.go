@@ -1,0 +1,134 @@
+package app
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/BeiZi6/maxmini/apps/maxmini-desktop/internal/hostclient"
+)
+
+// CaptureAuditPages uses the same live MyGo window and views as the desktop.
+// Run off the UI thread; publish each navigation before waiting for layout and motion.
+func (a *App) CaptureAuditPages(dir string) error {
+	if !a.audit {
+		return errors.New("audit mode required")
+	}
+	var baseline *hostclient.SpaceCard
+	for _, page := range []string{"chat", "picker", "approval", "questionnaire", "workbench", "task", "review", "conclude", "retry", "governance", "settings", "models", "usage", "usage-light", "pairing", "assist", "update"} {
+		ready := make(chan struct{})
+		a.runOnUI(func() {
+			if baseline == nil {
+				sp := a.workbench.InProgress[0]
+				baseline = &sp
+			}
+			a.workbench.InProgress[0] = *baseline
+			a.auditPage(page)
+			close(ready)
+		})
+		select {
+		case <-ready:
+		case <-time.After(5 * time.Second):
+			return errors.New("audit window did not update")
+		}
+		time.Sleep(650 * time.Millisecond)
+		data, err := a.CaptureWindowPNG()
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, page+".png"), data, 0600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *App) auditPage(page string) {
+	a.CloseSettings()
+	a.detail = nil
+	a.approvals, a.questionnaires = nil, nil
+	a.SetLightMode(page == "usage-light")
+	sp := a.workbench.InProgress[0]
+	switch page {
+	case "picker":
+		a.OpenChatModelPickerForAudit()
+	case "approval":
+		allow := true
+		a.addApproval(hostclient.PermissionRequest{RequestID: "audit-permission", SessionID: a.activeSessionID, SpaceID: sp.SpaceID, ToolName: "读取文件", Summary: "读取工作区中的桌面验收清单", CommandLine: "docs/checklist.md", RiskLevel: "low", AllowAlwaysSupported: &allow, CanonicalScope: "docs/checklist.md"})
+	case "questionnaire":
+		a.addQuestion(hostclient.QuestionnaireRequest{RequestID: "audit-question", SessionID: a.activeSessionID, SpaceID: sp.SpaceID, Title: "确认验收范围", Steps: []hostclient.QuestionnaireStep{
+			{ID: "theme", Question: "先检查哪种外观？", Options: []hostclient.QuestionnaireOption{{ID: "dark", Label: "深色", Recommended: true}, {ID: "light", Label: "浅色"}}},
+			{ID: "views", Question: "需要检查哪些页面？（可多选）", SelectionMode: "multiple", Options: []hostclient.QuestionnaireOption{{ID: "chat", Label: "会话"}, {ID: "usage", Label: "用量"}}},
+		}})
+	case "governance":
+		rev := int64(3)
+		a.spaces = []hostclient.SpaceRecord{{ID: sp.SpaceID, Name: sp.Name, Revision: &rev}}
+		a.detail = &workspaceDetail{space: sp, tasks: append(append([]hostclient.TaskNode{}, sp.ActiveTasks...), sp.EndedTasks...), operation: "archive", preview: &hostclient.GovernanceResult{Preview: true, SourceRevision: &rev, Impact: &hostclient.GovernanceImpact{Active: []string{"active"}, SessionIDs: []string{"active", "ended"}, Artifacts: []string{"checklist"}}}}
+	case "workbench", "task", "review", "conclude", "retry":
+		a.detail = &workspaceDetail{space: sp, tasks: append(append([]hostclient.TaskNode{}, sp.ActiveTasks...), sp.EndedTasks...), reason: "supplement", brief: hostclient.Brief{SpaceID: sp.SpaceID, Content: "核对会话、模型设置与用量页。\n\n验收要求：对照深色和浅色外观，逐页检查 Windows 原生窗口。"}, files: []hostclient.Artifact{{Name: "界面验收清单.md", Size: 1256, Role: "deliverable", SessionID: sp.ActiveTasks[0].SessionID}}}
+		if page != "workbench" {
+			a.detail.selected = sp.ActiveTasks[0].SessionID
+			if page != "task" {
+				t := &a.detail.tasks[0]
+				t.State = "completed"
+				t.AssignerSessionID = "root"
+				t.TaskID = "audit"
+				t.Generation = 1
+				t.AssignedAt = 1
+				t.ReportKey = "audit:1"
+				t.Review = "awaitingConclusion"
+				t.VerdictResult = "partial"
+				t.VerdictRevision = 2
+				a.detail.reason = "rework"
+				a.detail.prompt = "补充浅色模式下的对比截图。"
+				if page == "conclude" {
+					t.VerdictClaim = 2
+					t.VerdictResult = "pass"
+					a.detail.prompt = ""
+					a.detail.reason = "supplement"
+				}
+				if page == "retry" {
+					t.State = "review_failed"
+					t.Review = "failed"
+					t.VerdictResult = ""
+					t.ReportID = "audit"
+					t.ReportPending = true
+					t.ReportAttempts = 6
+					a.detail.prompt = ""
+				}
+				sp.ActiveTasks = append([]hostclient.TaskNode(nil), sp.ActiveTasks...)
+				sp.ActiveTasks[0] = *t
+				sp.RunningCount, sp.AwaitingCount, sp.FailedCount = 0, 0, 0
+				for _, row := range sp.ActiveTasks {
+					switch row.State {
+					case "running", "queued":
+						sp.RunningCount++
+					case "failed", "review_failed":
+						sp.FailedCount++
+					case "waiting_answer", "waiting_approval":
+						sp.AwaitingCount++
+					}
+					if row.Review == "awaitingConclusion" {
+						sp.AwaitingCount++
+					}
+				}
+				sp.LatestProgress = t.Title + " · " + taskStatusText(*t)
+				a.detail.space, a.workbench.InProgress[0] = sp, sp
+			}
+		}
+	case "settings", "models":
+		a.OpenSettings(TabUtility)
+		if page == "models" {
+			a.OpenModelSheetForAudit("magpie-local")
+		}
+	case "usage", "usage-light":
+		a.OpenSettings(TabUsage)
+	case "pairing":
+		a.OpenSettings(TabPairing)
+	case "assist":
+		a.OpenSettings(TabAssist)
+	case "update":
+		a.OpenSettings(TabUpdate)
+	}
+}
