@@ -154,7 +154,7 @@ final class AppStore {
     var hostMinClientProtocolVersion: Int = 1
     var hostCapabilities: [String] = []
     var compatibilityStatus: HostCompatibilityStatus = .unknown
-    var agentSetupPromptText: String = AgentSetupPromptTemplate.fallbackPrompt
+    var agentSetupPromptText: String = AgentSetupPromptTemplate.canonicalPrompt
     var hasCompletedOnboarding: Bool = false
 
     // Global modal / sheet / deep-link / QuickLook states
