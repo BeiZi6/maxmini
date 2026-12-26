@@ -1,0 +1,153 @@
+name: Sunny SideStore artifact (read-only)
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  compliance-and-host-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.13.0"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.21.0"
+      - name: Install Workspace Dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck & Unit Tests
+        run: |
+          pnpm run typecheck
+          pnpm run build
+          pnpm run test
+      - name: Compliance & Zero-Leak Gate
+        run: node scripts/compliance-check.mjs
+
+  build-sidestore-ipa:
+    needs: compliance-and-host-check
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: License & De-branding Gate (Explicit Exit Code == 1)
+        run: |
+          for dir in ios packages services protocol; do
+            test -d "$dir" || { echo "Missing required directory: $dir"; exit 1; }
+          done
+          set +e
+          grep -rnI -iE "me\\.yetone|alma://|__alma_e2e__|Sharkode|SharkPeer|SharkodeFrameV01|gwlive_strudel|elkjs" ios/ packages/ services/ protocol/
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ]; then
+            echo "Forbidden pattern check failed with grep exit code $rc (expected 1 = no matches)"
+            exit 1
+          fi
+
+      - name: Select Xcode 26 and verify SDK
+        run: |
+          set -euo pipefail
+          BEST_XCODE=$(python3 - <<'PY'
+          import pathlib, re, subprocess
+          versions = []
+          for app in pathlib.Path('/Applications').glob('Xcode*.app'):
+              dev = app / 'Contents/Developer'
+              exe = dev / 'usr/bin/xcodebuild'
+              if not exe.exists():
+                  continue
+              result = subprocess.run([str(exe), '-version'], capture_output=True, text=True)
+              version = re.match(r'Xcode (26(?:\.\d+)*)\b', result.stdout)
+              if result.returncode == 0 and version:
+                  versions.append((tuple(map(int, version[1].split('.'))), str(dev)))
+          if not versions:
+              raise SystemExit('No Xcode 26 installation')
+          print(max(versions)[1])
+          PY
+          )
+          sudo xcode-select -s "$BEST_XCODE"
+          xcodebuild -version
+          xcodebuild -showsdks
+          [[ $(xcrun --sdk iphoneos --show-sdk-version) == 26.* ]]
+
+      - name: Generate Persona Avatar & AppIcon Slices (PEP 668 Isolated Venv)
+        run: |
+          python3 -m venv .venv-assets
+          .venv-assets/bin/pip install --upgrade pip pillow
+          .venv-assets/bin/python scripts/import-persona-assets.py --source assets/persona-source/avatar-source.jpg
+          rm -rf .venv-assets
+
+      - name: Build Unsigned Release IPA (2-App-ID SideStore Edition)
+        run: |
+          set -euo pipefail
+          test -s ios/project.yml
+          brew list xcodegen &>/dev/null || brew install xcodegen
+          (cd ios && SIDESTORE_CI=1 xcodegen generate)
+          SIDESTORE_CI=1 xcodebuild build \
+            -project ios/Maxmini.xcodeproj \
+            -scheme Maxmini-SideStore \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+          rm -rf build/Payload && mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/Maxmini.app build/Payload/
+          test -f build/Payload/Maxmini.app/default.metallib
+          test -d build/Payload/Maxmini.app/PlugIns/SunnyWidgetsExtension.appex
+          APPEX_COUNT=$(find build/Payload/Maxmini.app/PlugIns -maxdepth 1 -name '*.appex' | wc -l | tr -d ' ')
+          test "$APPEX_COUNT" -eq 1
+          # Assert zero aps-environment paid entitlement in both main app and embedded WidgetExtension
+          for xcent in \
+            build/Payload/Maxmini.app/archived-expanded-entitlements.xcent \
+            build/Payload/Maxmini.app/PlugIns/SunnyWidgetsExtension.appex/archived-expanded-entitlements.xcent \
+            ios/Maxmini/MaxminiSideStore.entitlements \
+            ios/SunnyWidgets/SunnyWidgets.entitlements; do
+            if [ -f "$xcent" ]; then
+              set +e
+              grep -q "aps-environment" "$xcent"
+              ent_rc=$?
+              set -e
+              test "$ent_rc" -eq 1
+            fi
+          done
+          # Assert DisplayName=Sunny, version 0.3.0 (5), ATS enabled, and 0 UITests
+          DISPLAY_NAME=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" build/Payload/Maxmini.app/Info.plist)
+          test "$DISPLAY_NAME" = "Sunny"
+          SHORT_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" build/Payload/Maxmini.app/Info.plist)
+          test "$SHORT_VER" = "0.3.0"
+          ATS_ALLOW=$(/usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoads" build/Payload/Maxmini.app/Info.plist)
+          test "$ATS_ALLOW" = "true"
+          (cd build && zip -qry ../Maxmini-SideStore.ipa Payload)
+          set +e
+          unzip -l Maxmini-SideStore.ipa | grep -qi "UITests"
+          ut_rc=$?
+          set -e
+          test "$ut_rc" -eq 1
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/Payload/Maxmini.app/Info.plist)" = app.maxmini
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' build/Payload/Maxmini.app/Info.plist)" = 5
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/Payload/Maxmini.app/PlugIns/SunnyWidgetsExtension.appex/Info.plist)" = app.maxmini.widgets
+          WIDGET=build/Payload/Maxmini.app/PlugIns/SunnyWidgetsExtension.appex/Info.plist
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$WIDGET")" = 0.3.0
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$WIDGET")" = 5
+          test "$(find build/Payload -name '*.appex' -type d | wc -l | tr -d ' ')" = 1
+          unzip -tq Maxmini-SideStore.ipa
+          mkdir -p dist-ipa
+          cp Maxmini-SideStore.ipa dist-ipa/Sunny-v3-polished.ipa
+          (cd dist-ipa && shasum -a 256 *.ipa > SHA256SUMS)
+
+      - name: Upload Unsigned SideStore IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Maxmini-SideStore-IPA
+          path: dist-ipa/
+          if-no-files-found: error
+          retention-days: 14

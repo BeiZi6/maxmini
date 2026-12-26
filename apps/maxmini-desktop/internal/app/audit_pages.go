@@ -16,7 +16,7 @@ func (a *App) CaptureAuditPages(dir string) error {
 		return errors.New("audit mode required")
 	}
 	var baseline *hostclient.SpaceCard
-	for _, page := range []string{"chat", "picker", "approval", "questionnaire", "artifacts", "preview", "memory", "workbench", "stale", "task", "review", "conclude", "retry", "governance", "settings", "models", "usage", "usage-light", "pairing", "assist", "update"} {
+	for _, page := range []string{"chat", "picker", "approval", "questionnaire", "artifacts", "preview", "goal", "memory", "workbench", "stale", "task", "review", "conclude", "retry", "governance", "settings", "models", "usage", "usage-light", "pairing", "assist", "update"} {
 		ready := make(chan struct{})
 		a.runOnUI(func() {
 			if baseline == nil {
@@ -64,6 +64,9 @@ func (a *App) auditPage(page string) {
 			{ID: "comment", Question: "有需要重点复核的细节吗？", SelectionMode: "single"},
 			{ID: "views", Question: "需要检查哪些页面？（可多选）", SelectionMode: "multiple", Options: []hostclient.QuestionnaireOption{{ID: "chat", Label: "会话"}, {ID: "usage", Label: "用量"}}},
 		}})
+	case "goal":
+		a.OpenSettings(TabGoal)
+		a.goal = goalPanel{loaded: true, limits: [3]string{"12000", "24", "600"}, data: &hostclient.ThreadGoal{Objective: "复核交付目录，逐项检查文件和版本号", Status: "active", Phase: "verifying", Rounds: 2, TokensUsed: 3218, RequestsUsed: 7, ActiveMs: 48200, Summary: "已重新生成清单，正在比对文件。", Review: "上轮核验：缺少第二个文件的版本号。"}}
 	case "memory":
 		a.OpenSettings(TabMemory)
 		a.memory = memoryPanel{data: &hostclient.MemorySnapshot{Enabled: true, Revision: 3, Pending: []hostclient.MemoryItem{{ID: "pending", Scope: "space", SpaceID: sp.SpaceID, SourceSessionID: a.activeSessionID, Title: "验收流程", Content: "发布前先复核原生窗口。"}}, Approved: []hostclient.MemoryItem{{ID: "saved", Scope: "session", SessionID: a.activeSessionID, SourceSessionID: a.activeSessionID, Title: "输出偏好", Content: "优先给出可复现的步骤和测试结果。"}}}}

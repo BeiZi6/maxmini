@@ -419,6 +419,7 @@ export async function createLocalRuntimeHostV2(options: LocalRuntimeHostV2Option
         started = true;
         reconcileBackground();
         harness.resumePendingTurns();
+        harness.goals.recover();
         if (options.enableCronLoop !== false) {
           cronScheduler.start(15_000);
         }

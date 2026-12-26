@@ -13,126 +13,29 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  compliance-and-host-check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - uses: pnpm/action-setup@v4
-        with:
-          version: "11"
-      - name: Install Workspace Dependencies
-        run: pnpm install --frozen-lockfile || pnpm install
-      - name: Typecheck & Unit Tests
-        run: |
-          pnpm run typecheck
-          pnpm run test
-      - name: Compliance & Zero-Leak Gate
-        run: node scripts/compliance-check.mjs
-
   build-sidestore-ipa:
-    needs: compliance-and-host-check
+    uses: ./.github/workflows/sunny-sidestore-artifact.yml
+
+  publish-release:
+    needs: build-sidestore-ipa
+    if: (startsWith(github.ref, 'refs/tags/ios-v') || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != ''))
+    permissions:
+      contents: write
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: License & De-branding Gate (Explicit Exit Code == 1)
-        run: |
-          for dir in ios packages services protocol; do
-            test -d "$dir" || { echo "Missing required directory: $dir"; exit 1; }
-          done
-          set +e
-          grep -rnI -iE "me\\.yetone|alma://|__alma_e2e__|Sharkode|SharkPeer|SharkodeFrameV01|gwlive_strudel|elkjs" ios/ packages/ services/ protocol/
-          rc=$?
-          set -e
-          if [ "$rc" -ne 1 ]; then
-            echo "Forbidden pattern check failed with grep exit code $rc (expected 1 = no matches)"
-            exit 1
-          fi
-
-      - name: Select Latest Xcode (>= 26.0)
-        run: |
-          BEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
-          sudo xcode-select -s "$BEST_XCODE"
-          xcodebuild -version
-          xcodebuild -showsdks
-
-      - name: Generate Persona Avatar & AppIcon Slices (PEP 668 Isolated Venv)
-        run: |
-          python3 -m venv .venv-assets
-          .venv-assets/bin/pip install --upgrade pip pillow
-          .venv-assets/bin/python scripts/import-persona-assets.py --source assets/persona-source/avatar-source.jpg
-          rm -rf .venv-assets
-
-      - name: Build Unsigned Release IPA (2-App-ID SideStore Edition)
-        if: hashFiles('ios/project.yml') != ''
-        run: |
-          brew list xcodegen &>/dev/null || brew install xcodegen
-          (cd ios && SIDESTORE_CI=1 xcodegen generate)
-          SIDESTORE_CI=1 xcodebuild build \
-            -project ios/Maxmini.xcodeproj \
-            -scheme Maxmini-SideStore \
-            -configuration Release \
-            -destination "generic/platform=iOS" \
-            -derivedDataPath build/DerivedData \
-            DEVELOPMENT_TEAM="" \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            AD_HOC_CODE_SIGNING_ALLOWED=YES
-          rm -rf build/Payload && mkdir -p build/Payload
-          cp -R build/DerivedData/Build/Products/Release-iphoneos/Maxmini.app build/Payload/
-          test -f build/Payload/Maxmini.app/default.metallib
-          test -d build/Payload/Maxmini.app/PlugIns/SunnyWidgetsExtension.appex
-          APPEX_COUNT=$(find build/Payload/Maxmini.app/PlugIns -maxdepth 1 -name '*.appex' | wc -l | tr -d ' ')
-          test "$APPEX_COUNT" -eq 1
-          # Assert zero aps-environment paid entitlement in both main app and embedded WidgetExtension
-          for xcent in \
-            build/Payload/Maxmini.app/archived-expanded-entitlements.xcent \
-            build/Payload/Maxmini.app/PlugIns/SunnyWidgetsExtension.appex/archived-expanded-entitlements.xcent \
-            ios/Maxmini/MaxminiSideStore.entitlements \
-            ios/SunnyWidgets/SunnyWidgets.entitlements; do
-            if [ -f "$xcent" ]; then
-              set +e
-              grep -q "aps-environment" "$xcent"
-              ent_rc=$?
-              set -e
-              test "$ent_rc" -eq 1
-            fi
-          done
-          # Assert DisplayName=Sunny, version 0.3.0 (5), ATS enabled, and 0 UITests
-          DISPLAY_NAME=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" build/Payload/Maxmini.app/Info.plist)
-          test "$DISPLAY_NAME" = "Sunny"
-          SHORT_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" build/Payload/Maxmini.app/Info.plist)
-          test "$SHORT_VER" = "0.3.0"
-          ATS_ALLOW=$(/usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoads" build/Payload/Maxmini.app/Info.plist)
-          test "$ATS_ALLOW" = "true"
-          (cd build && zip -qry ../Maxmini-SideStore.ipa Payload)
-          set +e
-          unzip -l Maxmini-SideStore.ipa | grep -qi "UITests"
-          ut_rc=$?
-          set -e
-          test "$ut_rc" -eq 1
-          ls -lh Maxmini-SideStore.ipa
-
-      - name: Upload Unsigned SideStore IPA Artifact
-        if: hashFiles('Maxmini-SideStore.ipa') != ''
-        uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: Maxmini-SideStore-IPA
-          path: Maxmini-SideStore.ipa
-          retention-days: 14
-
+          path: dist-ipa
+      - name: Verify published copy
+        run: |
+          (cd dist-ipa && shasum -a 256 -c SHA256SUMS)
+          cp dist-ipa/Sunny-v3-polished.ipa Maxmini-SideStore.ipa
       - name: Publish Release & Update sidestore-source.json
-        if: startsWith(github.ref, 'refs/tags/ios-v') || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ (startsWith(github.ref, 'refs/tags/ios-v') || startsWith(github.ref, 'refs/tags/v')) && github.ref_name || inputs.tag }}

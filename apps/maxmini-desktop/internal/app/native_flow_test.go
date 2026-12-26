@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+func TestNativeV2GoalControls(t *testing.T) { runNativeV2(t, "goal") }
+
 func TestNativeV2MemoryAndArtifactControls(t *testing.T) {
 	runNativeV2(t, "library")
 }
@@ -45,7 +47,19 @@ func runNativeV2(t *testing.T, scenario string) {
  const {origin}=await runtime.start();const sessionId=runtime.bridge.mainSessionId;
  const file=path.join(dir,'native.txt');fs.writeFileSync(file,'abc');
  const library=process.argv[2]==='library';
- if(library){
+ if(process.argv[2]==='goal'){
+ const {createServer}=await import('node:http');let count=0;
+ const llm=createServer(async(req,res)=>{let raw='';for await(const b of req)raw+=b;
+ const wire=JSON.parse(raw);const n=++count;
+ if(n<=2)return;
+ let delta={content:'已核对'};
+ if(n===3)delta={tool_calls:[{index:0,id:'proposal',function:{name:'update_goal',arguments:JSON.stringify({status:'complete',summary:'native proof',evidence_paths:['native.txt']})}}]};
+ if(n===5)delta={tool_calls:[{index:0,id:'evidence',function:{name:'read_file',arguments:JSON.stringify({path:'native.txt'})}}]};
+ if(n===6 && JSON.stringify(wire.messages.at(-1)).includes('abc'))delta={content:JSON.stringify({verdict:'pass',evidence:['abc'],unchecked:[]})};
+ res.writeHead(200,{'Content-Type':'text/event-stream'});res.end('data: '+JSON.stringify({choices:[{delta,finish_reason:delta.tool_calls?'tool_calls':'stop'}],usage:{prompt_tokens:6,completion_tokens:3,total_tokens:9}})+'\n\ndata: [DONE]\n\n');
+ });await new Promise(r=>llm.listen(0,'127.0.0.1',r));
+ runtime.harness.updateConfig({mode:'live',provider:'local-proxy',apiFormat:'openai-chat',model:'fixture',baseUrl:'http://127.0.0.1:'+llm.address().port+'/v1',allowKeylessLocalBaseUrl:true});
+ }else if(library){
  runtime.bridge.captureArtifact({sessionId,spaceId:null,name:'native.txt',path:file,role:'deliverable',size:3,mimeType:'text/plain',deliveredAtMs:1});
  const proposed=await fetch(origin+'/api/v1/bunny/memory',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId,content:'only after review'})});
  if(proposed.status!==201)throw Error('proposal failed');
@@ -66,7 +80,7 @@ func runNativeV2(t *testing.T, scenario string) {
  console.log(origin);process.stdin.resume();process.stdin.once('end',async()=>{
   const answers=runtime.bridge.getQuestionnaireAnswer('native-q')?.answers;
   await runtime.stop();
-  if(!library && (answers?.[0]?.selectedOptionIds?.join()!=='light'||answers[1]?.freeText!=='revised'||answers[2]?.selectedOptionIds?.join()!=='chat,usage'))process.exit(2);
+  if(process.argv[2]==='workbench' && (answers?.[0]?.selectedOptionIds?.join()!=='light'||answers[1]?.freeText!=='revised'||answers[2]?.selectedOptionIds?.join()!=='chat,usage'))process.exit(2);
   process.exit(0);});`
 	cmd := exec.Command("node", "--input-type=module", "-e", start, dir, scenario)
 	cmd.Dir = root
@@ -132,6 +146,74 @@ func runNativeV2(t *testing.T, scenario string) {
 		if _, ok := uiTest.Find(label); !ok {
 			t.Fatal("missing", label)
 		}
+	}
+	if scenario == "goal" {
+		click("设置")
+		click("会话目标")
+		wait(1)
+		show("启动目标")
+		typeAt := func(label, text string) {
+			t.Helper()
+			r, ok := uiTest.Find(label)
+			if !ok {
+				t.Fatal("missing input label", label)
+			}
+			uiTest.ClickAt(r.X+20, r.Y+r.H+20)
+			uiTest.Type(text)
+			frame()
+		}
+		typeAt("新目标", "check native.txt")
+		typeAt("请求次数", "12")
+		if a.goal.objective != "check native.txt" || a.goal.limits[1] != "12" {
+			t.Fatal("goal inputs not received", a.goal.objective, a.goal.limits)
+		}
+		frame()
+		click("启动目标")
+		wait(1)
+		awaitCount := func(n int) {
+			t.Helper()
+			for i := 0; i < 80; i++ {
+				g, err := a.client.Goal(context.Background(), a.activeSessionID, nil)
+				if err == nil && g != nil && g.RequestsUsed >= n {
+					return
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+			t.Fatal("no request", n)
+		}
+		awaitCount(1)
+		click("暂停目标")
+		wait(1)
+		show("已暂停")
+		click("继续目标")
+		wait(1)
+		awaitCount(2)
+		click("暂停目标")
+		wait(1)
+		a.goal.limits[1] = "15"
+		frame()
+		click("保存限额")
+		wait(1)
+		click("继续目标")
+		wait(1)
+		awaitCount(6)
+		for i := 0; i < 50; i++ {
+			click("刷新目标")
+			wait(1)
+			if a.goal.data != nil && a.goal.data.Status == "complete" {
+				break
+			}
+			time.Sleep(35 * time.Millisecond)
+		}
+		show("核验通过 · 已结案")
+		if !strings.Contains(a.goal.data.Review, "abc") || a.goal.limits[1] != "15" {
+			t.Fatal("missing proof or limits")
+		}
+		click("清除目标")
+		click("确认清除")
+		wait(1)
+		show("启动目标")
+		return
 	}
 	if scenario == "workbench" {
 		boot, err := a.client.GetBootstrap(context.Background())

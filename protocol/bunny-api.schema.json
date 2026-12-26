@@ -10,6 +10,8 @@
         "GET /healthz",
         "GET /api/v1/bunny/bootstrap",
         "GET /api/v1/bunny/workbench",
+        "GET /api/v1/bunny/sessions/:sessionId/goal",
+        "POST /api/v1/bunny/sessions/:sessionId/goal",
         "GET /api/v1/bunny/sessions/:sessionId/messages",
         "POST /api/v1/bunny/sessions/:sessionId/messages",
         "POST /api/v1/bunny/sessions/:sessionId/turns/:turnId/cancel",

@@ -273,6 +273,112 @@
         "protocol/types.ts"
       ],
       "sourceSha256": "bce5438fe4d9be52347e71480df0c376fd5aeb286c91e10e159a1ec90eb5ce56"
+    },
+    {
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/goal/types.ts",
+      "upstreamPath": "packages/agent-modules/goal/src/types.ts",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "classification": "direct-port",
+      "sourceSha256": "6d4f3f5d3ce5f1ad726129ceb6602c9c17a44d73cc31888b905e765a5f9d4841",
+      "changes": "Unmodified v0.8.5 public source.",
+      "dependencies": [],
+      "productionCallsite": "packages/maxmini-host/src/agent/thread-goal.ts",
+      "tests": [
+        "packages/maxmini-host/test/v3-background-host.test.ts"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/goal/objective-digest.ts",
+      "upstreamPath": "packages/agent-modules/goal/src/objective-digest.ts",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "classification": "direct-port",
+      "sourceSha256": "9fce19793b17335416a5badbe968c82fa5f7ce30b008b9cc1fab3d419673d311",
+      "changes": "Unmodified v0.8.5 public source.",
+      "dependencies": [
+        "node:crypto"
+      ],
+      "productionCallsite": "packages/maxmini-host/src/agent/thread-goal.ts",
+      "tests": [
+        "packages/maxmini-host/test/v3-background-host.test.ts"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/goal/reply-fingerprint.ts",
+      "upstreamPath": "packages/agent-modules/goal/src/reply-fingerprint.ts",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "classification": "direct-port",
+      "sourceSha256": "46498057c3ea28af60e696c27050c28437f9d651ed14e5fb08946942e9923a4e",
+      "changes": "Unmodified v0.8.5 public source.",
+      "dependencies": [
+        "node:crypto"
+      ],
+      "productionCallsite": "packages/maxmini-host/src/agent/thread-goal.ts",
+      "tests": [
+        "packages/maxmini-host/test/v3-background-host.test.ts"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/goal/internal-context-fragment.ts",
+      "upstreamPath": "packages/agent-modules/goal/src/internal-context-fragment.ts",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "classification": "adapted-port",
+      "sourceSha256": "959d044a3268063d6196fbf7ba041fc69c4d33ef04ae300654f4d18ff8201ce6",
+      "changes": "Pi message type bound to Sunny existing adapter.",
+      "dependencies": [
+        "../pi-agent-types.js"
+      ],
+      "productionCallsite": "packages/maxmini-host/src/vendor-upstream/minimax-code/goal/continuation.ts",
+      "tests": [
+        "packages/maxmini-host/test/v3-background-host.test.ts"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/goal/final-reply.ts",
+      "upstreamPath": "packages/agent-modules/goal/src/final-reply.ts",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "classification": "direct-port",
+      "sourceSha256": "5542d8c1044657db6885f39373694c45ed976f8d119d96be2187382461e3537a",
+      "changes": "Unmodified v0.8.5 public source.",
+      "dependencies": [
+        "./internal-context-fragment.js"
+      ],
+      "productionCallsite": "packages/maxmini-host/src/agent/thread-goal.ts",
+      "tests": [
+        "packages/maxmini-host/test/v3-background-host.test.ts"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/goal/continuation.ts",
+      "upstreamPath": "packages/agent-modules/goal/src/continuation.ts",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "classification": "direct-port",
+      "sourceSha256": "deea2567af7fcc688c2587473fec9b403598a9c526436bba868b25a505c49d51",
+      "changes": "Unmodified v0.8.5 public source.",
+      "dependencies": [
+        "./internal-context-fragment.js",
+        "./types.js"
+      ],
+      "productionCallsite": "packages/maxmini-host/src/agent/thread-goal.ts",
+      "tests": [
+        "packages/maxmini-host/test/v3-background-host.test.ts"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/agent/thread-goal.ts",
+      "upstreamPath": "Sunny V2 adapter for the public MiniMax Code v0.8.5 thread-goal contract",
+      "classification": "independent-implementation",
+      "license": "Sunny; upstream MIT attribution in adjacent LICENSE",
+      "changes": "Single-owner SQLite scheduler and user revisions; independent read-only review required on all routes. No upstream database or service container copied.",
+      "dependencies": [
+        "node:sqlite",
+        "node:crypto",
+        "../vendor-upstream/minimax-code/goal/"
+      ],
+      "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts + packages/maxmini-host/src/http-ws-router.ts",
+      "tests": [
+        "packages/maxmini-host/test/v3-background-host.test.ts",
+        "apps/maxmini-desktop/internal/app/native_flow_test.go"
+      ]
     }
   ]
 }

@@ -487,3 +487,196 @@ for (const mode of ['pass','fail','unread','malformed'] as const) test(`13: veri
   assert.equal(task.error,({pass:null,fail:'goal_not_verified',unread:'goal_evidence_unread',malformed:'invalid_goal_verdict'})[mode]);
   assert.equal(f.host.subagentManager.appendToTask(task.taskId,owner,'change criteria').error,'goal_verification_immutable');
 });
+
+function goalAPI(origin: string, sid: string) {
+  return async (action?: string, body: Record<string, unknown> = {}, status = 200) => {
+    const result = await fetch(`${origin}/api/v1/bunny/sessions/${sid}/goal`, action ? {
+      method: 'POST', headers: {'content-type':'application/json'}, body:JSON.stringify({action,...body}),
+    } : {});
+    assert.equal(result.status,status,`${action}: ${result.status}`);
+    return (await result.json() as {goal: {goalId:string;revision:number;status:string;requestsUsed:number;tokensUsed:number;rounds:number;review:string;phase:string;reason:string}}).goal;
+  };
+}
+test('13: session goal → main → rejected verification → continuation → verified settlement and restart', async t=>{
+  let worker=0, verifier=0;
+  const f=await fixture(t,(body,res)=>{
+    if(JSON.stringify(body.messages[0]).includes('Independently verify the goal')){
+      assert.deepEqual(body.tools?.map(t=>t.function.name),['read_file']);
+      if(++verifier%2) return reply(res,'inspect',{path:'proof.txt'},'read_file');
+      assert.match(JSON.stringify(body.messages.at(-1)),/local proof/);
+      return reply(res,JSON.stringify({verdict:verifier===2?'fail':'pass',evidence:['local proof'],unchecked:verifier===2?['missing second check']:[]}));
+    }
+    worker++;
+    if(worker===1) return reply(res,'current',{},'get_goal');
+    if(worker===4) assert.match(JSON.stringify(body.messages.at(-1)),/missing second check/);
+    if(worker===2||worker===4) return reply(res,'submit',{status:'complete',summary:'check proof',evidence_paths:['proof.txt']},'update_goal');
+    return reply(res,'result '+worker);
+  });
+  const url=await f.start();f.configure(); const sid=f.host.bridge.mainSessionId;
+  fs.writeFileSync(path.join(f.root,'work','proof.txt'),'local proof');
+  const api=goalAPI(url,sid); assert.equal(await api(),null);
+  const goal=await api('set',{objective:'check proof.txt',requestLimit:12});
+  await until(()=>worker>=5&&!f.host.harness.isSessionBusy(sid),'no continuation');
+  const final=await api();assert.equal(final.status,'complete');assert.equal(final.requestsUsed,9);assert.equal(final.tokensUsed,81);
+  assert.equal(final.rounds,2);assert.equal(verifier,4);assert.match(final.review,/local proof/);
+  await api('resume',final,409);await f.host.stop();
+  const again=await goalAPI(await f.start(),sid)();assert.equal(again.goalId,goal.goalId);assert.equal(again.status,'complete');
+});
+
+for(const kind of ['requestLimit','tokenBudget','activeSecondsLimit'] as const) test(`13: session goal ${kind} cap, guarded rearm, pause, restart and stop`,async t=>{
+  let calls=0;
+  const f=await fixture(t,(_,res)=>{calls++;if(calls===1 && kind!=='activeSecondsLimit')reply(res,'checkpoint');});
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId;const api=goalAPI(url,sid);
+  await api('set',{objective:'bad cap',[kind]:-1},400);
+  const initial=await api('set',{objective:'continue',[kind]:1});
+  await until(()=>f.host.harness.goals.read(sid)?.status==='budget_limited'&&!f.host.harness.isSessionBusy(sid),'cap');
+  const capped=await api();assert.equal(capped.status,'budget_limited');assert.equal(calls,1);
+  assert.equal(capped.requestsUsed,1);if(kind==='tokenBudget')assert.equal(capped.tokensUsed,9);
+  await api('resume',capped,409);await api('limits',{...initial,[kind]:null},409);
+  const resumed=await api('limits',{goalId:capped.goalId,revision:capped.revision,[kind]:null});
+  await until(()=>calls===2,'not rearmed');
+  const paused=await api('pause',resumed);assert.equal(paused.status,'paused');
+  await until(()=>!f.host.harness.isSessionBusy(sid),'pause not applied');
+  await api('stop',resumed,409);await f.host.stop();
+  const again=goalAPI(await f.start(),sid);f.configure();assert.equal((await again()).status,'paused');
+  const active=await again('resume',paused);await until(()=>calls===3,'resume');
+  assert.equal(await again('stop',active),null);await until(()=>!f.host.harness.isSessionBusy(sid),'stop');assert.equal(await again(),null);
+});
+test('13: session goal blocked threshold and quota pause',async t=>{
+  let calls=0;
+  const f=await fixture(t,(_,res)=>{
+    if(++calls>6){res.writeHead(429);res.end();return;}
+    if(calls%2)return reply(res,'block',{status:'blocked',summary:'external dependency'},'update_goal');
+    reply(res,'blocked');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId;const api=goalAPI(url,sid);
+  await api('set',{objective:'blocked work',requestLimit:12});
+  await until(()=>f.host.harness.goals.read(sid)?.status==='blocked','three blockers');
+  const blocked=await api();assert.equal(blocked.rounds,3);assert.equal(calls,6);
+  await api('resume',blocked);await until(()=>f.host.harness.goals.read(sid)?.status==='usage_limited','provider');
+  assert.equal(calls,7);
+});
+
+test('13: session goal requires a reply after proposing; retry once, never verify stale text', async t => {
+  let calls = 0;
+  const f = await fixture(t, (_, res) => {
+    if (++calls === 1) return reply(res, 'submit', {status:'complete', summary:'nothing'}, 'update_goal');
+    if (calls <= 3) return reply(res, '');
+    reply(res, JSON.stringify({verdict:'pass',evidence:['not valid'],unchecked:[]}));
+  });
+  const url = await f.start(); f.configure(); const sid = f.host.bridge.mainSessionId;
+  const api = goalAPI(url,sid);
+  await api('set',{objective:'write a reply',requestLimit:5});
+  await until(()=>f.host.harness.goals.read(sid)?.status !== 'active','should pause');
+  assert.equal((await api()).reason,'empty_reply'); assert.equal(calls,3);
+});
+
+test('13: session goal rejects changing blockers and pauses after no new work', async t => {
+  let calls=0;
+  const f=await fixture(t,(_,res)=>{
+    if (++calls%2) return reply(res,'block',{status:'blocked',summary:calls%4===1?'waiting for review':'printer missing'},'update_goal');
+    reply(res,`blocked ${calls}`);
+  });
+  const url=await f.start(); f.configure(); const sid=f.host.bridge.mainSessionId;
+  const api=goalAPI(url,sid); await api('set',{objective:'finish',requestLimit:14});
+  await until(()=>f.host.harness.goals.read(sid)?.status!=='active','no progress');
+  assert.equal((await api()).reason,'no_progress');
+});
+
+test('13: session goal running limit change is atomic, pause discards a late verdict', async t => {
+  let calls=0, held: http.ServerResponse | undefined;
+  const f=await fixture(t,(_,res)=>{
+    if(++calls===1) return reply(res,'done',{status:'complete',summary:'text answer'},'update_goal');
+    if(calls===2) return reply(res,'actual answer');
+    held=res;
+  });
+  const url=await f.start(); f.configure(); const sid=f.host.bridge.mainSessionId;
+  const api=goalAPI(url,sid); await api('set',{objective:'text',requestLimit:6});
+  await until(()=>!!held,'no review'); const before=await api(); assert.equal(before.phase,'verifying');
+  const changed=await api('limits',{...before,requestLimit:8});
+  await api('limits',{...before,requestLimit:9},409); assert.equal(changed.phase,'verifying');
+  const paused=await api('pause',changed); assert.equal(paused.status,'paused');
+  reply(held!,JSON.stringify({verdict:'pass',evidence:['actual answer'],unchecked:[]}));
+  await until(()=>!f.host.harness.isSessionBusy(sid),'not stopped');
+  assert.equal((await api()).status,'paused'); assert.equal(calls,3);
+});
+
+test('13: session goal request cap prevents starting an unfunded verifier', async t => {
+  let calls=0;
+  const f=await fixture(t,(_,res)=>{
+    if(++calls===1) return reply(res,'submit',{status:'complete',summary:'answer'},'update_goal');
+    reply(res,'actual answer');
+  });
+  const url=await f.start(); f.configure(); const sid=f.host.bridge.mainSessionId;
+  const api=goalAPI(url,sid); await api('set',{objective:'text',requestLimit:2});
+  await until(()=>f.host.harness.goals.read(sid)?.status!=='active','request guard');
+  const cap=await api(); assert.equal(cap.status,'budget_limited'); assert.equal(calls,2); assert.equal(cap.tokensUsed,18);
+});
+
+test('13: session goal includes earlier registered files even when the proposal omits them', async t=>{
+  let worker=0,checks=0;
+  const f=await fixture(t,(body,res)=>{
+    if(JSON.stringify(body.messages[0]).includes('Independently verify the goal')){
+      assert.match(JSON.stringify(body.messages),/must-read.txt/);
+      if(++checks===2)return reply(res,'read',{path:'must-read.txt'},'read_file');
+      if(checks===3)assert.match(JSON.stringify(body.messages.at(-1)),/sample data/);
+      return reply(res,JSON.stringify({verdict:'pass',evidence:['sample data'],unchecked:[]}));
+    }
+    if(++worker===1)return reply(res,'register',{path:'must-read.txt'},'record_deliverable');
+    if(worker===2||worker===4)return reply(res,'claim',{status:'complete',summary:'done'},'update_goal');
+    return reply(res,'file delivered');
+  });
+  const url=await f.start();f.configure(); const sid=f.host.bridge.mainSessionId;
+  fs.writeFileSync(path.join(f.root,'work','must-read.txt'),'sample data');
+  const api=goalAPI(url,sid);await api('set',{objective:'deliver the report',requestLimit:10});
+  await until(()=>f.host.harness.goals.read(sid)?.status!=='active','review not done');
+  const done=await api();assert.equal(done.status,'complete');assert.equal(done.rounds,2);assert.equal(checks,3);
+});
+
+test('13: session goal deletes with secondary chat, including a pending question',async t=>{
+  let calls=0;
+  const f=await fixture(t,(_,res)=>{
+    calls++;reply(res,'ask',{steps:[{question:'Continue?',options:[{label:'yes'},{label:'no'}]}]},'ask_user');
+  });
+  const url=await f.start();f.configure();const root=url+'/api/v1/bunny/sessions';
+  const create=await fetch(root,{method:'POST',body:'{}'});assert.equal(create.status,201);
+  const sid=(await create.json() as {sessionId:string}).sessionId;
+  const api=goalAPI(url,sid);await api('set',{objective:'confirm',requestLimit:3});
+  await until(()=>f.host.bridge.listPendingQuestionnaires().some(q=>q.sessionId===sid),'no pending question');
+  assert.equal((await fetch(root+'/'+sid,{method:'DELETE'})).status,200);
+  await until(()=>!f.host.harness.isSessionBusy(sid),'cancel');
+  assert.equal(f.host.harness.goals.read(sid),null);assert.equal(calls,1);
+  assert.equal(f.host.bridge.listPendingQuestionnaires().length,0);await api(undefined,{},404);
+});
+
+test('13: session goal reads before setting objective caps, leaves user limits intact',async t=>{
+  let calls=0;
+  const f=await fixture(t,(body,res)=>{
+    if(++calls===1) return reply(res,'snapshot',{},'get_goal');
+    if(calls===2){
+      const last=body.messages.at(-1)!;
+      const info=JSON.parse(String(last.content));
+      return reply(res,'limits',{mode:'token_budget',expected_goal_id:info.goalId,expected_updated_at:info.updatedAt,request_limit:100,token_budget:25},'update_goal');
+    }
+    if(calls===3)assert.match(JSON.stringify(body.messages.at(-1)),/requestLimit/);
+    reply(res,'work');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId;
+  const api=goalAPI(url,sid);await api('set',{objective:'25 tokens, 100 requests',requestLimit:5});
+  await until(()=>f.host.harness.goals.read(sid)?.status!=='active','usage');
+  const g=f.host.harness.goals.read(sid)!;
+  assert.equal(g.requestLimit,5);assert.equal(g.tokenBudget,25);assert.equal(calls,3);assert.equal(g.reason,'token');
+});
+
+test('13: session goal interrupted review is paused across host restart', async t=>{
+  let calls=0;
+  const f=await fixture(t,(_,res)=>{
+    if(++calls===1)return reply(res,'submit',{status:'complete',summary:'result'},'update_goal');
+    if(calls===2)return reply(res,'actual answer');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId;
+  const api=goalAPI(url,sid);const first=await api('set',{objective:'text',requestLimit:8});
+  await until(()=>calls===3,'review');await f.host.stop();
+  const restored=await goalAPI(await f.start(),sid)();
+  assert.equal(restored.goalId,first.goalId);assert.equal(restored.status,'paused');assert.equal(restored.reason,'interrupted');assert.equal(calls,3);
+});

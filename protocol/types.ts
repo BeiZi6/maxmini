@@ -1528,6 +1528,35 @@ export interface MemoryReviewRequest {
   baseRevision: number;
 }
 
+export interface SunnyThreadGoal {
+  goalId: string;
+  sessionId: string;
+  objective: string;
+  revision: number;
+  status: 'active' | 'paused' | 'blocked' | 'complete' | 'budget_limited' | 'usage_limited';
+  phase: 'queued' | 'working' | 'waiting' | 'verifying' | 'idle';
+  tokenBudget: number | null;
+  requestLimit: number | null;
+  activeSecondsLimit: number | null;
+  tokensUsed: number;
+  requestsUsed: number;
+  activeMs: number;
+  rounds: number;
+  reason: string;
+  review: string;
+  summary: string;
+  updatedAt: number;
+}
+export interface SunnyGoalMutation {
+  action: 'set' | 'pause' | 'resume' | 'limits' | 'stop';
+  goalId?: string;
+  revision?: number;
+  objective?: string;
+  tokenBudget?: number | null;
+  requestLimit?: number | null;
+  activeSecondsLimit?: number | null;
+}
+
 export interface MemoryEntryRecord {
   id: string;
   scope: "global" | "space" | "session";

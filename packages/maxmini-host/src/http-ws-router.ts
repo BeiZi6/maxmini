@@ -80,6 +80,7 @@ export const HOST_CAPABILITIES: readonly string[] = [
   "sunny.direct",
   "workbench.hierarchy",
   "agent.live_harness",
+  "agent.thread_goal",
   "agent.bunny_coordinator",
   "search.pluggable_pi",
   "search.mcp_bridge",
@@ -1361,6 +1362,8 @@ export class MaxminiHostServer {
           this.sendJson(res, 400, { error: "cannot_delete_primary_session" });
           return;
         }
+        const ownedGoal = this.agentRuntime.goals.read(targetId);
+        if (ownedGoal) this.agentRuntime.goals.change(targetId,{action:'stop',goalId:ownedGoal.goalId,revision:ownedGoal.revision});
         this.agentRuntime.abortSession(targetId);
         const deleted = this.hostStore.deleteChatSession(targetId);
         this.publishEvent("bunny.sessions.updated", { sessions: this.listSessionSummaries() });
@@ -1773,6 +1776,19 @@ export class MaxminiHostServer {
         return;
       }
 
+      const goalRoute = /^\/api\/v1\/bunny\/sessions\/([^/]+)\/goal$/.exec(pathname);
+      if (goalRoute && (method === 'GET' || method === 'POST')) {
+        const sid = decodeURIComponent(goalRoute[1]!);
+        if (sid !== this.bridge.mainSessionId && !this.hostStore.listChatSessions().some(s => s.sessionId === sid)) {
+          return this.sendJson(res,404,{error:'session_not_found'});
+        }
+        const goals = this.agentRuntime.goals;
+        if (method === 'POST') {
+          const error = goals.change(sid, await this.readJsonBody(req));
+          if (error) return this.sendJson(res,error === 'invalid_goal' ? 400 : 409,{error});
+        }
+        return this.sendJson(res,200,{goal:goals.read(sid)});
+      }
       if (pathname === '/api/v1/bunny/memory/review') {
         if (method === 'POST') {
           const body = await this.readJsonBody(req);

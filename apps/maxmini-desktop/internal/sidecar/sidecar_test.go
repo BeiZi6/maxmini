@@ -3,11 +3,15 @@ package sidecar
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -49,6 +53,14 @@ func TestSupervisorStartGracefulStopAndJobContainment(t *testing.T) {
 	_ = ln.Close()
 
 	base := t.TempDir()
+	for _, key := range []string{"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "MAGPIE_CONFIG_DIR"} {
+		t.Setenv(key, base)
+	}
+	gateway := httptest.NewServer(http.NotFoundHandler())
+	defer gateway.Close()
+	if err := os.WriteFile(filepath.Join(base, "gateway.json"), []byte(fmt.Sprintf(`{"addr":%q}`, strings.TrimPrefix(gateway.URL, "http://"))), 0600); err != nil {
+		t.Fatal(err)
+	}
 	sup, err := New(Config{
 		BaseDir:        base,
 		DataDir:        filepath.Join(base, "data"),

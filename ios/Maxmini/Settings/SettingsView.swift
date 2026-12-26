@@ -147,6 +147,13 @@ struct SettingsView: View {
                     .sheet(item: $choosingRole) { role in ModelPickerSheet(role: role).environment(store) }
 
                     NavigationLink {
+                        SunnyGoalView().environment(store)
+                    } label: {
+                        Label("会话目标", systemImage: "scope").foregroundStyle(Theme.Text.primary)
+                    }
+                    .accessibilityIdentifier("settings.row.goal")
+
+                    NavigationLink {
                         SunnyMemoryView().environment(store)
                     } label: {
                         Label("长期记忆", systemImage: "brain").foregroundStyle(Theme.Text.primary)

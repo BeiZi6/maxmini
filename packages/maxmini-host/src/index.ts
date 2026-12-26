@@ -95,17 +95,6 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
     const health = await screenSupervisor.startAndWaitReady();
     if (!health.ok) console.warn("[Sunny] 画面服务暂不可用");
   }
-  if (options.enableMagpieDiscovery !== false) {
-    try {
-      const bound = await server.probeAndBindMagpie({ autoBind: false });
-      if (bound.status.online) {
-        await runtimeHost.modelCatalog.syncMagpie({ reuseProbe: true, autoBindIfEmpty: true });
-        runtimeHost.magpieBridge.bindSearchIfUnset(runtimeHost.searchRegistry);
-      }
-    } catch {
-      console.warn("[Sunny] 本机 Magpie 暂不可用，保留已保存的渠道设置");
-    }
-  }
   const listening = await runtimeHost.start();
   const device = hostStore.listPairedDevices()[0];
   const deviceId = options.deviceId ?? device?.deviceId ?? setupRes.deviceId;
@@ -181,6 +170,19 @@ export async function startHostDaemon(options: StartHostDaemonOptions = {}): Pro
     process.stdin.resume();
     process.stdin.once("end", () => void shutdown());
     process.stdin.once("close", () => void shutdown());
+  }
+  // Discovery is optional: register shutdown and accept /healthz even if a gateway stalls.
+  if (options.enableMagpieDiscovery !== false) {
+    try {
+      const bound = await server.probeAndBindMagpie({ autoBind: false });
+      if (!shuttingDown && bound.status.online) {
+        await runtimeHost.modelCatalog.syncMagpie({ reuseProbe: true, autoBindIfEmpty: true });
+        if (shuttingDown) return;
+        runtimeHost.magpieBridge.bindSearchIfUnset(runtimeHost.searchRegistry);
+      }
+    } catch {
+      console.warn("[Sunny] 本机 Magpie 暂不可用，保留已保存的渠道设置");
+    }
   }
 }
 

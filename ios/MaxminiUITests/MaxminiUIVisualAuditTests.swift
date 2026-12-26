@@ -173,6 +173,17 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
         capture("17-memory-review")
     }
 
+    func test08_ThreadGoalControls() {
+        let app = launchAuditApp(extraArgs: ["--ui-audit-open-settings"])
+        let row = app.buttons["settings.row.goal"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        if !row.isHittable { app.swipeUp() }
+        row.tap()
+        XCTAssertTrue(app.buttons["暂停目标"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["独立核验中"].exists)
+        capture("18-thread-goal")
+    }
+
     func test06_WorkspaceAndRemoteDesktop() {
         let appWs = launchAuditApp(extraArgs: ["--ui-audit-tab", "workspace", "--ui-audit-appearance", "dark"])
         XCTAssertTrue(appWs.navigationBars["空间"].waitForExistence(timeout: 8))

@@ -1,0 +1,107 @@
+name: Sunny v3 candidate (artifacts only)
+
+on:
+  push:
+    branches: ['sunny-candidate/**']
+  workflow_dispatch:
+    inputs:
+      product_sha:
+        description: Full product commit on the selected ref
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  pin:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reject mutable ref drift
+        env:
+          EXPECTED: ${{ inputs.product_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            EXPECTED=${GITHUB_REF_NAME#sunny-candidate/}
+          fi
+          [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" == "$EXPECTED" ]]
+  simulator:
+    needs: pin
+    uses: ./.github/workflows/ios-ui-visual-audit.yml
+  sidestore:
+    needs: pin
+    uses: ./.github/workflows/sunny-sidestore-artifact.yml
+  windows:
+    needs: pin
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: '0'
+      SUNNY_NATIVE_V2: '1'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.13.0'
+          architecture: x64
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '11.21.0'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: apps/maxmini-desktop/go.sum
+      - name: Compile, check and stage factory files
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Checkout SHA drift' }
+          pnpm install --frozen-lockfile
+          pnpm run build
+          pnpm run compliance
+          python -m pip install pillow==12.2.0
+          python scripts/import-persona-assets.py --include-desktop
+          $node = (Get-Command node.exe -CommandType Application).Source
+          Set-Location apps/maxmini-desktop
+          go run ./cmd/stage-host --node-path $node --repo-root ../.. --out resources/windows/runtime
+          go build -trimpath -ldflags='-s -w' -o resources/windows/maxmini-secdesk.exe ./cmd/maxmini-secdesk
+          go tool mygo vet .
+          go test -count=1 ./...
+      - name: Build and inspect Sunny NSIS and portable distribution
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $target = (New-Item -ItemType Directory dist-win-v3).FullName
+          Set-Location apps/maxmini-desktop
+          go tool mygo build -o ../../dist-release/desktop
+          $out = (Resolve-Path ../../dist-release/desktop/windows-amd64).Path
+          $setup = @(Get-ChildItem -LiteralPath $out -Filter '*-setup-*-amd64.exe')
+          if ($setup.Count -ne 1 -or $setup[0].Length -lt 1024) { throw 'Missing or ambiguous NSIS installer' }
+          Copy-Item -LiteralPath $setup[0].FullName -Destination "$target/Sunny-v3-setup.exe"
+          $entries = @(Get-ChildItem -LiteralPath $out | Where-Object { $_.Name -notmatch '-setup-.*exe$|\.tar\.gz$|\.delta$|^windows-amd64.json$|^install.ps1$' })
+          $archive = "$target/Sunny-v3-portable.zip"
+          Compress-Archive -Path $entries.FullName -DestinationPath $archive
+          $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+          try {
+            $names = @($zip.Entries | Where-Object Length -gt 0 | ForEach-Object { $_.FullName.Replace('\','/') })
+            foreach ($part in 'Sunny.exe','maxmini-secdesk.exe','runtime/node.exe','runtime/NODE-LICENSE','runtime/maxmini-host/dist/packages/maxmini-host/src/cli.js','runtime/maxmini-host/dist/packages/maxmini-host/src/agent/thread-goal.js','runtime/maxmini-host/dist/licenses/LICENSE','runtime/maxmini-host/node_modules/ws/index.js') {
+              if ($names -notcontains $part) { throw "Incomplete portable package: $part" }
+            }
+          } finally { $zip.Dispose() }
+          $proof = (New-Item -ItemType Directory ../../factory-proof).FullName
+          Expand-Archive -LiteralPath $archive -DestinationPath $proof
+          go test -c -o "$proof/sidecar.test.exe" ./internal/sidecar
+          $env:SUNNY_FACTORY_TEST='1'
+          & "$proof/sidecar.test.exe" '-test.v' '-test.run=TestFactoryHostColdAndRestart'
+          Set-Location $target
+          Get-FileHash *.exe,*.zip | ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } | Set-Content -Encoding utf8 SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-win-v3
+          path: dist-win-v3/
+          if-no-files-found: error

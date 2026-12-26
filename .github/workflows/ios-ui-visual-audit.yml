@@ -9,7 +9,11 @@ on:
       - 'assets/sunny-icon-grayscale/**'
       - 'scripts/import-persona-assets.py'
       - '.github/workflows/ios-ui-visual-audit.yml'
+  workflow_call:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   ios-simulator-visual-audit:
@@ -20,12 +24,30 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Select Latest Xcode (>= 26.0)
+      - name: Select Xcode 26 and verify SDK
         run: |
-          BEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          set -euo pipefail
+          BEST_XCODE=$(python3 - <<'PY'
+          import pathlib, re, subprocess
+          versions = []
+          for app in pathlib.Path('/Applications').glob('Xcode*.app'):
+              dev = app / 'Contents/Developer'
+              exe = dev / 'usr/bin/xcodebuild'
+              if not exe.exists():
+                  continue
+              result = subprocess.run([str(exe), '-version'], capture_output=True, text=True)
+              version = re.match(r'Xcode (26(?:\.\d+)*)\b', result.stdout)
+              if result.returncode == 0 and version:
+                  versions.append((tuple(map(int, version[1].split('.'))), str(dev)))
+          if not versions:
+              raise SystemExit('No Xcode 26 installation')
+          print(max(versions)[1])
+          PY
+          )
           sudo xcode-select -s "$BEST_XCODE"
           xcodebuild -version
           xcodebuild -showsdks
+          [[ $(xcrun --sdk iphoneos --show-sdk-version) == 26.* ]]
 
       - name: Generate Persona Avatar & AppIcon Slices
         run: |
@@ -49,7 +71,7 @@ jobs:
           chosen = None
           runtimes = sorted(data.get("devices", {}).keys(), reverse=True)
           for rt in runtimes:
-              if "iOS-26" not in rt and "iOS-27" not in rt:
+              if ".iOS-26-" not in rt:
                   continue
               devs = [d for d in data["devices"][rt] if d.get("isAvailable") and "iPhone" in d.get("name", "")]
               for pref in ["iPhone 17 Pro", "iPhone 16 Pro", "iPhone 17", "iPhone 16", "iPhone"]:
@@ -63,7 +85,7 @@ jobs:
                   break
           if not chosen:
               for rt in runtimes:
-                  if "iOS-" not in rt:
+                  if ".iOS-26-" not in rt:
                       continue
                   for d in data["devices"][rt]:
                       if d.get("isAvailable") and "iPhone" in d.get("name", ""):
@@ -72,13 +94,16 @@ jobs:
                   if chosen:
                       break
           if not chosen:
-              sys.exit("No available iOS iPhone simulator found")
+              sys.exit("No available iOS 26 iPhone simulator found")
           rt, udid, name = chosen
           print(f"Selected simulator: {name} ({udid}) on {rt}")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
               f.write(f"udid={udid}\n")
               f.write(f"name={name}\n")
           PY
+          # Use the chosen UDID in a subsequent step; this step's outputs are not yet visible.
+      - name: Boot selected device
+        run: |
           xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
           xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
 
@@ -148,6 +173,10 @@ jobs:
             "12-usage-t3-sheet-dark.png"
             "13-workspace-dark.png"
             "14-remote-desktop-dark.png"
+            "15-model-picker-sheet-dark.png"
+            "16-artifact-revoke-confirmation.png"
+            "17-memory-review.png"
+            "18-thread-goal.png"
           )
           MISSING=0
           for f in "${REQUIRED[@]}"; do
@@ -157,11 +186,23 @@ jobs:
             fi
           done
           test "$MISSING" -eq 0
+          python3 - "${REQUIRED[@]}" <<'PY'
+          import pathlib, struct, sys
+          for name in sys.argv[1:]:
+              data = (pathlib.Path('ui-audit-screenshots') / name).read_bytes()
+              if data[:8] != b'\x89PNG\r\n\x1a\n' or min(struct.unpack('>II',data[16:24])) < 600:
+                  raise SystemExit(f'Not a full-resolution PNG: {name}')
+          PY
+          mkdir -p .ui-audit-v3
+          cp "$OUT_DIR"/*.png .ui-audit-v3/
+          (cd .ui-audit-v3 && shasum -a 256 *.png > SHA256SUMS)
 
       - name: Upload V3 UI Audit Screenshots Artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ios-ui-audit-screenshots
-          path: ui-audit-screenshots
+          path: .ui-audit-v3/
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 14

@@ -329,6 +329,7 @@ function createDefaultDecisionConfig(): DecisionModelConfig {
 }
 
 export interface DecideTurnEffortInput {
+  meter?: { signal: AbortSignal; request(): void; account(tokens:number): void };
   sessionId: string;
   targetModel: string;
   preference: ThinkingEffortPreference;
@@ -634,7 +635,7 @@ export class DecisionModelService {
           attachmentCount,
           historyTurns,
           lastTurnUsedTools,
-        });
+        },input.meter);
         if (remote) {
           const latencyMs = Math.max(1, Date.now() - started);
           const resolved = clampEffort(remote.wanted, capability);
@@ -667,6 +668,7 @@ export class DecisionModelService {
           };
         }
       } catch {
+        input.meter?.signal.throwIfAborted();
         // Timeout or upstream error -> silently fall through to <0.5ms deterministic heuristic
       }
     }
@@ -702,17 +704,21 @@ export class DecisionModelService {
   private async invokeRemoteDecisionModel(
     cfg: DecisionModelConfig,
     apiKey: string | null,
-    featurePack: Record<string, unknown>
+    featurePack: Record<string, unknown>,
+    meter?: DecideTurnEffortInput['meter']
   ): Promise<{
     wanted: ResolvedModelEffort;
     reason: string;
     usage?: { inputTokens: number; outputTokens: number; totalTokens: number };
   } | null> {
-    const signal = AbortSignal.timeout(cfg.timeoutMs);
+    const timeout = AbortSignal.timeout(cfg.timeoutMs);
+    const signal = meter ? AbortSignal.any([meter.signal,timeout]) : timeout;
+    const fetchImpl: typeof fetch = meter ? (url,opts)=>{meter.request();return this.fetchImpl(url,opts);} : this.fetchImpl;
     const prompt = redactMetadata(JSON.stringify(featurePack));
     const response = this.catalog?.hasRoleBinding("decision")
-      ? await this.catalog.runAuxiliary("decision", c => requestModelText(this.fetchImpl, c, DECISION_SYSTEM_PROMPT, prompt, 48, signal))
-      : await requestModelText(this.fetchImpl, { ...cfg, apiKey }, DECISION_SYSTEM_PROMPT, prompt, 48, signal);
+      ? await this.catalog.runAuxiliary("decision", c => requestModelText(fetchImpl, c, DECISION_SYSTEM_PROMPT, prompt, 48, signal))
+      : await requestModelText(fetchImpl, { ...cfg, apiKey }, DECISION_SYSTEM_PROMPT, prompt, 48, signal);
+    if(response.usage)meter?.account(response.usage.totalTokens);
     const rawContent = response.text;
     if (!rawContent) return null;
 
