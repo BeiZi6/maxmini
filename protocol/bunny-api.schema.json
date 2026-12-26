@@ -12,12 +12,22 @@
         "GET /api/v1/bunny/workbench",
         "GET /api/v1/bunny/sessions/:sessionId/messages",
         "POST /api/v1/bunny/sessions/:sessionId/messages",
+        "POST /api/v1/bunny/sessions/:sessionId/turns/:turnId/cancel",
         "GET /api/models/catalog",
         "PUT /api/models/roles",
         "PATCH /api/sessions/:sessionId/model",
         "POST /api/magpie/sync",
         "GET /api/usage/dashboard",
         "GET /api/v1/bunny/spaces",
+        "POST /api/v1/bunny/spaces",
+        "PATCH /api/v1/bunny/spaces/:id",
+        "POST /api/v1/bunny/spaces/governance/preview",
+        "POST /api/v1/bunny/spaces/:id/govern",
+        "GET /api/v1/bunny/assignments",
+        "GET /api/v1/bunny/assignments/:sessionId",
+        "POST /api/v1/bunny/assignments/:sessionId/retry-review",
+        "POST /api/v1/bunny/assignments/:sessionId/claim-verdict",
+        "POST /api/v1/bunny/assignments/:sessionId/conclude",
         "GET /api/v1/bunny/spaces/:id/context",
         "PUT /api/v1/bunny/spaces/:id/context",
         "GET /api/v1/bunny/working-state",
@@ -73,7 +83,8 @@
           "feature": "Direct Sunny Conversation + Auto-Title + Prompt Assist + Live Translate",
           "iosScreen": "SunnyChatView",
           "endpoints": [
-            "POST /api/v1/bunny/messages",
+            "POST /api/v1/bunny/sessions/:sessionId/messages",
+            "POST /api/v1/bunny/sessions/:sessionId/turns/:turnId/cancel",
             "POST /api/v1/utility/title",
             "POST /api/v1/utility/prompt/optimize",
             "POST /api/v1/utility/prompt/generate",
@@ -133,6 +144,104 @@
     }
   },
   "$defs": {
+    "SpaceGovernanceRequest": {
+      "description": "POST /spaces/governance/preview requires sourceSpaceId, always previews without committing or consuming operationId. Do not retry on a mutation path if unsupported. Echo space and context revisions when committing via POST /spaces/:id/govern.",
+      "type": "object",
+      "required": ["operationId", "opKind"],
+      "properties": {
+        "operationId": { "type": "string", "minLength": 1 },
+        "opKind": { "enum": ["archive", "restore", "migrate", "merge", "split"] },
+        "preview": { "type": "boolean" },
+        "force": { "type": "boolean" },
+        "sourceSpaceId": { "type": "string" },
+        "targetSpaceId": { "type": ["string", "null"] },
+        "sourceRevision": { "type": "integer", "minimum": 0 },
+        "targetRevision": { "type": "integer", "minimum": 0 },
+        "sourceContextRevision": { "type": "string", "minLength": 1 },
+        "targetContextRevision": { "type": "string", "minLength": 1 },
+        "sessionIds": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "targetName": { "type": "string", "minLength": 1 },
+        "targetSummary": { "type": "string" }
+      }
+    },
+    "SpaceContextConflict": {
+      "description": "HTTP 409. Re-read before merging if current_content_truncated is true.",
+      "type": "object",
+      "required": ["error", "provided_revision", "current_revision", "current_content_truncated", "next_step"],
+      "oneOf": [{ "required": ["current_summary"] }, { "required": ["current_sections"] }],
+      "properties": {
+        "error": { "const": "SPACE_CONTEXT_CONFLICT" },
+        "provided_revision": { "type": "string" },
+        "current_revision": { "type": "string" },
+        "current_summary": { "type": "string" },
+        "current_sections": { "type": "array", "items": { "type": "object", "required": ["heading", "content"], "properties": { "heading": { "type": "string" }, "content": { "type": "string" } } } },
+        "current_content_truncated": { "type": "boolean" },
+        "next_step": { "type": "string" }
+      }
+    },
+    "ReplyOwner": {
+      "description": "Owner fields for questionnaire reply/dismiss and permission reply. May be sent inline or under owner. Mismatch returns 409.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1 },
+        "spaceId": { "type": ["string", "null"] },
+        "originTaskId": { "type": ["string", "null"] },
+        "version": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "QuestionnaireReply": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/ReplyOwner" }],
+      "required": ["answers"],
+      "properties": {
+        "owner": { "$ref": "#/$defs/ReplyOwner" },
+        "submittedAt": { "type": "integer" },
+        "answers": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "required": ["stepId", "selectedOptionIds"],
+            "properties": {
+              "stepId": { "type": "string" },
+              "selectedOptionIds": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+              "freeText": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "PermissionReply": {
+      "type": "object",
+      "required": ["requestIds", "decision"],
+      "not": { "required": ["version", "versions"] },
+      "properties": {
+        "requestIds": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "decision": { "enum": ["allowOnce", "allowAlways", "deny"] },
+        "owner": { "$ref": "#/$defs/ReplyOwner" },
+        "version": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "$ref": "#/$defs/PermissionVersions" }] },
+        "versions": { "$ref": "#/$defs/PermissionVersions" }
+      }
+    },
+    "PermissionVersions": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 } },
+    "ReviewIdentity": {
+      "description": "Read from GET /assignments/:sessionId. POST retry-review requests a manual retry. Stale or unowned dispatches return 409.",
+      "type": "object",
+      "required": ["assignerSessionId", "generation", "reportKey"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1 },
+        "assignerSessionId": { "type": "string", "minLength": 1 },
+        "taskId": { "type": "string", "minLength": 1 },
+        "assignedAt": { "type": "integer", "minimum": 0 },
+        "generation": { "type": "integer", "minimum": 1 },
+        "reportKey": { "type": "string", "minLength": 1 }
+      }
+    },
+    "VerdictCommand": {
+      "description": "POST claim-verdict or conclude with revision set to the current verdictRevision. Conclude requires a claimed pass of that exact revision.",
+      "allOf": [
+        { "$ref": "#/$defs/ReviewIdentity" },
+        { "type": "object", "required": ["revision"], "properties": { "revision": { "type": "integer", "minimum": 1 } } }
+      ]
+    },
     "AssignmentState": {
       "type": "string",
       "enum": [
@@ -539,6 +648,16 @@
           "type": "string",
           "enum": [
             "bunny.message.delta",
+            "bunny.assistant.response_discarded",
+            "bunny.turn.started",
+            "bunny.turn.tools_registered",
+            "bunny.turn.model_frozen",
+            "bunny.turn.steer_outcome",
+            "bunny.turn.committed",
+            "bunny.turn.ended",
+            "bunny.tool.start",
+            "bunny.tool.end",
+            "bunny.hook.post_compact_failed",
             "bunny.message.committed",
             "bunny.deliverables.attached",
             "bunny.workbench.space_updated",
