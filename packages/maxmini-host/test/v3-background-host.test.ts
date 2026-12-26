@@ -1,0 +1,408 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { createLocalRuntimeHostV2, type LocalRuntimeHostV2 } from "../src/runtime/local-runtime-host-v2.js";
+
+interface Wire {
+  model: string;
+  messages: { role: string; content: unknown }[];
+  tools?: { function: { name: string } }[];
+}
+function reply(res: http.ServerResponse, text: string, tool?: Record<string, unknown>) {
+  const delta = tool ? { tool_calls: [{ index: 0, id: `call_${text}`, function: { name: "task_manage", arguments: JSON.stringify(tool) } }] } : { content: text };
+  res.writeHead(200, { "Content-Type": "text/event-stream" });
+  res.end(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: tool ? "tool_calls" : "stop" }], usage: { prompt_tokens: 6, completion_tokens: 3, total_tokens: 9 } })}\n\ndata: [DONE]\n\n`);
+}
+async function until(predicate: () => boolean, why: string) {
+  for (let i = 0; i < 300; ++i) { if (predicate()) return; await delay(15); }
+  assert.fail(why);
+}
+async function fixture(t: TestContext, serve: (body: Wire, res: http.ServerResponse) => void) {
+  const base = path.resolve(".tmp");
+  fs.mkdirSync(base, { recursive: true });
+  const root = fs.mkdtempSync(path.join(base, "sub-host-"));
+  const llm = http.createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    serve(JSON.parse(raw), res);
+  });
+  await new Promise<void>(resolve => llm.listen(0, "127.0.0.1", resolve));
+  const addr = llm.address();
+  assert.ok(addr && typeof addr !== "string");
+  const baseUrl = `http://127.0.0.1:${addr.port}/v1`;
+  const config = { dataDir: root, workspaceRoot: path.join(root, "work"), host: "127.0.0.1", port: 0, env: {},
+    minimaxHomeDir: path.join(root, "empty"), compatSkillDirs: [], enableCronLoop: false, enableReportSweepLoop: false };
+  fs.mkdirSync(config.workspaceRoot);
+  let host: LocalRuntimeHostV2;
+  async function start() {
+    host = await createLocalRuntimeHostV2(config);
+    return (await host.start()).origin;
+  }
+  function configure() {
+    host.harness.updateConfig({ mode: "live", provider: "local-proxy", apiFormat: "openai-chat", model: "parent", baseUrl, allowKeylessLocalBaseUrl: true });
+  }
+  t.after(async () => {
+    await host?.stop();
+    llm.closeAllConnections();
+    await new Promise<void>(resolve => llm.close(() => resolve()));
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+  });
+  return { start, configure, root, baseUrl, get host() { return host; } };
+}
+
+for (const mode of ["steer", "tokens", "steps", "stop"] as const) {
+  test(`05/12/13: HTTP → task_manage → bounded child → owner wake (${mode})`, async t => {
+    const children: Wire[] = [];
+    const feedback: string[] = [];
+    let held: http.ServerResponse | undefined;
+    let parentTurns = 0;
+    let closed = false;
+    let woke = 0;
+    const f = await fixture(t, (body, res) => {
+      if (body.model === "busy") { res.writeHead(429); res.end(); return; }
+      const last = body.messages.at(-1)!;
+      if (body.model === "worker") {
+        children.push(body);
+        if (mode === "tokens" || children.length > 1) return reply(res, "result");
+        held = res;
+        res.on("close", () => { closed = true; });
+        return;
+      }
+      if (JSON.stringify(last.content).includes("Background task sub_")) { woke++; return reply(res, "owner acknowledged"); }
+      if (parentTurns++ === 0) return reply(res, "start", { action: "spawn", title: "read", objective: "look at the workspace",
+        max_steps: mode === "steps" ? 1 : 5, max_tokens: mode === "tokens" ? 4 : 100 });
+      const tool = JSON.stringify(last.content);
+      feedback.push(tool);
+      const id = tool.match(/sub_[a-z0-9]+/)?.[0] ?? f.host.subagentManager.listTasks()[0]?.taskId;
+      if (mode === "stop" && parentTurns === 2) {
+        void until(() => !!held, "no in-flight request").then(() => reply(res, "cancel", { action: "stop", task_id: id }));
+        return;
+      }
+      if ((mode === "steer" || mode === "steps") && parentTurns < 4) {
+        void until(() => !!held, "child did not start").then(() => reply(res, `add${parentTurns}`, {
+          action: "append", task_id: id, text: "only-once", request_id: "append-1",
+        }));
+        return;
+      }
+      if (held && mode !== "stop") reply(held, "first");
+      reply(res, "parent ready");
+    });
+    const origin = await f.start();
+    const host = f.host;
+    const owner = host.bridge.mainSessionId;
+    host.bridge.addWorkingState("constraint", "owner ledger");
+    host.bridge.addWorkingState("open_question", "parent-only question");
+    f.configure();
+    host.modelCatalog.upsertProvider({ id: "pool", name: "Local", protocol: "openai-chat", baseUrl: f.baseUrl,
+      authMode: "loopback-none", enabledModels: ["parent", "worker", "busy"] });
+    host.modelCatalog.saveRoutingGroup({ id: "workers", name: "Workers", source: "local", disabledMembers: [], routing: "order",
+      affinity: "off", defaultEffort: "auto", sinkOnRateLimit: true, members: ["pool/busy", "pool/worker"] });
+    host.modelCatalog.updateRoleBindings({ primary: "pool/parent", subtask: mode === "steer" ? "group/workers" : "pool/worker" });
+    const req = await fetch(`${origin}/api/v1/bunny/sessions/${owner}/messages`, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ clientMsgId: "start", text: "run research" }) });
+    assert.equal(req.status, 202);
+    await until(() => woke > 0 && !host.harness.isSessionBusy(owner), "no completed owner turn");
+    assert.equal(woke, 1);
+    const tasks = host.subagentManager.listTasks(owner);
+    assert.equal(tasks.length, 1);
+    const task = tasks[0]!;
+    assert.equal(task.status, mode === "steer" ? "completed" : mode === "stop" ? "stopped" : "budget_exceeded", task.error ?? "unexpected state");
+    assert.match(JSON.stringify(children[0]?.messages), /owner ledger/);
+    assert.doesNotMatch(JSON.stringify(children[0]?.messages), /parent-only question/);
+    assert.deepEqual(children[0]?.tools?.map(tool => tool.function.name).sort(), ["read_file", "search_files"]);
+    if (mode === "steer") {
+      assert.equal(host.modelCatalog.isMemberCoolingDown("pool/busy"), true);
+      assert.deepEqual(children[1]?.messages.filter(m => m.content === "only-once").map(m => m.role), ["user"]);
+      assert.match(feedback[1]!, /steered/);
+      assert.match(feedback[2]!, /duplicate/);
+      assert.equal(task.outputChunks.join(""), "firstresult");
+      assert.equal(task.tokensUsed, 18);
+      assert.equal(host.subagentManager.appendToTask(task.taskId, owner, "retry", "append-1").status, "duplicate");
+    } else assert.equal(children.length, 1);
+    if (mode === "tokens") assert.equal(task.tokensUsed, 9);
+    if (mode === "stop") await until(() => closed, "stop failed to cancel child transport");
+    assert.equal(host.hostStore.hasBackgroundReceipt(owner, `background_${task.taskId}`), true);
+    assert.equal(host.hostStore.listPendingTurnQueue(owner).length, 0);
+  });
+}
+
+test("12/13/19: exit after durable finish, before notification; start unconfigured, deliver both results once after binding", async t => {
+  const wakes: string[] = [];
+  const f = await fixture(t, (body, res) => {
+    wakes.push(String(body.messages.at(-1)?.content));
+    reply(res, "owner acknowledged");
+  });
+  const moduleUrl = new URL("../src/runtime/background-subagent.js", import.meta.url).href;
+  execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { BackgroundSubagentManager } from ${JSON.stringify(moduleUrl)};
+    import fs from 'node:fs';
+    const manager = new BackgroundSubagentManager({ dataDir: process.cwd(), onComplete: () => process.exit(0) });
+    for (const title of ['running', 'finished']) manager.spawnSubagent({ ownerSessionId: 'mvs_sunny_root', title, runFn: async ctx => {
+      fs.appendFileSync('invocations.txt', title + '\\n');
+      if (title === 'running') return new Promise(() => {});
+      return { ok: true, summary: 'durable-result' };
+    }});
+  `], { cwd: f.root, windowsHide: true, stdio: "pipe" });
+  await f.start();
+  const owner = f.host.bridge.mainSessionId;
+  assert.equal(f.host.subagentManager.interruptedTasksMarked, 1);
+  const records = f.host.subagentManager.listTasks(owner);
+  assert.deepEqual(records.map(r => r.status).sort(), ["completed", "failed"]);
+  assert.equal(records.find(r => r.status === "failed")?.error, "interrupted_by_host_restart");
+  assert.deepEqual(records.find(r => r.status === "completed")?.outputChunks, ["durable-result"]);
+  assert.equal(f.host.hostStore.listPendingTurnQueue(owner).length, 2);
+  assert.equal(wakes.length, 0);
+  await f.host.stop();
+  await f.start();
+  assert.equal(f.host.hostStore.listPendingTurnQueue(owner).length, 2);
+  f.configure();
+  await until(() => wakes.length >= 2 && !f.host.harness.isSessionBusy(owner), "pending owner notifications not delivered");
+  for (const task of records) {
+    assert.equal(wakes.filter(w => w.includes(`${task.taskId} ${task.status}`)).length, 1);
+    const rows = f.host.hostStore.db.prepare("SELECT consumed_at_ms FROM maxmini_turn_queue WHERE client_msg_id=? AND session_id=?").all(`background_${task.taskId}`, owner);
+    assert.equal(rows.length, 1);
+    assert.ok(rows[0]?.consumed_at_ms);
+  }
+  await f.host.stop();
+  await f.start();
+  assert.equal(f.host.subagentManager.interruptedTasksMarked, 0);
+  assert.equal(f.host.hostStore.listPendingTurnQueue(owner).length, 0);
+  assert.equal(f.host.hostStore.listPersistedMessages(owner).filter(m => m.markdown === "owner acknowledged").length, 2);
+  assert.equal(wakes.length, 2);
+  assert.equal(fs.readFileSync(path.join(f.root, "invocations.txt"), "utf8"), "running\nfinished\n");
+});
+
+test("12/13/19: a 503 before any output is not delivery; restart retries the owner wake, never the child", async t => {
+  let attempts = 0;
+  const f = await fixture(t, (_body, res) => {
+    if (!attempts++) { res.writeHead(503); res.end(); return; }
+    reply(res, "retry received");
+  });
+  await f.start();
+  f.configure();
+  const owner = f.host.bridge.mainSessionId;
+  let runs = 0;
+  const child = f.host.subagentManager.spawnSubagent({ ownerSessionId: owner, title: "finish", runFn: async () => {
+    runs++;
+    return { ok: true, summary: "result" };
+  }});
+  assert.ok(child.ok);
+  await until(() => attempts === 1 && !f.host.harness.isSessionBusy(owner), "no initial delivery attempt");
+  const pending = f.host.hostStore.listPendingTurnQueue(owner);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0]?.claimedBy, null);
+  await f.host.stop();
+  await f.start();
+  await until(() => attempts === 2 && !f.host.harness.isSessionBusy(owner), "no retry");
+  assert.equal(f.host.hostStore.listPendingTurnQueue(owner).length, 0);
+  assert.equal(runs, 1);
+  assert.equal(f.host.hostStore.listPersistedMessages(owner).filter(m => m.markdown === "retry received").length, 1);
+  const history = f.host.hostStore.readSessionHistory<{role: string; content: unknown}>(owner)!;
+  assert.equal(history.filter(m => m.role === "user" && String(m.content).includes(child.task.taskId)).length, 1);
+});
+
+async function send(origin: string, owner: string, text: string, route = "messages", params: object = {}) {
+  return fetch(`${origin}/api/v1/bunny/sessions/${owner}/${route}`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ clientMsgId: text, text, ...params }) });
+}
+
+test("06/15: restart repairs history before the first request and projects only today's bounded ledger", async t => {
+  const requests: Wire[] = [];
+  const f = await fixture(t, (body,res) => { requests.push(body); reply(res, "fresh answer"); });
+  await f.start();
+  f.configure();
+  const sid = f.host.bridge.mainSessionId;
+  const rows = Array.from({length: 62}, (_, i) => {
+    const id = `source-${i}`;
+    f.host.hostStore.savePersistedMessage({ id, sessionId: sid, turnId: id, role: "user", markdown: id, createdAtMs: i });
+    return { role: "user" as const, content: id, messageId: id, timestamp: i };
+  });
+  f.host.bridge.addWorkingState("constraint", "superseded-constraint", "old");
+  const { compactSessionHistoryIfNeeded } = await import("../src/runtime/history-compaction.js");
+  const compact = await compactSessionHistoryIfNeeded({ sessionId: sid, messages: rows, bridge: f.host.bridge, hostStore: f.host.hostStore,
+    cwd: f.root, model: "parent", permissionMode: "default" });
+  f.host.hostStore.commitSessionHistory(sid, "old-turn", [...compact.messages,
+    { role: "toolResult", toolCallId: "x", toolName: "read_file", content: [{type:"text", text:"orphan-data"}], isError: false, timestamp: 63 }]);
+  f.host.bridge.supersedeWorkingState("old", "current-constraint");
+  f.host.bridge.addWorkingState("open_question", "oversize-question" + "长".repeat(2600));
+  await f.host.stop();
+  const origin = await f.start();
+  assert.equal((await send(origin, sid, "continue" )).status, 202);
+  await until(() => requests.length > 0 && !f.host.harness.isSessionBusy(sid), "no request after restart");
+  const sent = JSON.stringify(requests[0]!.messages);
+  assert.ok(!/orphan-data|superseded-constraint|oversize-question/.test(sent), "stale ledger, unbounded question or orphan leaked to first request");
+  assert.equal(sent.split("current-constraint").length, 2);
+  assert.equal(sent.split("Session Compaction Summary").length, 2);
+  const persisted = f.host.hostStore.listPersistedMessages(sid).slice(-2);
+  const history = f.host.hostStore.readSessionHistory<{messageId?:string}>(sid)!;
+  assert.deepEqual(history.slice(-2).map(m => m.messageId), persisted.map(m => m.id));
+});
+
+test("06: fork rejects unknown boundaries and preserves complete tool pairs only through the chosen display answer", async t => {
+  const requests: Wire[] = [];
+  const f = await fixture(t, (body,res) => {
+    requests.push(body);
+    if (requests.length === 1) reply(res, "only", { action: "list" });
+    else reply(res, "stored answer");
+  });
+  let origin = await f.start();
+  f.configure();
+  const sid = f.host.bridge.mainSessionId;
+  assert.equal((await send(origin, sid, "use a tool")).status, 202);
+  await until(() => requests.length >= 2 && !f.host.harness.isSessionBusy(sid), "no tool answer");
+  const boundary = f.host.hostStore.listPersistedMessages(sid).at(-1)!;
+  assert.equal(boundary.role, "assistant");
+  assert.equal((await send(origin, sid, "later-private")).status, 202);
+  await until(() => requests.length >= 3 && !f.host.harness.isSessionBusy(sid), "no second answer");
+  assert.equal((await send(origin, sid, "bad", "fork", { upToMessageId: "not-a-message" })).status, 400);
+  const timeline = await (await fetch(`${origin}/api/v1/bunny/sessions/${sid}/messages`)).json() as { messages:{id:string}[] };
+  assert.ok(timeline.messages.some(m => m.id === boundary.id), "display must use durable answer id");
+  const fork = await send(origin, sid, "ok", "fork", { upToMessageId: boundary.id });
+  assert.equal(fork.status, 201);
+  const {sessionId, inheritedPermissions} = await fork.json() as {sessionId:string; inheritedPermissions:boolean};
+  assert.equal(inheritedPermissions, false);
+  await f.host.stop();
+  origin = await f.start();
+  assert.equal((await send(origin, sessionId, "only fork")).status, 202);
+  await until(() => requests.length >= 4 && !f.host.harness.isSessionBusy(sessionId), "no fork answer");
+  assert.ok(requests.at(-1)!.messages.some(m => m.role === "tool"));
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)!.messages), /later-private/);
+  assert.equal(f.host.hostStore.listPersistedMessages(sessionId).length, 4);
+});
+
+test("06/15: compressed source IDs survive restart and a fork through an attachment excludes later data", async t => {
+  const requests: Wire[] = [];
+  const f = await fixture(t, (body,res) => { requests.push(body); reply(res, "answer"); });
+  let origin = await f.start();
+  f.configure();
+  const sid = f.host.bridge.mainSessionId;
+  const upload = await fetch(`${origin}/api/v1/bunny/attachments`, {method:"POST", headers:{"content-type":"text/plain", "x-filename":"memo.txt"}, body:"ATTACHED-MEMO"});
+  assert.equal(upload.status, 201);
+  const {attachmentId} = await upload.json() as {attachmentId:string};
+  for (let i=0;i<31;i++) {
+    assert.equal((await send(origin, sid, `p-${i}`, "messages", i ? {} : {attachments:[{attachmentId}]})).status, 202);
+    await until(() => requests.length > i && !f.host.harness.isSessionBusy(sid), "no answer");
+  }
+  const display = f.host.hostStore.listPersistedMessages(sid);
+  const checkpoint = f.host.hostStore.getHostConfigValue<import("../src/runtime/history-compaction.js").CompactionRecord>(`compaction.latest.${sid}`)!;
+  assert.equal(checkpoint.coveredMessageIds!.length, checkpoint.coveredMessageCount);
+  assert.deepEqual(checkpoint.coveredMessageIds, display.slice(0,checkpoint.coveredMessageCount).map(m=>m.id));
+  await f.host.stop();
+  origin = await f.start();
+  const apply = (id:string, ids:string[]) => f.host.bridge.applyWorkingStateDelta({batchId:checkpoint.batchId, sessionId:sid,
+    coveredMessageIds:ids, baseRevision:checkpoint.baseRevision!, operations:[{op:"add",kind:"constraint",text:"from assistant",sourceMessageId:id}]});
+  const later = display.at(-1)!.id;
+  assert.throws(() => apply(later,[later]), /source_out_of_range/);
+  assert.equal(apply(display[1]!.id,checkpoint.coveredMessageIds!).written, 1);
+  assert.equal(apply(display[1]!.id,checkpoint.coveredMessageIds!).replayed, 1);
+  const fork = await send(origin,sid,"early","fork",{upToMessageId:display[0]!.id});
+  assert.equal(fork.status,201);
+  const {sessionId} = await fork.json() as {sessionId:string};
+  assert.equal((await send(origin,sessionId,"branch")).status,202);
+  await until(() => requests.length > 31 && !f.host.harness.isSessionBusy(sessionId), "no fork");
+  const body = JSON.stringify(requests.at(-1)!.messages);
+  assert.match(body,/ATTACHED-MEMO/);
+  assert.doesNotMatch(body,/p-30|Session Compaction Summary/);
+});
+
+test("19: reconnect beyond 4096 events requires a snapshot; continue from that cursor and reject a stale epoch", async t => {
+  const f = await fixture(t, (_,res)=>reply(res,"unused"));
+  let origin = await f.start();
+  const sid = f.host.bridge.mainSessionId;
+  const next = async (afterSeq:number, epoch:string) => {
+    const { default: WebSocket } = await import("ws");
+    const ws = new WebSocket(`${origin.replace('http:', 'ws:')}/ws/bunny/events?afterSeq=${afterSeq}&serverEpoch=${epoch}`);
+    try { return await new Promise<{type:string;seq:number;payload:{serverEpoch:string}}>((resolve,reject)=>{
+      ws.once("message", raw=>resolve(JSON.parse(raw.toString()))); ws.once("error", reject);
+    }); } finally { ws.close(); }
+  };
+  const snapshot = async () => (await (await fetch(`${origin}/api/v1/bunny/bootstrap`)).json()) as {serverEpoch:string;cursorSeq:number};
+  const before = await snapshot();
+  assert.ok(before.serverEpoch);
+  for (let i=0;i<4097;i++) f.host.server.publishMessageDelta(sid,"test",String(i));
+  const expired = await next(before.cursorSeq,before.serverEpoch);
+  assert.equal(expired.type,"bunny.seq_expired");
+  assert.equal(expired.payload.serverEpoch,before.serverEpoch);
+  const current = await snapshot();
+  f.host.server.publishMessageDelta(sid,"test","resumed");
+  assert.equal((await next(current.cursorSeq,current.serverEpoch)).seq,current.cursorSeq+1);
+  await f.host.stop(); origin=await f.start();
+  assert.equal((await next(0,current.serverEpoch)).type,"bunny.seq_expired");
+});
+
+test("09/12: report 503 before output must stay pending, retry on restart without rerunning the worker", async t => {
+  let calls=0, runs=0;
+  const f=await fixture(t,(_,res)=>{
+    if (!calls++) { res.writeHead(503); res.end(); return; }
+    reply(res,"report received");
+  });
+  await f.start();
+  f.configure();
+  const sid=f.host.bridge.mainSessionId;
+  f.host.orchestrator.setReviewer(async()=>({verdict:"partial", revision:1, source:"verifier", evidence:[]}));
+  const {sessionId}=f.host.orchestrator.dispatchAsync({assignerSessionId:sid, spaceId:null, title:"report", objective:"read", reportBack:true,
+    runFn:async()=>{ runs++; return {finalText:"report value"}; }});
+  await until(()=>calls===1 && !f.host.harness.isSessionBusy(sid),"report not attempted");
+  assert.equal(f.host.orchestrator.getAssignmentFacts(sessionId)?.report?.delivered,false);
+  await f.host.stop(); await f.start();
+  await until(()=>calls===2 && !f.host.harness.isSessionBusy(sid),"receipt not retried");
+  assert.equal(f.host.orchestrator.getAssignmentFacts(sessionId)?.report?.delivered,true);
+  assert.equal(runs,1);
+  await f.host.stop(); await f.start();
+  assert.equal(calls,2);
+  assert.equal(f.host.hostStore.listPersistedMessages(sid).filter(m=>m.markdown==="report received").length,1);
+});
+
+test("12: unconfigured background notification cannot hide interactive setup guidance", async t => {
+  const f=await fixture(t,(_,res)=>reply(res,"configured"));
+  const origin=await f.start();
+  const sid=f.host.bridge.mainSessionId;
+  f.host.harness.admitQueuedTurn({sessionId:sid,origin:"background_task",text:"pending",turnId:"pending",clientMsgId:"background_sub_test"});
+  const result=await send(origin,sid,"manual");
+  const payload=await result.json() as {runtimeStatus:string};
+  assert.equal(payload.runtimeStatus,"not_configured");
+  assert.deepEqual(f.host.hostStore.listPendingTurnQueue(sid).map(m=>m.origin),["background_task"]);
+});
+
+test("12: seven wake sources arriving together keep provenance and exactly one durable consumption each", async t => {
+  const sent:Wire[]=[];
+  const f=await fixture(t,(body,res)=>{sent.push(body);reply(res,"received");});
+  await f.start(); f.configure();
+  const sessionId=f.host.bridge.mainSessionId;
+  const origins=["user","user_answer","task_report","cron","self_reminder","background_task","peer"] as const;
+  const queue=()=>origins.map(origin=>f.host.harness.admitQueuedTurn({sessionId,origin,mode:"next_turn",turnId:`t_${origin}`,clientMsgId:`w_${origin}`,text:`body-${origin}`}));
+  assert.deepEqual(queue().map(r=>r.steerOutcome),["merged",...Array(6).fill("waited")]);
+  queue();
+  await until(()=>sent.length===7 && !f.host.harness.isSessionBusy(sessionId),"wake lost");
+  assert.deepEqual(sent.map(r=>r.messages.at(-1)?.content),origins.map(o=>`body-${o}`));
+  for(const [i,origin] of origins.entries()) assert.ok(String(sent[i]?.messages[0]?.content).includes(`Wake reason: ${origin}`));
+  assert.deepEqual(queue().map(r=>r.steerOutcome),Array(7).fill("turn_ended"));
+  assert.equal(f.host.hostStore.listPendingTurnQueue(sessionId).length,0);
+});
+
+test("09/12: empty HTTP 200 report response before output must stay pending, retry on restart without rerunning the worker", async t => {
+  let calls=0, runs=0;
+  const f=await fixture(t,(_,res)=>{
+    if (!calls++) { reply(res, ""); return; }
+    reply(res,"report received");
+  });
+  await f.start();
+  f.configure();
+  const sid=f.host.bridge.mainSessionId;
+  f.host.orchestrator.setReviewer(async()=>({verdict:"partial", revision:1, source:"verifier", evidence:[]}));
+  const {sessionId}=f.host.orchestrator.dispatchAsync({assignerSessionId:sid, spaceId:null, title:"report", objective:"read", reportBack:true,
+    runFn:async()=>{ runs++; return {finalText:"report value"}; }});
+  await until(()=>calls===1 && !f.host.harness.isSessionBusy(sid),"report not attempted");
+  assert.equal(f.host.orchestrator.getAssignmentFacts(sessionId)?.report?.delivered,false);
+  await f.host.stop(); await f.start();
+  await until(()=>calls===2 && !f.host.harness.isSessionBusy(sid),"receipt not retried");
+  assert.equal(f.host.orchestrator.getAssignmentFacts(sessionId)?.report?.delivered,true);
+  assert.equal(runs,1);
+  await f.host.stop(); await f.start();
+  assert.equal(calls,2);
+  assert.equal(f.host.hostStore.listPersistedMessages(sid).filter(m=>m.markdown==="report received").length,1);
+});
