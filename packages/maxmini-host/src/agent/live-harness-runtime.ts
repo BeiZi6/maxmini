@@ -19,7 +19,9 @@ import {
   type ThinkingEffortPreference,
   type UsageSourceKind,
 } from "../../../../protocol/types.js";
+import type { BunnyOrchestrator } from "../bunny/bunny-orchestrator.js";
 import type { MagpieBridgeService } from "../magpie/magpie-bridge.js";
+import type { ModelCatalogService } from "../models/model-catalog-service.js";
 import {
   DecisionModelService,
   normalizeThinkingEffortPreference,
@@ -56,6 +58,8 @@ export interface LiveHarnessRuntimeOptions {
   searchRegistry: SearchPluginRegistry;
   extensionRegistry?: ExtensionRegistry;
   magpieBridge?: MagpieBridgeService;
+  modelCatalog?: ModelCatalogService;
+  orchestrator?: BunnyOrchestrator;
   decisionService?: DecisionModelService;
   workspaceRoot: string;
   attachmentsDir?: string;
@@ -244,6 +248,8 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
   private readonly searchRegistry: SearchPluginRegistry;
   private readonly extensionRegistry?: ExtensionRegistry;
   private readonly magpieBridge?: MagpieBridgeService;
+  private readonly modelCatalog?: ModelCatalogService;
+  private readonly orchestrator?: BunnyOrchestrator;
   private readonly workspaceRoot: string;
   private readonly attachmentsDir?: string;
   private readonly fetchImpl?: typeof fetch;
@@ -264,6 +270,8 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     this.searchRegistry = options.searchRegistry;
     this.extensionRegistry = options.extensionRegistry;
     this.magpieBridge = options.magpieBridge;
+    this.modelCatalog = options.modelCatalog;
+    this.orchestrator = options.orchestrator;
     this.workspaceRoot = options.workspaceRoot;
     this.attachmentsDir = options.attachmentsDir;
     this.fetchImpl = options.fetchImpl;
@@ -312,6 +320,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     outputTokens: number;
     cacheReadTokens: number;
     cacheWriteTokens: number;
+    reasoningTokens?: number;
     latencyMs: number;
     estimated?: boolean;
   }): void {
@@ -348,6 +357,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         estimatedCostUsd,
         contextFillTokens,
         contextWindowLimit,
+        reasoningTokens: params.reasoningTokens ?? 0,
         latencyMs: params.latencyMs,
         estimated: params.estimated,
       });
@@ -426,6 +436,22 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       timeoutMs: creds.config.timeoutMs,
       fetchImpl: this.fetchImpl,
     });
+  }
+
+  isSessionBusy(sessionId: string): boolean {
+    return this.activeControllers.has(sessionId);
+  }
+
+  getConfigService(): AgentRuntimeConfigService {
+    return this.configService;
+  }
+
+  getDecisionService(): DecisionModelService {
+    return this.decisionService;
+  }
+
+  getPermissionGate(): AgentPermissionGate {
+    return this.permissionGate;
   }
 
   abortSession(sessionId: string): boolean {
@@ -642,6 +668,9 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
             sessionId: meta.sessionId,
             spaceId: meta.spaceId,
             permissionMode: meta.cfg.permissionMode,
+            turnId: meta.turnId,
+            toolCallId: hookCtx.toolCall.id,
+            workspaceRoot: meta.cwd,
             assignmentSessionId: meta.assignmentSessionId,
           },
           signal
@@ -876,7 +905,19 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         cfg,
       });
 
-      const priorHistory = this.sessionHistory.get(input.sessionId) ?? [];
+      let priorHistory = this.sessionHistory.get(input.sessionId);
+      if (!priorHistory || priorHistory.length === 0) {
+        const persisted = this.hostStore.listPersistedMessages(input.sessionId).filter((m) => m.turnId !== input.turnId);
+        if (persisted.length > 0) {
+          priorHistory = persisted.slice(-40).map((m): AgentMessage => (
+            m.role === "user"
+              ? { role: "user", content: m.markdown, timestamp: m.createdAtMs }
+              : { role: "assistant", content: [{ type: "text", text: m.markdown }], provider: cfg.provider, model: cfg.model, stopReason: "stop", timestamp: m.createdAtMs }
+          ));
+        } else {
+          priorHistory = [];
+        }
+      }
       const userPrompt: AgentMessage = {
         role: "user",
         content: this.buildMultimodalUserContent(input.text, input.attachments, cfg.model),
@@ -946,6 +987,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
               outputTokens: msg.usage.outputTokens,
               cacheReadTokens: msg.usage.cacheReadTokens ?? 0,
               cacheWriteTokens: msg.usage.cacheWriteTokens ?? 0,
+              reasoningTokens: msg.usage.reasoningTokens ?? 0,
               latencyMs: Math.max(0, Date.now() - turnStartedAt),
               estimated: msg.usage.estimated,
             });
@@ -962,14 +1004,67 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         });
       };
 
-      let newMessages = await runAgentLoop(
-        [userPrompt],
-        { systemPrompt, messages: priorHistory, tools },
-        loopConfig,
-        onEvent,
-        this.streamFn,
-        controller.signal
-      );
+            const hasSessionOverride = Boolean(this.modelCatalog?.getSessionModelOverride(input.sessionId));
+      const catalogCandidates = this.modelCatalog
+        ? this.modelCatalog.resolveExecutionCandidates(input.sessionId, "primary")
+        : [];
+      const useCatalog =
+        hasSessionOverride ||
+        (catalogCandidates.length > 0 &&
+          (catalogCandidates[0]!.groupId !== null ||
+            (catalogCandidates[0]!.model === cfg.model && (!cfg.baseUrl || catalogCandidates[0]!.baseUrl === cfg.baseUrl))));
+      const candidates = useCatalog
+        ? catalogCandidates
+        : [{ ref: cfg.model, providerId: cfg.provider, provider: cfg.provider, apiFormat: cfg.apiFormat, model: cfg.model, baseUrl: cfg.baseUrl, apiKey, groupId: null, sinkOnRateLimit: true }];
+      const effectiveCandidates = candidates.length > 0
+        ? candidates
+        : [{ ref: cfg.model, providerId: cfg.provider, provider: cfg.provider, apiFormat: cfg.apiFormat, model: cfg.model, baseUrl: cfg.baseUrl, apiKey, groupId: null, sinkOnRateLimit: true }];
+
+      let newMessages: AgentMessage[] = [];
+      for (let ci = 0; ci < effectiveCandidates.length; ci += 1) {
+        const cand = effectiveCandidates[ci]!;
+        terminalError = null;
+        const attemptConfig = {
+          ...loopConfig,
+          model: {
+            ...loopConfig.model,
+            provider: cand.provider,
+            model: cand.model,
+            baseUrl: cand.baseUrl,
+            apiFormat: cand.apiFormat,
+          },
+          apiKey: cand.apiKey ?? apiKey,
+        };
+        newMessages = await runAgentLoop(
+          [userPrompt],
+          { systemPrompt, messages: priorHistory, tools },
+          attemptConfig,
+          onEvent,
+          this.streamFn,
+          controller.signal
+        );
+        const isRetryableFailover =
+          Boolean(terminalError) &&
+          !lastAssistantText &&
+          !usedToolsThisTurn &&
+          /(?:429|502|503|504|rate[_\s-]?limit|quota|overloaded|timeout)/i.test(String(terminalError));
+        if (isRetryableFailover && ci + 1 < effectiveCandidates.length) {
+          if (cand.sinkOnRateLimit) {
+            this.modelCatalog?.markMemberCooldown(cand.ref, cand.groupId);
+          }
+          const nextCand = effectiveCandidates[ci + 1]!;
+          this.onRuntimeEvent?.("bunny.turn.failover_notice", {
+            sessionId: input.sessionId,
+            turnId: input.turnId,
+            fromRef: cand.ref,
+            toRef: nextCand.ref,
+            groupId: cand.groupId,
+            reason: terminalError,
+          });
+          continue;
+        }
+        break;
+      }
 
       // Stop Hook (only on normal completion, with one-shot stop_hook_active guard)
       if (this.extensionRegistry && !controller.signal.aborted && !terminalError) {
@@ -1009,13 +1104,27 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     } catch (err) {
       terminalError = err instanceof Error ? err.message : String(err);
     } finally {
-      this.activeControllers.delete(input.sessionId);
+      if (this.activeControllers.get(input.sessionId) === controller) {
+        this.activeControllers.delete(input.sessionId);
+      }
       const committed = projector.getCommittedSegments();
       const plainTextEndingFollowUp =
         !projector.hasDeliveredMessages() && !projector.wasClosedByEndTurn() && lastAssistantText
           ? lastAssistantText
           : null;
 
+      const finalToPersist = committed.map((s) => s.markdown).join("\n\n") || plainTextEndingFollowUp || "";
+      if (finalToPersist.trim()) {
+        this.hostStore.savePersistedMessage({
+          id: `msg_asst_${input.turnId}`,
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          role: "assistant",
+          stewardName: "Sunny",
+          markdown: finalToPersist,
+          createdAtMs: Date.now(),
+        });
+      }
       await this.outlet.onMainTurnEnded({
         sessionId: input.sessionId,
         turnId: input.turnId,

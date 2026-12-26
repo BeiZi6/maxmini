@@ -223,3 +223,6 @@ if (isMain) {
     shutdownOnStdinEof: process.argv.includes("--shutdown-on-stdin-eof"),
   });
 }
+export * from "./models/model-catalog-service.js";
+export * from "./bunny/bunny-orchestrator.js";
+

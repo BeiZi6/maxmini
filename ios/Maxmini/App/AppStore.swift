@@ -6,20 +6,21 @@ import UIKit
 enum AppTab: Hashable {
     case workbench
     case sunny
+    case usage
     case workspace
     case desktop
 }
 
 enum AppAppearanceMode: String, CaseIterable, Sendable {
-    case dark
-    case light
     case system
+    case light
+    case dark
 
     var label: String {
         switch self {
-        case .dark: return "深色"
-        case .light: return "浅色"
         case .system: return "跟随系统"
+        case .light: return "明"
+        case .dark: return "暗"
         }
     }
 
@@ -64,8 +65,12 @@ final class AppStore {
     var decisionConfig: DecisionModelConfigDTO? = nil
     var magpieStatus: MagpieBridgeStatusDTO? = nil
     var isProbingMagpie: Bool = false
+    var modelCatalog: ModelCatalogSnapshotDTO? = nil
+    var selectedModelRef: String = ""
     var usageSummary: UsageSummaryDTO? = nil
+    var usageDashboard: FullUsageDashboardDTO? = nil
     var selectedEffort: ThinkingEffortPreference = .auto
+    var showModelPickerSheet: Bool = false
 
     // Independent persisted MarqueeGlow toggles, appearance mode & optional Face ID lock
     var marqueeOnSunnyThinking: Bool = AppStore.readBoolDefault(AppStore.marqueeSunnyThinkingKey, defaultValue: true) {
@@ -470,7 +475,12 @@ final class AppStore {
             runtimeConfig = boot.runtime
             decisionConfig = boot.decision
             magpieStatus = boot.magpie
+            if let cat = boot.modelCatalog {
+                modelCatalog = cat
+                if selectedModelRef.isEmpty { selectedModelRef = cat.roleBindings.primary }
+            }
             usageSummary = boot.usageSummary
+            if let d = boot.usageDashboard { usageDashboard = d }
             if let effRaw = boot.runtime?.effort, let parsedEff = ThinkingEffortPreference(rawValue: effRaw) {
                 selectedEffort = parsedEff
             }
@@ -492,8 +502,8 @@ final class AppStore {
             )
 
             async let wsTask = client.workingState()
-            async let artTask = client.artifacts()
-            async let filesTask = client.hostFiles(dir: currentHostDir)
+            async let artTask = client.listArtifacts()
+            async let filesTask = client.listHostFiles(dir: currentHostDir)
             async let promptTask = client.fetchAgentSetupPrompt()
             async let msgsTask = client.fetchMessages(sessionId: mainSessionId)
 
@@ -684,7 +694,7 @@ final class AppStore {
         eventStreamTask = Task { [weak self] in
             guard let self else { return }
             if route == .primaryVPSRelay || route == .backupWorkersRelay {
-                let stream = await self.client.subscribeRelayEvents(afterSeq: self.lastSeq)
+                let stream = await self.client.openRelayEventsStream(afterSeq: self.lastSeq)
                 for await frameData in stream {
                     if Task.isCancelled { break }
                     await self.handleEventPayloadData(frameData)
@@ -726,14 +736,14 @@ final class AppStore {
 
     func refreshDynamicModules() async {
         guard routeKind != .disconnected else { return }
-        if let mods = try? await client.fetchDynamicModules() {
-            dynamicModules = mods
+        if let resp = try? await client.listDynamicModules() {
+            dynamicModules = resp.modules
         }
     }
 
     func updateDynamicField(moduleId: String, key: String, value: DynamicValueDTO) async {
         guard routeKind != .disconnected else { return }
-        if let updated = try? await client.patchDynamicModule(moduleId: moduleId, values: [key: value]),
+        if let updated = try? await client.updateDynamicModule(moduleId: moduleId, values: [key: value]),
            let idx = dynamicModules.firstIndex(where: { $0.moduleId == moduleId }) {
             dynamicModules[idx] = updated
         }
@@ -896,7 +906,7 @@ final class AppStore {
             }
 
         case .deliverablesAttached:
-            if let art = try? await client.artifacts() {
+            if let art = try? await client.listArtifacts() {
                 artifacts = art
                 syncEcosystemSnapshots()
             }
@@ -972,13 +982,19 @@ final class AppStore {
             }
 
         case .dynamicModulesUpdated:
-            if let mods = try? await client.fetchDynamicModules() {
-                dynamicModules = mods
+            if let resp = try? await client.listDynamicModules() {
+                dynamicModules = resp.modules
             }
 
         case .seqExpired:
             await connectAndSync()
 
+        case .modelsUpdated:
+            if let cat = try? await client.fetchModelCatalog() { modelCatalog = cat }
+        case .failoverNotice:
+            if let toRef = payload["toRef"] as? String, !toRef.isEmpty {
+                showToast("已自动切至备用线路：\(toRef)")
+            }
         case .sessionsUpdated, .unknown:
             break
         }
@@ -1118,9 +1134,85 @@ final class AppStore {
     func regenerateConversationTitle() async {
         guard routeKind != .disconnected, !messages.isEmpty else { return }
         let payloadMsgs = messages.suffix(6).map { (role: $0.role, content: $0.markdown) }
-        if let res = try? await client.utilityGenerateTitle(sessionId: mainSessionId, spaceId: activeSpaceId, messages: payloadMsgs) {
+        if let res = try? await client.generateTitle(sessionId: mainSessionId, messages: payloadMsgs) {
             conversationTitle = res.title
             SunnyHaptics.crystallineTick()
+        }
+    }
+
+    var activeModelRef: String {
+        if !selectedModelRef.isEmpty { return selectedModelRef }
+        if let p = modelCatalog?.roleBindings.primary, !p.isEmpty { return p }
+        if let m = runtimeConfig?.model, !m.isEmpty { return m }
+        return activeModels.first ?? "未配置模型"
+    }
+
+    var activeModelShortName: String {
+        let ref = activeModelRef
+        if let found = modelCatalog?.models.first(where: { $0.ref == ref || $0.modelId == ref }) {
+            return found.displayName.replacingOccurrences(of: "group/", with: "")
+        }
+        if let slash = ref.lastIndex(of: "/") {
+            return String(ref[ref.index(after: slash)...])
+        }
+        return ref
+    }
+
+    var activeCatalogModel: ModelCatalogEntryDTO? {
+        let ref = activeModelRef
+        return modelCatalog?.models.first(where: { $0.ref == ref || $0.modelId == ref })
+    }
+
+    func selectChatModel(_ item: ModelCatalogEntryDTO) async {
+        selectedModelRef = item.ref
+        if selectedEffort != .auto {
+            if !item.reasoning || item.supportedEfforts.isEmpty {
+                selectedEffort = .auto
+            } else if !item.supportedEfforts.contains(where: { $0.caseInsensitiveCompare(selectedEffort.rawValue) == .orderedSame }) {
+                selectedEffort = .auto
+            }
+        }
+        guard routeKind != .disconnected, !isUIAuditFixtureMode else { return }
+        do {
+            try await client.setSessionModel(
+                sessionId: mainSessionId,
+                modelRef: item.ref,
+                effort: selectedEffort.rawValue,
+                setAsPrimary: true
+            )
+            if let cat = try? await client.fetchModelCatalog() {
+                modelCatalog = cat
+            }
+            showToast("已切换模型为 \(item.displayName)")
+        } catch {
+            SunnyHaptics.gentleWarning()
+            showToast("切换模型失败：\(error.localizedDescription)")
+        }
+    }
+
+    func syncModelCatalog() async {
+        guard routeKind != .disconnected, !isUIAuditFixtureMode else { return }
+        do {
+            let cat = try await client.syncMagpieCatalog(autoBindIfEmpty: true)
+            modelCatalog = cat
+            magpieStatus = cat.magpieStatus
+            if selectedModelRef.isEmpty { selectedModelRef = cat.roleBindings.primary }
+            await refreshUsageDashboard()
+            SunnyHaptics.messageLaunch()
+            showToast("已同步 \(cat.models.count) 个模型与 \(cat.groups.count) 个路由组")
+        } catch {
+            SunnyHaptics.gentleWarning()
+            showToast("同步模型目录失败：\(error.localizedDescription)")
+        }
+    }
+
+    func refreshUsageDashboard() async {
+        guard routeKind != .disconnected, !isUIAuditFixtureMode else { return }
+        if let dash = try? await client.fetchFullUsageDashboard(sessionId: mainSessionId) {
+            usageDashboard = dash
+        }
+        if let sum = try? await client.fetchUsageSummary(sessionId: mainSessionId) {
+            usageSummary = sum
         }
     }
 
@@ -1133,18 +1225,56 @@ final class AppStore {
                 return
             }
         }
-        pendingPermissions.removeAll { $0.requestId == req.requestId }
-        if routeKind != .disconnected && !isUIAuditFixtureMode {
-            try? await client.replyPermission(requestId: req.requestId, decision: decision)
+        if isUIAuditFixtureMode {
+            pendingPermissions.removeAll { $0.requestId == req.requestId }
+            SunnyHaptics.messageLaunch()
+            return
         }
-        SunnyHaptics.messageLaunch()
+        guard routeKind != .disconnected else {
+            SunnyHaptics.gentleWarning()
+            showToast("宿主机未连接，无法提交审批")
+            return
+        }
+        do {
+            let res = try await client.replyPermissionDetailed(requestId: req.requestId, decision: decision)
+            if let rej = res.rejectedReason, !rej.isEmpty {
+                SunnyHaptics.gentleWarning()
+                showToast("服务端拒绝扩大授权：\(rej)")
+                return
+            }
+            let removed = Set(res.resolvedIds + [req.requestId])
+            pendingPermissions.removeAll { removed.contains($0.requestId) }
+            if res.conflict == true, let auth = res.authoritativeDecision {
+                showToast("该请求已由其他设备决策：\(auth)")
+            } else {
+                SunnyHaptics.messageLaunch()
+            }
+        } catch {
+            SunnyHaptics.gentleWarning()
+            showToast("审批提交失败，请重试：\(error.localizedDescription)")
+        }
     }
 
-    func submitQuestionnaire(_ q: PendingQuestionnaireDTO, answers: [QuestionnaireReplyAnswerDTO]) async {
-        pendingQuestionnaires.removeAll { $0.requestId == q.requestId }
-        if routeKind != .disconnected && !isUIAuditFixtureMode {
-            try? await client.replyQuestionnaire(requestId: q.requestId, answers: answers)
+    func submitQuestionnaire(_ q: PendingQuestionnaireDTO, answers: [QuestionnaireReplyAnswerDTO]) async -> Bool {
+        if isUIAuditFixtureMode {
+            pendingQuestionnaires.removeAll { $0.requestId == q.requestId }
+            SunnyHaptics.messageLaunch()
+            return true
         }
-        SunnyHaptics.messageLaunch()
+        guard routeKind != .disconnected else {
+            SunnyHaptics.gentleWarning()
+            showToast("宿主机未连接，无法提交回答")
+            return false
+        }
+        do {
+            try await client.replyQuestionnaire(requestId: q.requestId, answers: answers)
+            pendingQuestionnaires.removeAll { $0.requestId == q.requestId }
+            SunnyHaptics.messageLaunch()
+            return true
+        } catch {
+            SunnyHaptics.gentleWarning()
+            showToast("提交问卷失败，请检查各题后重试：\(error.localizedDescription)")
+            return false
+        }
     }
 }

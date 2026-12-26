@@ -92,9 +92,14 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
         capture("11-settings-minimal-light")
         appLight.terminate()
 
-        let appUsage = launchAuditApp(extraArgs: ["--ui-audit-open-usage", "--ui-audit-appearance", "dark"])
-        XCTAssertTrue(appUsage.staticTexts["额度与用量"].waitForExistence(timeout: 8))
+        let appUsage = launchAuditApp(extraArgs: ["--ui-audit-tab", "usage", "--ui-audit-appearance", "dark"])
+        XCTAssertTrue(appUsage.otherElements["usage.particle.hero"].waitForExistence(timeout: 8))
         capture("12-usage-t3-sheet-dark")
+        appUsage.terminate()
+
+        let appModelPicker = launchAuditApp(extraArgs: ["--ui-audit-open-models", "--ui-audit-appearance", "dark"])
+        XCTAssertTrue(appModelPicker.navigationBars["切换模型"].waitForExistence(timeout: 8))
+        capture("15-model-picker-sheet-dark")
     }
 
     func test06_WorkspaceAndRemoteDesktop() {

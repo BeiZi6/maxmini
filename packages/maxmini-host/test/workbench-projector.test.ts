@@ -151,17 +151,18 @@ test("bunny.sqlite initializes all 15 contract tables in isolated dir and Workbe
 
     // Verify optimistic concurrency on context.md write
     const ctx = bridge.readSpaceContext(enSpace.id);
-    assert.equal(ctx.revision, 1);
+    assert.match(String(ctx.revision), /^[0-9a-f]{12}$/);
     assert.throws(
-      () => bridge.writeSpaceContext(enSpace.id, "# Stale", 99),
+      () => bridge.writeSpaceContext(enSpace.id, "# Stale", "000000000000"),
       SpaceContextConflictError
     );
     const updated = bridge.writeSpaceContext(
       enSpace.id,
       "# Maxmini\n## Latest Progress\nUpdated progress.\n## Suggested Next Steps\nProceed to M2.",
-      1
+      ctx.revision
     );
-    assert.equal(updated.revision, 2);
+    assert.match(String(updated.revision), /^[0-9a-f]{12}$/);
+    assert.notEqual(updated.revision, ctx.revision);
   } finally {
     store.close();
     bridge.close();

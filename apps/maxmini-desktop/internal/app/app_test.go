@@ -87,16 +87,21 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 	if _, ok := tester.Find("已结束 · 1"); !ok {
 		t.Fatalf("expected Ended collapsible '已结束 · 1' to render")
 	}
-	if _, ok := tester.Find("Allow Once"); !ok {
-		t.Fatalf("expected inline ApprovalCard 'Allow Once' button to render")
+	if _, ok := tester.Find("批准一次"); !ok {
+		t.Fatalf("expected inline ApprovalCard '批准一次' button to render")
 	}
-
-	if err := tester.Click("Allow Once"); err != nil {
-		t.Fatalf("Click Allow Once: %v", err)
+	// P1 rule: clicking when server unreachable keeps card pending until server confirms via WS/HTTP
+	if err := tester.Click("批准一次"); err != nil {
+		t.Fatalf("Click 批准一次: %v", err)
 	}
 	tester.Frame()
+	if a.PendingApprovalCount() != 1 {
+		t.Fatalf("expected pending approval to remain until server confirms, got %d", a.PendingApprovalCount())
+	}
+	a.applyEventFrame(hostclient.EventFrame{Type: "bunny.permission.resolved", Payload: []byte(`{"resolvedIds":["req-1"]}`)})
+	tester.Frame()
 	if a.PendingApprovalCount() != 0 {
-		t.Fatalf("expected 0 pending approvals after clicking Allow Once, got %d", a.PendingApprovalCount())
+		t.Fatalf("expected 0 pending approvals after server resolved event, got %d", a.PendingApprovalCount())
 	}
 
 	// Test Smart Scroll logic directly (single click -> reply start, double click <300ms -> top, down -> end)
@@ -108,7 +113,7 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 	a.handleSmartScrollDown()
 	tester.Frame()
 
-	for _, tabLabel := range []string{"设置", "设备配对", "软件更新", "模型与常规", "返回对话"} {
+	for _, tabLabel := range []string{"设置", "设备配对", "软件更新", "模型与渠道", "返回对话"} {
 		if err := tester.Click(tabLabel); err != nil {
 			t.Fatalf("Click %q: %v", tabLabel, err)
 		}
@@ -117,7 +122,7 @@ func TestWorkbenchChatSmartScrollApprovalsDynamicModulesAndCursorRestore(t *test
 
 	_ = tester.Click("设置")
 	tester.Frame()
-	if _, ok := tester.Find("本机 Magpie 与模型托管"); !ok {
+	if _, ok := tester.Find("角色模型指派"); !ok {
 		t.Fatalf("expected Magpie model hosting card to render in Settings")
 	}
 	if _, ok := tester.Find("复制 Agent 自动配置指令"); !ok {
@@ -341,24 +346,25 @@ func TestV3ZeroPresetUsagePopoverAndAutoEffortUI(t *testing.T) {
 
 	// 2. Seed isolated audit fixture and verify V3 Usage popover, Auto Effort badge, and clean Update page
 	a.SeedShowcaseData()
-	a.SetUsagePopoverOpen(true)
 	tester := ui.NewTester(a.View, 1280, 820)
 	tester.Frame()
-	if _, ok := tester.Find("额度与用量"); !ok {
-		t.Fatalf("expected T3 Code usage popover to render")
-	}
-	if _, ok := tester.Find("Antigravity · Claude & GPT"); !ok {
-		t.Fatalf("expected Magpie quota pool label to render")
-	}
 	if _, ok := tester.Find("思考过程 · Auto · 高"); !ok {
 		t.Fatalf("expected Auto effort thinking header badge to render")
 	}
 	if _, ok := tester.Find("Auto"); !ok {
 		t.Fatalf("expected Auto effort capsule in composer")
 	}
+	a.SetUsagePopoverOpen(true)
+	tester.Frame()
+	if _, ok := tester.Find("用量与额度"); !ok {
+		t.Fatalf("expected full Usage Dashboard to render")
+	}
+	if _, ok := tester.Find("Antigravity · Claude & GPT"); !ok {
+		t.Fatalf("expected Magpie quota pool label to render")
+	}
 
 	// 3. Verify Update page has zero Layer 1 / Layer 2 technical clutter
-	a.SetUsagePopoverOpen(false)
+	a.CloseSettings()
 	if err := tester.Click("设置"); err != nil {
 		t.Fatalf("Click 设置: %v", err)
 	}
@@ -425,4 +431,60 @@ func TestV3MultiChatTabsUnifiedSettingsAndDraftAttachments(t *testing.T) {
 		t.Fatalf("expected notes.md remaining, got %+v", a.draftAttachments)
 	}
 }
+
+func TestV3MagpieModelCenterUsageTabAppearanceAndQuestionnaire(t *testing.T) {
+	a := New(Config{
+		HostOrigin:     "http://127.0.0.1:1",
+		DesktopVersion: "0.3.0",
+		AllowAutoStart: false,
+	})
+	a.SeedShowcaseData()
+	tester := ui.NewTester(a.View, 1280, 820)
+	tester.Frame()
+
+	// 1. Quick model switcher capsule visible in chat composer
+	if _, ok := tester.Find("bunny-astra-auto"); !ok {
+		t.Fatalf("expected chat quick model switcher capsule to display active model")
+	}
+	// 2. Open Settings -> 模型与渠道 (3-mode appearance + role matrix + providers + groups)
+	if err := tester.Click("设置"); err != nil {
+		t.Fatalf("Click 设置: %v", err)
+	}
+	tester.Frame()
+	for _, label := range []string{"模型与渠道", "角色模型指派", "服务商与渠道", "智能路由组与 429 自动回退链", "跟随系统", "明", "暗"} {
+		if _, ok := tester.Find(label); !ok {
+			t.Fatalf("expected %q in Magpie Model Center", label)
+		}
+	}
+	// Test 3-mode appearance switch
+	a.SetAppearanceMode("light")
+	if !a.LightMode() || a.AppearanceMode() != "light" {
+		t.Fatalf("expected light mode")
+	}
+	a.SetAppearanceMode("dark")
+	if a.LightMode() || a.AppearanceMode() != "dark" {
+		t.Fatalf("expected dark mode")
+	}
+	a.SetAppearanceMode("system")
+	if a.AppearanceMode() != "system" {
+		t.Fatalf("expected system appearance mode")
+	}
+	// 3. Switch to full-canvas 用量与额度 tab
+	if err := tester.Click("用量与额度"); err != nil {
+		t.Fatalf("Click 用量与额度: %v", err)
+	}
+	tester.Frame()
+	for _, label := range []string{"近 14 天 Token 消耗趋势", "本机 Magpie 实时额度池", "模型与渠道消耗排行", "按任务来源拆账"} {
+		if _, ok := tester.Find(label); !ok {
+			t.Fatalf("expected %q in full Usage Dashboard", label)
+		}
+	}
+	// 4. Independent Model Sheet overlay opens and renders
+	a.OpenModelSheetForAudit("magpie-local")
+	tester.Frame()
+	if _, ok := tester.Find("本机 Magpie 网关 · 模型管理"); !ok {
+		t.Fatalf("expected Model Sheet overlay to render")
+	}
+}
+
 

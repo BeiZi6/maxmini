@@ -185,4 +185,94 @@ func (a *App) SeedShowcaseData() {
 			Status:         "active",
 		},
 	}
+
+	q92 := 92.0
+	q84 := 84.0
+	q71 := 71.0
+	q96 := 96.0
+	lat42 := 42
+	lat138 := 138
+	a.sessionModelRef = "group/bunny-astra-auto"
+	a.modelCatalog = hostclient.ModelCatalogSnapshot{
+		MagpieStatus: a.magpieStatus,
+		RoleBindings: hostclient.RoleModelBindings{
+			Primary:       "group/bunny-astra-auto",
+			Subtask:       "agy-cli/gemini-4-neon",
+			Utility:       "gemini-app/gemini-flash-lite",
+			Decision:      "gemini-app/gemini-flash-lite",
+			DefaultEffort: "auto",
+			UpdatedAtMs:   now,
+		},
+		Providers: []hostclient.ModelProviderRecord{
+			{
+				ID: "magpie-local", Name: "本机 Magpie 网关", Preset: "magpie-local", Protocol: "openai-chat",
+				BaseURL: "http://127.0.0.1:3425/v1", AuthMode: "magpie-bridge", CredentialConfigured: true,
+				Enabled: true, Builtin: true, PriceRate: 1.0, PickedFromCount: 29,
+				EnabledModels: []string{"group/bunny-astra-auto", "agy-cli/gemini-4-neon", "agy-cli/gemini-4-carbon", "claude/claude-opus-5.5", "gemini-app/gemini-flash-lite"},
+				LastLatencyMs: &lat42, UpdatedAtMs: now,
+			},
+			{
+				ID: "xyu-relay", Name: "XYU Responses 中继", Preset: "openai-responses", Protocol: "openai-responses",
+				BaseURL: "https://relay.example.com/v1", AuthMode: "os-vault", CredentialConfigured: true,
+				MaskedTail: "••••8f2a", Enabled: true, Builtin: false, PriceRate: 1.3, PickedFromCount: 29,
+				EnabledModels: []string{"gpt-6.3-astra", "gpt-5.3-codex"},
+				LastLatencyMs: &lat138, UpdatedAtMs: now,
+			},
+		},
+		Groups: []hostclient.ModelRoutingGroup{
+			{
+				ID: "bunny-astra-auto", Ref: "group/bunny-astra-auto", Name: "Bunny Astra 智能路由", Source: "magpie",
+				Members: []string{"codex/gpt-6.3-astra", "xyu/gpt-6.3-astra"}, Routing: "order", Affinity: "auto", SinkOnRateLimit: true, DefaultEffort: "auto", UpdatedAtMs: now,
+			},
+			{
+				ID: "coding-ha-pool", Ref: "group/coding-ha-pool", Name: "编程高可用回退组", Source: "local",
+				Members: []string{"agy-cli/gemini-4-neon", "claude/claude-opus-5.5"}, Routing: "smart", Affinity: "auto", SinkOnRateLimit: true, DefaultEffort: "auto", UpdatedAtMs: now,
+			},
+		},
+		Models: []hostclient.ModelCatalogEntry{
+			{Ref: "group/bunny-astra-auto", ProviderID: "magpie-local", ProviderName: "智能路由组", ModelID: "group/bunny-astra-auto", DisplayName: "bunny-astra-auto", IsGroup: true, Enabled: true, Protocol: "openai-responses", ContextWindow: 922000, MaxOutputTokens: 128000, Modalities: []string{"text", "image", "pdf"}, Reasoning: true, SupportedEfforts: []string{"low", "medium", "high", "xhigh"}, QuotaRemainingPercent: &q92},
+			{Ref: "agy-cli/gemini-4-neon", ProviderID: "magpie-local", ProviderName: "本机 Magpie · agy-cli", ModelID: "agy-cli/gemini-4-neon", DisplayName: "Gemini 4 Neon", Enabled: true, Protocol: "openai-chat", ContextWindow: 1000000, MaxOutputTokens: 65536, Modalities: []string{"text", "image", "pdf"}, Reasoning: true, SupportedEfforts: []string{"low", "medium", "high", "xhigh"}, QuotaRemainingPercent: &q84},
+			{Ref: "agy-cli/gemini-4-carbon", ProviderID: "magpie-local", ProviderName: "本机 Magpie · agy-cli", ModelID: "agy-cli/gemini-4-carbon", DisplayName: "Gemini 4 Carbon", Enabled: true, Protocol: "openai-chat", ContextWindow: 1000000, MaxOutputTokens: 65536, Modalities: []string{"text", "image"}, Reasoning: true, SupportedEfforts: []string{"low", "medium", "high"}, QuotaRemainingPercent: &q84},
+			{Ref: "claude/claude-opus-5.5", ProviderID: "magpie-local", ProviderName: "本机 Magpie · claude", ModelID: "claude/claude-opus-5.5", DisplayName: "Claude Opus 5.5", Enabled: true, Protocol: "anthropic-messages", ContextWindow: 1000000, MaxOutputTokens: 32000, Modalities: []string{"text", "image"}, Reasoning: true, SupportedEfforts: []string{"low", "medium", "high"}, QuotaRemainingPercent: &q71},
+			{Ref: "gemini-app/gemini-flash-lite", ProviderID: "magpie-local", ProviderName: "本机 Magpie · gemini-app", ModelID: "gemini-app/gemini-flash-lite", DisplayName: "Gemini Flash Lite", Enabled: true, Protocol: "openai-chat", ContextWindow: 128000, MaxOutputTokens: 16384, Modalities: []string{"text"}, Reasoning: false, QuotaRemainingPercent: &q96},
+			{Ref: "xyu-relay/gpt-6.3-astra", ProviderID: "xyu-relay", ProviderName: "XYU Responses 中继", ModelID: "gpt-6.3-astra", DisplayName: "GPT 6.3 Astra", Enabled: true, Protocol: "openai-responses", ContextWindow: 922000, MaxOutputTokens: 128000, Modalities: []string{"text", "image", "pdf"}, Reasoning: true, SupportedEfforts: []string{"low", "medium", "high", "xhigh"}},
+		},
+		QuotaPools:  a.usageSummary.QuotaPools,
+		UpdatedAtMs: now,
+	}
+	a.usageDashboard = hostclient.FullUsageDashboardResponse{
+		SessionContext: a.usageSummary.SessionContext,
+		QuotaPools:     a.usageSummary.QuotaPools,
+		ByModel:        a.usageSummary.ByModel,
+		DailySeries: []hostclient.UsageDailyPoint{
+			{DayKey: "12-12", CacheReadTokens: 640000, InputTokens: 210000, OutputTokens: 110000, ReasoningTokens: 48000, TotalTokens: 1008000},
+			{DayKey: "12-13", CacheReadTokens: 780000, InputTokens: 240000, OutputTokens: 130000, ReasoningTokens: 54000, TotalTokens: 1204000},
+			{DayKey: "12-14", CacheReadTokens: 590000, InputTokens: 190000, OutputTokens: 98000, ReasoningTokens: 42000, TotalTokens: 920000},
+			{DayKey: "12-15", CacheReadTokens: 920000, InputTokens: 310000, OutputTokens: 165000, ReasoningTokens: 72000, TotalTokens: 1467000},
+			{DayKey: "12-16", CacheReadTokens: 860000, InputTokens: 280000, OutputTokens: 142000, ReasoningTokens: 61000, TotalTokens: 1343000},
+			{DayKey: "12-17", CacheReadTokens: 740000, InputTokens: 220000, OutputTokens: 118000, ReasoningTokens: 51000, TotalTokens: 1129000},
+			{DayKey: "12-18", CacheReadTokens: 1050000, InputTokens: 340000, OutputTokens: 175000, ReasoningTokens: 79000, TotalTokens: 1644000},
+			{DayKey: "12-19", CacheReadTokens: 890000, InputTokens: 270000, OutputTokens: 138000, ReasoningTokens: 62000, TotalTokens: 1360000},
+			{DayKey: "12-20", CacheReadTokens: 680000, InputTokens: 210000, OutputTokens: 105000, ReasoningTokens: 44000, TotalTokens: 1039000},
+			{DayKey: "12-21", CacheReadTokens: 970000, InputTokens: 315000, OutputTokens: 158000, ReasoningTokens: 68000, TotalTokens: 1511000},
+			{DayKey: "12-22", CacheReadTokens: 1120000, InputTokens: 360000, OutputTokens: 184000, ReasoningTokens: 83000, TotalTokens: 1747000},
+			{DayKey: "12-23", CacheReadTokens: 990000, InputTokens: 295000, OutputTokens: 152000, ReasoningTokens: 65000, TotalTokens: 1502000},
+			{DayKey: "12-24", CacheReadTokens: 1080000, InputTokens: 320000, OutputTokens: 162000, ReasoningTokens: 70000, TotalTokens: 1632000},
+			{DayKey: "12-25", CacheReadTokens: 1010000, InputTokens: 284000, OutputTokens: 118000, ReasoningTokens: 61600, TotalTokens: 1473600},
+		},
+		ByProvider: []hostclient.UsageProviderBreakdown{
+			{ProviderID: "magpie-local", ProviderName: "本机 Magpie 网关", TotalTokens: 15420000, CacheHitRatePercent: 72.4, SharePercent: 82.7},
+			{ProviderID: "xyu-relay", ProviderName: "XYU Responses 中继", TotalTokens: 3220000, CacheHitRatePercent: 64.1, SharePercent: 17.3},
+		},
+		BySource: []hostclient.UsageSourceBreakdown{
+			{SourceKind: "chat", Label: "主对话 (Chat)", TotalTokens: 11930000, Turns: 312, SharePercent: 64.0},
+			{SourceKind: "subtask", Label: "子任务 (Subtask)", TotalTokens: 4470000, Turns: 118, SharePercent: 24.0},
+			{SourceKind: "utility", Label: "轻量工具 (Utility)", TotalTokens: 2180000, Turns: 74, SharePercent: 11.7},
+			{SourceKind: "decision", Label: "思考判档 (Decision)", TotalTokens: 56800, Turns: 410, SharePercent: 0.3},
+		},
+		UpdatedAtMs: now,
+	}
+	a.usageDashboard.Windows.Today = hostclient.ExtendedUsageWindowAggregate{UsageWindowAggregate: hostclient.UsageWindowAggregate{InputTokens: 284000, OutputTokens: 118000, CacheReadTokens: 1010000, TotalTokens: 1473600, Turns: 42}, ReasoningTokens: 61600, DecisionTokens: 6400, CacheHitRatePercent: 68.4}
+	a.usageDashboard.Windows.Week = hostclient.ExtendedUsageWindowAggregate{UsageWindowAggregate: hostclient.UsageWindowAggregate{InputTokens: 1480000, OutputTokens: 540000, CacheReadTokens: 5610000, TotalTokens: 7850000, Turns: 196}, ReasoningTokens: 268000, DecisionTokens: 24200, CacheHitRatePercent: 70.6}
+	a.usageDashboard.Windows.Days30 = hostclient.ExtendedUsageWindowAggregate{UsageWindowAggregate: hostclient.UsageWindowAggregate{InputTokens: 3420000, OutputTokens: 1180000, CacheReadTokens: 13270000, TotalTokens: 18640000, Turns: 518}, ReasoningTokens: 714000, DecisionTokens: 56800, CacheHitRatePercent: 71.2}
 }

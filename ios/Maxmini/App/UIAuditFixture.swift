@@ -68,6 +68,9 @@ enum UIAuditFixture {
             error: nil
         )
         store.usageSummary = UsageSummaryDTO(
+        store.usageDashboard = fixtureUsageDashboard
+        store.modelCatalog = fixtureModelCatalog
+        store.selectedModelRef = "group/bunny-astra-auto"
             sessionContext: SessionContextFillDTO(
                 sessionId: "mvs_sunny_root",
                 usedTokens: 42_850,
@@ -143,6 +146,7 @@ enum UIAuditFixture {
             switch tab.lowercased() {
             case "workbench": store.selectedTab = .workbench
             case "sunny", "chat": store.selectedTab = .sunny
+            case "usage": store.selectedTab = .usage
             case "workspace": store.selectedTab = .workspace
             case "desktop": store.selectedTab = .desktop
             default: break
@@ -178,7 +182,11 @@ enum UIAuditFixture {
             store.showStewardStatusCard = true
         }
         if arguments.contains("--ui-audit-open-usage") {
-            store.showUsageSheet = true
+            store.selectedTab = .usage
+        }
+        if arguments.contains("--ui-audit-open-models") {
+            store.selectedTab = .sunny
+            store.showModelPickerSheet = true
         }
         if arguments.contains("--ui-audit-attachments") {
             store.auditShowPendingAttachments = true
@@ -325,4 +333,57 @@ enum UIAuditFixture {
             createdAtMs: nowMs - 210_000
         ),
     ]
+
+    private static let fixtureModelCatalog: ModelCatalogSnapshotDTO = ModelCatalogSnapshotDTO(
+        magpieStatus: fixtureMagpieStatus,
+        providers: [
+            ModelProviderDTO(id: "magpie-local", name: "本机 Magpie 网关", preset: "magpie-local", protocolKind: "openai-chat", baseUrl: "http://127.0.0.1:3425/v1", authMode: "magpie-bridge", credentialConfigured: true, maskedTail: nil, enabled: true, builtin: true, pickedFromCount: 29, enabledModels: ["group/bunny-astra-auto", "agy-cli/gemini-4-neon", "claude/claude-opus-5.5"], lastLatencyMs: 42),
+            ModelProviderDTO(id: "xyu-relay", name: "XYU Responses 中继", preset: "openai-responses", protocolKind: "openai-responses", baseUrl: "https://relay.example.com/v1", authMode: "os-vault", credentialConfigured: true, maskedTail: "••••8f2a", enabled: true, builtin: false, pickedFromCount: 12, enabledModels: ["gpt-6.3-astra"], lastLatencyMs: 138),
+        ],
+        models: [
+            ModelCatalogEntryDTO(ref: "group/bunny-astra-auto", providerId: "magpie-local", providerName: "智能路由组", subProvider: "group", modelId: "group/bunny-astra-auto", displayName: "bunny-astra-auto", isGroup: true, enabled: true, protocolKind: "openai-responses", contextWindow: 922_000, maxOutputTokens: 128_000, modalities: ["text", "image", "pdf"], reasoning: true, supportedEfforts: ["low", "medium", "high", "xhigh"], quotaRemainingPercent: 92.0, latencyMs: 42),
+            ModelCatalogEntryDTO(ref: "agy-cli/gemini-4-neon", providerId: "magpie-local", providerName: "本机 Magpie · agy-cli", subProvider: "agy-cli", modelId: "agy-cli/gemini-4-neon", displayName: "Gemini 4 Neon", isGroup: false, enabled: true, protocolKind: "openai-chat", contextWindow: 1_000_000, maxOutputTokens: 65_536, modalities: ["text", "image", "pdf"], reasoning: true, supportedEfforts: ["low", "medium", "high", "xhigh"], quotaRemainingPercent: 84.0, latencyMs: 42),
+            ModelCatalogEntryDTO(ref: "claude/claude-opus-5.5", providerId: "magpie-local", providerName: "本机 Magpie · claude", subProvider: "claude", modelId: "claude/claude-opus-5.5", displayName: "Claude Opus 5.5", isGroup: false, enabled: true, protocolKind: "anthropic-messages", contextWindow: 1_000_000, maxOutputTokens: 32_000, modalities: ["text", "image"], reasoning: true, supportedEfforts: ["low", "medium", "high"], quotaRemainingPercent: 71.0, latencyMs: 56),
+            ModelCatalogEntryDTO(ref: "gemini-app/gemini-flash-lite", providerId: "magpie-local", providerName: "本机 Magpie · gemini-app", subProvider: "gemini-app", modelId: "gemini-app/gemini-flash-lite", displayName: "Gemini Flash Lite", isGroup: false, enabled: true, protocolKind: "openai-chat", contextWindow: 128_000, maxOutputTokens: 16_384, modalities: ["text"], reasoning: false, supportedEfforts: [], quotaRemainingPercent: 96.0, latencyMs: 18),
+        ],
+        groups: [
+            ModelRoutingGroupDTO(id: "bunny-astra-auto", ref: "group/bunny-astra-auto", name: "Bunny Astra 智能路由", source: "magpie", members: ["codex/gpt-6.3-astra", "xyu/gpt-6.3-astra"], routing: "order", sinkOnRateLimit: true, defaultEffort: "auto"),
+        ],
+        roleBindings: RoleModelBindingsDTO(primary: "group/bunny-astra-auto", subtask: "agy-cli/gemini-4-neon", utility: "gemini-app/gemini-flash-lite", decision: "gemini-app/gemini-flash-lite", defaultEffort: "auto"),
+        quotaPools: fixtureUsageSummary.quotaPools,
+        updatedAtMs: nowMs
+    )
+
+    private static let fixtureUsageDashboard: FullUsageDashboardDTO = FullUsageDashboardDTO(
+        sessionContext: fixtureUsageSummary.sessionContext,
+        quotaPools: fixtureUsageSummary.quotaPools,
+        windows: .init(
+            today: ExtendedUsageWindowDTO(inputTokens: 284_000, outputTokens: 118_000, cacheReadTokens: 1_010_000, cacheWriteTokens: 0, totalTokens: 1_473_600, estimatedCostUsd: 0.42, turns: 42, reasoningTokens: 61_600, decisionTokens: 6_400, cacheHitRatePercent: 68.4),
+            week: ExtendedUsageWindowDTO(inputTokens: 1_480_000, outputTokens: 540_000, cacheReadTokens: 5_610_000, cacheWriteTokens: 0, totalTokens: 7_850_000, estimatedCostUsd: 2.18, turns: 196, reasoningTokens: 268_000, decisionTokens: 24_200, cacheHitRatePercent: 70.6),
+            days30: ExtendedUsageWindowDTO(inputTokens: 3_420_000, outputTokens: 1_180_000, cacheReadTokens: 13_270_000, cacheWriteTokens: 0, totalTokens: 18_640_000, estimatedCostUsd: 5.40, turns: 518, reasoningTokens: 714_000, decisionTokens: 56_800, cacheHitRatePercent: 71.2)
+        ),
+        byModel: fixtureUsageSummary.byModel,
+        dailySeries: [
+            UsageDailyPointDTO(dayKey: "12-18", inputTokens: 240_000, outputTokens: 110_000, cacheReadTokens: 780_000, reasoningTokens: 48_000, totalTokens: 1_178_000),
+            UsageDailyPointDTO(dayKey: "12-19", inputTokens: 290_000, outputTokens: 132_000, cacheReadTokens: 910_000, reasoningTokens: 56_000, totalTokens: 1_388_000),
+            UsageDailyPointDTO(dayKey: "12-20", inputTokens: 195_000, outputTokens: 92_000, cacheReadTokens: 640_000, reasoningTokens: 39_000, totalTokens: 966_000),
+            UsageDailyPointDTO(dayKey: "12-21", inputTokens: 315_000, outputTokens: 148_000, cacheReadTokens: 980_000, reasoningTokens: 68_000, totalTokens: 1_511_000),
+            UsageDailyPointDTO(dayKey: "12-22", inputTokens: 360_000, outputTokens: 168_000, cacheReadTokens: 1_120_000, reasoningTokens: 74_000, totalTokens: 1_722_000),
+            UsageDailyPointDTO(dayKey: "12-23", inputTokens: 270_000, outputTokens: 124_000, cacheReadTokens: 880_000, reasoningTokens: 52_000, totalTokens: 1_326_000),
+            UsageDailyPointDTO(dayKey: "12-24", inputTokens: 325_000, outputTokens: 150_000, cacheReadTokens: 1_040_000, reasoningTokens: 66_000, totalTokens: 1_581_000),
+            UsageDailyPointDTO(dayKey: "12-25", inputTokens: 284_000, outputTokens: 118_000, cacheReadTokens: 1_010_000, reasoningTokens: 61_600, totalTokens: 1_473_600),
+        ],
+        byProvider: [
+            UsageProviderBreakdownDTO(providerId: "magpie-local", providerName: "本机 Magpie 网关", totalTokens: 15_420_000, cacheHitRatePercent: 72.4, sharePercent: 82.7),
+            UsageProviderBreakdownDTO(providerId: "xyu-relay", providerName: "XYU Responses 中继", totalTokens: 3_220_000, cacheHitRatePercent: 64.1, sharePercent: 17.3),
+        ],
+        bySource: [
+            UsageSourceBreakdownDTO(sourceKind: "chat", label: "主对话 (Chat)", totalTokens: 11_930_000, turns: 312, sharePercent: 64.0),
+            UsageSourceBreakdownDTO(sourceKind: "subtask", label: "子任务 (Subtask)", totalTokens: 4_470_000, turns: 118, sharePercent: 24.0),
+            UsageSourceBreakdownDTO(sourceKind: "utility", label: "轻量工具 (Utility)", totalTokens: 2_180_000, turns: 74, sharePercent: 11.7),
+            UsageSourceBreakdownDTO(sourceKind: "decision", label: "思考判档 (Decision)", totalTokens: 56_800, turns: 410, sharePercent: 0.3),
+        ],
+        updatedAtMs: nowMs
+    )
+
 }

@@ -1,6 +1,9 @@
 package hostclient
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 type ModelEffortCapability struct {
 	Kind                  string   `json:"kind"`
@@ -62,38 +65,125 @@ type HealthResponse struct {
 }
 
 type TaskNode struct {
-	SessionID        string `json:"sessionId"`
-	SpaceID          string `json:"spaceId"`
-	Title            string `json:"title"`
-	State            string `json:"state"`
-	Kind             string `json:"kind,omitempty"`
-	LatestArtifact   string `json:"latestArtifact,omitempty"`
-	UpdatedAtMs      int64  `json:"updatedAtMs"`
-	RelativeTimeText string `json:"relativeTimeText,omitempty"`
+	SessionID             string `json:"sessionId"`
+	SpaceID               string `json:"spaceId"`
+	Title                 string `json:"title"`
+	State                 string `json:"state"`
+	OrbState              string `json:"orbState,omitempty"`
+	Kind                  string `json:"kind,omitempty"`
+	LatestArtifact        string `json:"latestArtifact,omitempty"`
+	LatestDeliverableName string `json:"latestDeliverableName,omitempty"`
+	UpdatedAtMs           int64  `json:"updatedAtMs"`
+	RelativeTimeText      string `json:"relativeTimeText,omitempty"`
+}
+
+func (t *TaskNode) UnmarshalJSON(data []byte) error {
+	type alias TaskNode
+	var raw alias
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.LatestArtifact == "" && raw.LatestDeliverableName != "" {
+		raw.LatestArtifact = raw.LatestDeliverableName
+	}
+	if raw.LatestDeliverableName == "" && raw.LatestArtifact != "" {
+		raw.LatestDeliverableName = raw.LatestArtifact
+	}
+	*t = TaskNode(raw)
+	return nil
+}
+
+type StringOrList []string
+
+func (s *StringOrList) UnmarshalJSON(data []byte) error {
+	var arr []string
+	if err := json.Unmarshal(data, &arr); err == nil {
+		*s = arr
+		return nil
+	}
+	var single string
+	if err := json.Unmarshal(data, &single); err == nil {
+		parts := strings.FieldsFunc(single, func(r rune) bool {
+			return r == '\n' || r == '；' || r == ';'
+		})
+		out := make([]string, 0, len(parts))
+		for _, p := range parts {
+			p = strings.TrimSpace(strings.TrimLeft(p, "-*• "))
+			if p != "" {
+				out = append(out, p)
+			}
+		}
+		*s = out
+		return nil
+	}
+	*s = nil
+	return nil
 }
 
 type SpaceCard struct {
-	SpaceID            string     `json:"spaceId"`
-	Name               string     `json:"name"`
-	Goal               string     `json:"goal"`
-	UIColor            string     `json:"uiColor,omitempty"`
-	Section            string     `json:"section"`
-	TotalTasks         int        `json:"totalTasks"`
-	RunningCount       int        `json:"runningCount"`
-	AwaitingCount      int        `json:"awaitingCount"`
-	EndedCount         int        `json:"endedCount"`
-	LatestProgress     string     `json:"latestProgress"`
-	SuggestedNextSteps []string   `json:"suggestedNextSteps"`
-	ActiveTasks        []TaskNode `json:"activeTasks"`
-	EndedTasks         []TaskNode `json:"endedTasks"`
-	UpdatedAtMs        int64      `json:"updatedAtMs"`
-	RelativeTimeText   string     `json:"relativeTimeText,omitempty"`
+	SpaceID            string       `json:"spaceId"`
+	Name               string       `json:"name"`
+	Goal               string       `json:"goal"`
+	UIColor            string       `json:"uiColor,omitempty"`
+	Section            string       `json:"section"`
+	TotalTasks         int          `json:"totalTasks"`
+	TotalTaskCount     int          `json:"totalTaskCount,omitempty"`
+	RunningCount       int          `json:"runningCount"`
+	AwaitingCount      int          `json:"awaitingCount"`
+	EndedCount         int          `json:"endedCount"`
+	FailedCount        int          `json:"failedCount,omitempty"`
+	StalledCount       int          `json:"stalledCount,omitempty"`
+	LatestProgress     string       `json:"latestProgress"`
+	SuggestedNextSteps StringOrList `json:"suggestedNextSteps"`
+	ActiveTasks        []TaskNode   `json:"activeTasks"`
+	EndedTasks         []TaskNode   `json:"endedTasks"`
+	UpdatedAtMs        int64        `json:"updatedAtMs"`
+	LastActivityAtMs   int64        `json:"lastActivityAtMs,omitempty"`
+	RelativeTimeText   string       `json:"relativeTimeText,omitempty"`
+}
+
+func (s *SpaceCard) UnmarshalJSON(data []byte) error {
+	type alias SpaceCard
+	var raw alias
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.TotalTasks == 0 && raw.TotalTaskCount > 0 {
+		raw.TotalTasks = raw.TotalTaskCount
+	}
+	if raw.UpdatedAtMs == 0 && raw.LastActivityAtMs > 0 {
+		raw.UpdatedAtMs = raw.LastActivityAtMs
+	}
+	*s = SpaceCard(raw)
+	return nil
 }
 
 type WorkbenchSnapshot struct {
 	CursorSeq        int64       `json:"cursorSeq"`
+	AsOfSeq          int64       `json:"asOfSeq,omitempty"`
 	InProgress       []SpaceCard `json:"inProgress"`
+	InProgressSpaces []SpaceCard `json:"inProgressSpaces,omitempty"`
 	NoRecentActivity []SpaceCard `json:"noRecentActivity"`
+	InactiveSpaces   []SpaceCard `json:"inactiveSpaces,omitempty"`
+}
+
+func (w *WorkbenchSnapshot) UnmarshalJSON(data []byte) error {
+	type alias WorkbenchSnapshot
+	var raw alias
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.CursorSeq == 0 && raw.AsOfSeq > 0 {
+		raw.CursorSeq = raw.AsOfSeq
+	}
+	if len(raw.InProgress) == 0 && len(raw.InProgressSpaces) > 0 {
+		raw.InProgress = raw.InProgressSpaces
+	}
+	if len(raw.NoRecentActivity) == 0 && len(raw.InactiveSpaces) > 0 {
+		raw.NoRecentActivity = raw.InactiveSpaces
+	}
+	*w = WorkbenchSnapshot(raw)
+	return nil
 }
 
 type MessageAttachment struct {
@@ -164,12 +254,25 @@ func (m ChatMessage) Content() string {
 }
 
 type PermissionRequest struct {
-	RequestID   string `json:"requestId"`
-	SessionID   string `json:"sessionId"`
-	ToolName    string `json:"toolName"`
-	Summary     string `json:"summary"`
-	CommandLine string `json:"commandLine,omitempty"`
-	RiskLevel   string `json:"riskLevel,omitempty"`
+	RequestID            string `json:"requestId"`
+	SessionID            string `json:"sessionId"`
+	SpaceID              string `json:"spaceId,omitempty"`
+	TurnID               string `json:"turnId,omitempty"`
+	ToolCallID           string `json:"toolCallId,omitempty"`
+	ToolName             string `json:"toolName"`
+	Summary              string `json:"summary"`
+	CommandLine          string `json:"commandLine,omitempty"`
+	RiskLevel            string `json:"riskLevel,omitempty"`
+	AllowAlwaysSupported *bool  `json:"allowAlwaysSupported,omitempty"`
+	CanonicalScope       string `json:"canonicalScope,omitempty"`
+	Version              int    `json:"version,omitempty"`
+}
+
+func (p PermissionRequest) CanAllowAlways() bool {
+	if p.AllowAlwaysSupported != nil {
+		return *p.AllowAlwaysSupported
+	}
+	return p.RiskLevel != "high"
 }
 
 type QuestionnaireOption struct {
@@ -188,10 +291,21 @@ type QuestionnaireStep struct {
 }
 
 type QuestionnaireRequest struct {
-	QuestionnaireID string              `json:"questionnaireId"`
+	RequestID       string              `json:"requestId"`
+	QuestionnaireID string              `json:"questionnaireId,omitempty"`
 	SessionID       string              `json:"sessionId"`
+	SpaceID         string              `json:"spaceId,omitempty"`
 	Title           string              `json:"title,omitempty"`
+	Async           bool                `json:"async,omitempty"`
+	Version         int                 `json:"version,omitempty"`
 	Steps           []QuestionnaireStep `json:"steps"`
+}
+
+func (q QuestionnaireRequest) ID() string {
+	if strings.TrimSpace(q.RequestID) != "" {
+		return q.RequestID
+	}
+	return q.QuestionnaireID
 }
 
 type PairingBundle struct {
@@ -423,7 +537,10 @@ type BootstrapResponse struct {
 	Runtime                 *RuntimeHealthSummary  `json:"runtime,omitempty"`
 	Decision                *DecisionModelConfig   `json:"decision,omitempty"`
 	Magpie                  *MagpieBridgeStatus    `json:"magpie,omitempty"`
-	UsageSummary            *UsageSummaryResponse  `json:"usageSummary,omitempty"`
+	ServerEpoch             string                     `json:"serverEpoch,omitempty"`
+	ModelCatalog            *ModelCatalogSnapshot      `json:"modelCatalog,omitempty"`
+	UsageSummary            *UsageSummaryResponse      `json:"usageSummary,omitempty"`
+	UsageDashboard          *FullUsageDashboardResponse `json:"usageDashboard,omitempty"`
 	UtilityModel            *UtilityModelConfig    `json:"utilityModel,omitempty"`
 	Workbench               *WorkbenchSnapshot     `json:"workbench,omitempty"`
 	PendingPermissions      []PermissionRequest    `json:"pendingPermissions,omitempty"`
@@ -431,3 +548,174 @@ type BootstrapResponse struct {
 	DynamicModules          []DynamicModuleSchema  `json:"dynamicModules,omitempty"`
 	CursorSeq               int64                  `json:"cursorSeq"`
 }
+
+type ModelProviderEndpoints struct {
+	Responses string `json:"responses,omitempty"`
+	Anthropic string `json:"anthropic,omitempty"`
+	Chat      string `json:"chat,omitempty"`
+	Gemini    string `json:"gemini,omitempty"`
+}
+
+type ModelProviderRecord struct {
+	ID                   string                 `json:"id"`
+	Name                 string                 `json:"name"`
+	Preset               string                 `json:"preset"`
+	IconKey              string                 `json:"iconKey"`
+	Protocol             string                 `json:"protocol"`
+	BaseURL              string                 `json:"baseUrl"`
+	Endpoints            ModelProviderEndpoints `json:"endpoints,omitempty"`
+	AuthMode             string                 `json:"authMode"`
+	APIKeyEnvVar         string                 `json:"apiKeyEnvVar,omitempty"`
+	CredentialConfigured bool                   `json:"credentialConfigured"`
+	MaskedTail           string                 `json:"maskedTail,omitempty"`
+	Enabled              bool                   `json:"enabled"`
+	Builtin              bool                   `json:"builtin"`
+	PriceRate            float64                `json:"priceRate"`
+	FallbackRefs         []string               `json:"fallbackRefs,omitempty"`
+	EnabledModels        []string               `json:"enabledModels,omitempty"`
+	PickedFromCount      int                    `json:"pickedFromCount"`
+	DelistedModels       []string               `json:"delistedModels,omitempty"`
+	LastLatencyMs        *int                   `json:"lastLatencyMs,omitempty"`
+	LastTestedAtMs       *int64                 `json:"lastTestedAtMs,omitempty"`
+	LastTestError        string                 `json:"lastTestError,omitempty"`
+	SortOrder            int                    `json:"sortOrder"`
+	UpdatedAtMs          int64                  `json:"updatedAtMs"`
+}
+
+type ModelCapabilityOverride struct {
+	ProviderID       string   `json:"providerId"`
+	ModelID          string   `json:"modelId"`
+	DisplayName      string   `json:"displayName,omitempty"`
+	ContextWindow    *int     `json:"contextWindow,omitempty"`
+	MaxOutputTokens  *int     `json:"maxOutputTokens,omitempty"`
+	Modalities       []string `json:"modalities,omitempty"`
+	Reasoning        *bool    `json:"reasoning,omitempty"`
+	SupportedEfforts []string `json:"supportedEfforts,omitempty"`
+	Note             string   `json:"note,omitempty"`
+	UpdatedAtMs      int64    `json:"updatedAtMs,omitempty"`
+}
+
+type ModelCatalogEntry struct {
+	Ref                   string   `json:"ref"`
+	ProviderID            string   `json:"providerId"`
+	ProviderName          string   `json:"providerName"`
+	SubProvider           string   `json:"subProvider,omitempty"`
+	ModelID               string   `json:"modelId"`
+	DisplayName           string   `json:"displayName"`
+	IsGroup               bool     `json:"isGroup"`
+	Enabled               bool     `json:"enabled"`
+	CustomAdded           bool     `json:"customAdded"`
+	Delisted              bool     `json:"delisted"`
+	Protocol              string   `json:"protocol"`
+	ContextWindow         int      `json:"contextWindow"`
+	MaxOutputTokens       int      `json:"maxOutputTokens"`
+	Modalities            []string `json:"modalities"`
+	Reasoning             bool     `json:"reasoning"`
+	SupportedEfforts      []string `json:"supportedEfforts"`
+	HasOverride           bool     `json:"hasOverride"`
+	Note                  string   `json:"note,omitempty"`
+	QuotaPoolID           string   `json:"quotaPoolId,omitempty"`
+	QuotaRemainingPercent *float64 `json:"quotaRemainingPercent,omitempty"`
+	LatencyMs             *int     `json:"latencyMs,omitempty"`
+}
+
+type ModelRoutingGroup struct {
+	ID              string   `json:"id"`
+	Ref             string   `json:"ref"`
+	Name            string   `json:"name"`
+	Source          string   `json:"source"`
+	Members         []string `json:"members"`
+	DisabledMembers []string `json:"disabledMembers,omitempty"`
+	Routing         string   `json:"routing"`
+	ManualPick      string   `json:"manualPick,omitempty"`
+	Affinity        string   `json:"affinity"`
+	SinkOnRateLimit bool     `json:"sinkOnRateLimit"`
+	DefaultEffort   string   `json:"defaultEffort"`
+	Note            string   `json:"note,omitempty"`
+	ActiveMemberRef string   `json:"activeMemberRef,omitempty"`
+	FailoverCount24h int     `json:"failoverCount24h,omitempty"`
+	UpdatedAtMs     int64    `json:"updatedAtMs"`
+}
+
+type RoleModelBindings struct {
+	Primary       string `json:"primary"`
+	Subtask       string `json:"subtask"`
+	Utility       string `json:"utility"`
+	Decision      string `json:"decision"`
+	DefaultEffort string `json:"defaultEffort"`
+	UpdatedAtMs   int64  `json:"updatedAtMs"`
+}
+
+type ModelCatalogSnapshot struct {
+	MagpieStatus MagpieBridgeStatus    `json:"magpieStatus"`
+	Providers    []ModelProviderRecord `json:"providers"`
+	Models       []ModelCatalogEntry   `json:"models"`
+	Groups       []ModelRoutingGroup   `json:"groups"`
+	RoleBindings RoleModelBindings     `json:"roleBindings"`
+	QuotaPools   []QuotaPoolSummary    `json:"quotaPools"`
+	UpdatedAtMs  int64                 `json:"updatedAtMs"`
+}
+
+type ProviderSheetResponse struct {
+	ProviderID string                             `json:"providerId"`
+	PickedFrom []ModelCatalogEntry                `json:"pickedFrom"`
+	EnabledIDs []string                           `json:"enabledIds"`
+	Overrides  map[string]ModelCapabilityOverride `json:"overrides"`
+}
+
+type ExtendedUsageWindowAggregate struct {
+	UsageWindowAggregate
+	ReasoningTokens     int64   `json:"reasoningTokens"`
+	DecisionTokens      int64   `json:"decisionTokens"`
+	CacheHitRatePercent float64 `json:"cacheHitRatePercent"`
+}
+
+type UsageDailyPoint struct {
+	DayKey          string `json:"dayKey"`
+	InputTokens     int64  `json:"inputTokens"`
+	OutputTokens    int64  `json:"outputTokens"`
+	CacheReadTokens int64  `json:"cacheReadTokens"`
+	ReasoningTokens int64  `json:"reasoningTokens"`
+	TotalTokens     int64  `json:"totalTokens"`
+}
+
+type UsageProviderBreakdown struct {
+	ProviderID          string  `json:"providerId"`
+	ProviderName        string  `json:"providerName"`
+	TotalTokens         int64   `json:"totalTokens"`
+	CacheHitRatePercent float64 `json:"cacheHitRatePercent"`
+	SharePercent        float64 `json:"sharePercent"`
+}
+
+type UsageSourceBreakdown struct {
+	SourceKind   string  `json:"sourceKind"`
+	Label        string  `json:"label"`
+	TotalTokens  int64   `json:"totalTokens"`
+	Turns        int     `json:"turns"`
+	SharePercent float64 `json:"sharePercent"`
+}
+
+type FullUsageDashboardResponse struct {
+	SessionContext SessionContextFill `json:"sessionContext"`
+	QuotaPools     []QuotaPoolSummary `json:"quotaPools"`
+	Windows        struct {
+		Today  ExtendedUsageWindowAggregate `json:"today"`
+		Week   ExtendedUsageWindowAggregate `json:"week"`
+		Days30 ExtendedUsageWindowAggregate `json:"days30"`
+	} `json:"windows"`
+	ByModel     []UsageModelBreakdown    `json:"byModel"`
+	DailySeries []UsageDailyPoint        `json:"dailySeries"`
+	ByProvider  []UsageProviderBreakdown `json:"byProvider"`
+	BySource    []UsageSourceBreakdown   `json:"bySource"`
+	UpdatedAtMs int64                    `json:"updatedAtMs"`
+}
+
+type PermissionReplyResult struct {
+	ResolvedIDs           []string `json:"resolvedIds"`
+	Decision              string   `json:"decision"`
+	Deduplicated          bool     `json:"deduplicated,omitempty"`
+	Conflict              bool     `json:"conflict,omitempty"`
+	AuthoritativeDecision string   `json:"authoritativeDecision,omitempty"`
+	RejectedReason        string   `json:"rejectedReason,omitempty"`
+}
+

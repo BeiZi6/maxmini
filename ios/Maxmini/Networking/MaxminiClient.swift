@@ -782,7 +782,7 @@ actor MaxminiClient {
 
     // MARK: - WebSocket & Relay Multiplexed Streams
 
-    func openEventsWebSocket(afterSeq: Int) -> URLSessionWebSocketTask? {
+    func openEventsWebSocket(afterSeq: Int64) -> URLSessionWebSocketTask? {
         guard let baseURL, var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             return nil
         }
@@ -795,7 +795,7 @@ actor MaxminiClient {
         return task
     }
 
-    func openRelayEventsStream(afterSeq: Int) -> AsyncStream<Data> {
+    func openRelayEventsStream(afterSeq: Int64) -> AsyncStream<Data> {
         relayEventsContinuation?.finish()
         let stream = AsyncStream<Data> { continuation in
             self.relayEventsContinuation = continuation
@@ -953,4 +953,44 @@ actor MaxminiClient {
         }
         return data
     }
+
+
+    // MARK: - V3 Magpie Model Catalog & Full Usage Dashboard
+
+    func fetchModelCatalog() async throws -> ModelCatalogSnapshotDTO {
+        try await request(method: "GET", path: "/api/models/catalog")
+    }
+
+    func syncMagpieCatalog(autoBindIfEmpty: Bool = true) async throws -> ModelCatalogSnapshotDTO {
+        struct Payload: Encodable { let autoBindIfEmpty: Bool }
+        struct Resp: Decodable { let catalog: ModelCatalogSnapshotDTO }
+        let body = try encoder.encode(Payload(autoBindIfEmpty: autoBindIfEmpty))
+        let res: Resp = try await request(method: "POST", path: "/api/magpie/sync", body: body)
+        return res.catalog
+    }
+
+    func setSessionModel(sessionId: String, modelRef: String, effort: String?, setAsPrimary: Bool = true) async throws {
+        struct Payload: Encodable {
+            let modelRef: String
+            let effort: String?
+            let setAsPrimary: Bool
+        }
+        struct Resp: Decodable { let modelRef: String? }
+        let encodedId = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
+        let body = try encoder.encode(Payload(modelRef: modelRef, effort: effort, setAsPrimary: setAsPrimary))
+        let _: Resp = try await request(method: "PATCH", path: "/api/sessions/\(encodedId)/model", body: body)
+    }
+
+    func fetchFullUsageDashboard(sessionId: String?) async throws -> FullUsageDashboardDTO {
+        let q = (sessionId ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let path = q.isEmpty ? "/api/usage/dashboard" : "/api/usage/dashboard?sessionId=\(q)"
+        return try await request(method: "GET", path: path)
+    }
+
+    func replyPermissionDetailed(requestId: String, decision: String) async throws -> PermissionReplyResultDTO {
+        struct Payload: Encodable { let requestIds: [String]; let decision: String; let actorId: String }
+        let body = try encoder.encode(Payload(requestIds: [requestId], decision: decision, actorId: "ios"))
+        return try await request(method: "POST", path: "/api/v1/bunny/permissions/reply", body: body)
+    }
 }
+

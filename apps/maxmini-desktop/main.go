@@ -291,17 +291,31 @@ func runSmokeController(a *app.App, sup *sidecar.Supervisor, dir string, quit fu
 			a.RefreshFrame()
 			_ = os.WriteFile(ackPath, []byte("tab=chat"), 0o644)
 		case "tab:pairing":
-			a.SetActiveTab(app.TabPairing)
+			a.OpenSettings(app.TabPairing)
 			a.RefreshFrame()
 			_ = os.WriteFile(ackPath, []byte("tab=pairing"), 0o644)
 		case "tab:utility":
-			a.SetActiveTab(app.TabUtility)
+			a.OpenSettings(app.TabUtility)
 			a.RefreshFrame()
 			_ = os.WriteFile(ackPath, []byte("tab=utility"), 0o644)
 		case "tab:update":
-			a.SetActiveTab(app.TabUpdate)
+			a.OpenSettings(app.TabUpdate)
 			a.RefreshFrame()
 			_ = os.WriteFile(ackPath, []byte("tab=update"), 0o644)
+		case "tab:usage":
+			a.OpenSettings(app.TabUsage)
+			a.RefreshFrame()
+			_ = os.WriteFile(ackPath, []byte("tab=usage"), 0o644)
+		case "sheet:models":
+			a.OpenSettings(app.TabUtility)
+			a.OpenModelSheetForAudit("magpie-local")
+			a.RefreshFrame()
+			_ = os.WriteFile(ackPath, []byte("sheet=models"), 0o644)
+		case "picker:chat":
+			a.CloseSettings()
+			a.OpenChatModelPickerForAudit()
+			a.RefreshFrame()
+			_ = os.WriteFile(ackPath, []byte("picker=chat"), 0o644)
 		case "theme:light":
 			a.SetLightMode(true)
 			a.RefreshFrame()

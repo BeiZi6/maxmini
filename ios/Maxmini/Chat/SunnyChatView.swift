@@ -34,6 +34,8 @@ struct SunnyChatView: View {
 
     // Thinking disclosure & UI helpers
     @State private var expandedThinkingIds: Set<String> = []
+    @State private var questionnaireSelections: [String: [String: [String]]] = [:]
+    @State private var questionnaireFreeText: [String: [String: String]] = [:]
     @State private var showOriginalThinkingIds: Set<String> = []
     @State private var copiedMessageId: String? = nil
     @State private var showPromptGeneratorSheet = false
@@ -64,6 +66,26 @@ struct SunnyChatView: View {
     }
 
     private var supportedEfforts: [ThinkingEffortPreference]? {
+        if let entry = store.activeCatalogModel {
+            if !entry.reasoning || entry.supportedEfforts.isEmpty {
+                return nil
+            }
+            var list: [ThinkingEffortPreference] = [.auto]
+            for raw in entry.supportedEfforts {
+                let mapped: ThinkingEffortPreference?
+                switch raw.lowercased() {
+                case "off": mapped = .off
+                case "minimal": mapped = .minimal
+                case "low": mapped = .low
+                case "medium": mapped = .medium
+                case "high": mapped = .high
+                case "xhigh", "max": mapped = .xhigh
+                default: mapped = nil
+                }
+                if let m = mapped, !list.contains(m) { list.append(m) }
+            }
+            return list
+        }
         guard let cap = store.runtimeConfig?.effortCapability else {
             return [.auto, .low, .medium, .high]
         }
@@ -75,17 +97,14 @@ struct SunnyChatView: View {
             let mapped: ThinkingEffortPreference?
             switch raw.lowercased() {
             case "off": mapped = .off
-            case "on": mapped = .high
             case "minimal": mapped = .minimal
             case "low": mapped = .low
             case "medium": mapped = .medium
             case "high": mapped = .high
-            case "xhigh": mapped = .xhigh
+            case "xhigh", "max": mapped = .xhigh
             default: mapped = nil
             }
-            if let mapped, !list.contains(mapped) {
-                list.append(mapped)
-            }
+            if let m = mapped, !list.contains(m) { list.append(m) }
         }
         return list
     }
@@ -869,6 +888,33 @@ struct SunnyChatView: View {
                 .buttonStyle(TactilePressableStyle(pressedScale: 0.92))
                 .accessibilityIdentifier("chat.composer.voice")
 
+                // 3.5 Quick Model Switcher Capsule [◈ 模型名 ▾] (real-time linkage with effort)
+                Button {
+                    dismissKeyboard()
+                    SunnyHaptics.crystallineTick()
+                    store.showModelPickerSheet = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("◈")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.847, green: 0.725, blue: 0.557))
+                        Text(store.activeModelShortName)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.Text.primary)
+                            .lineLimit(1)
+                            .frame(maxWidth: 118, alignment: .leading)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(Theme.Text.secondary)
+                    }
+                    .padding(.horizontal, 9)
+                    .frame(height: 30)
+                    .background(Theme.Personal.well, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Theme.Palette.border, lineWidth: 0.5))
+                }
+                .buttonStyle(TactilePressableStyle(pressedScale: 0.94))
+                .accessibilityIdentifier("chat.composer.modelPicker")
+
                 // 4. Decision Auto thinking effort capsule (hidden for fixed_only models)
                 if let tiers = supportedEfforts {
                     Menu {
@@ -1032,7 +1078,7 @@ struct SunnyChatView: View {
                 if await MainActor.run(body: { store.isUIAuditFixtureMode }) {
                     return text + "（按规范核验并输出简洁中文结论）"
                 }
-                let res = try await store.client.utilityOptimizePrompt(draft: text, mode: "chat")
+                let res = try await store.client.optimizePrompt(draft: text, mode: "chat")
                 return res.optimizedPrompt
             },
             currentText: { draft },
@@ -1179,7 +1225,7 @@ struct SunnyChatView: View {
             return
         }
         let msgs = store.messages.map { (role: $0.role, content: $0.markdown) }
-        if let res = try? await store.client.utilitySummarize(sessionId: store.mainSessionId, messages: msgs) {
+        if let res = try? await store.client.summarizeSession(sessionId: store.mainSessionId, messages: msgs) {
             sessionSummaryResult = res
             showSummarySheet = true
         }
@@ -1195,17 +1241,35 @@ struct SunnyChatView: View {
                 Text("需要审批 · \(req.toolName)")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.Text.primary)
+                if req.riskLevel.lowercased() == "high" {
+                    Text("高危 · 仅单次")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.Status.failed)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Theme.Status.failed.opacity(0.14), in: Capsule())
+                }
                 Spacer()
             }
             Text(req.summary)
                 .font(.footnote)
                 .foregroundStyle(Theme.Palette.foreground2)
+            if let cmd = req.commandLine, !cmd.isEmpty {
+                Text(cmd)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(Theme.Text.primary)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.Personal.well, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
             HStack(spacing: 8) {
                 Button("批准一次") { Task { await store.decidePermission(req, decision: "allowOnce") } }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.Palette.primary)
-                Button("本会话允许") { Task { await store.decidePermission(req, decision: "allowAlways") } }
-                    .buttonStyle(.bordered)
+                if req.canAllowAlways {
+                    Button("本会话允许") { Task { await store.decidePermission(req, decision: "allowAlways") } }
+                        .buttonStyle(.bordered)
+                }
                 Button("拒绝", role: .destructive) { Task { await store.decidePermission(req, decision: "deny") } }
                     .buttonStyle(.bordered)
             }
@@ -1216,34 +1280,124 @@ struct SunnyChatView: View {
     }
 
     private func questionnaireCard(_ q: PendingQuestionnaireDTO) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(q.title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.Text.primary)
-            ForEach(q.steps) { step in
+        let qId = q.requestId
+        let allStepsAnswered = q.steps.allSatisfy { step in
+            let sel = questionnaireSelections[qId]?[step.id] ?? []
+            let ft = (questionnaireFreeText[qId]?[step.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return !sel.isEmpty || !ft.isEmpty
+        }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(q.title.isEmpty ? "请完成以下确认" : q.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.Text.primary)
+                Spacer()
+                Text("共 \(q.steps.count) 题")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.Text.secondary)
+            }
+
+            ForEach(Array(q.steps.enumerated()), id: \.element.id) { idx, step in
+                let isMulti = step.selectionMode.lowercased() == "multiple"
+                let currentSelected = questionnaireSelections[qId]?[step.id] ?? []
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(step.question)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.Palette.foreground2)
+                    HStack(spacing: 4) {
+                        Text("\(idx + 1). \(step.question)")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Theme.Text.primary)
+                        if isMulti {
+                            Text("多选")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.Text.secondary)
+                        }
+                    }
                     ForEach(step.options) { opt in
+                        let isSelected = currentSelected.contains(opt.id)
                         Button {
-                            let ans = QuestionnaireReplyAnswerDTO(stepId: step.id, selectedOptionIds: [opt.id], freeText: nil)
-                            Task { await store.submitQuestionnaire(q, answers: [ans]) }
+                            SunnyHaptics.crystallineTick()
+                            var byStep = questionnaireSelections[qId] ?? [:]
+                            if isMulti {
+                                var list = byStep[step.id] ?? []
+                                if let pos = list.firstIndex(of: opt.id) {
+                                    list.remove(at: pos)
+                                } else {
+                                    list.append(opt.id)
+                                }
+                                byStep[step.id] = list
+                            } else {
+                                byStep[step.id] = [opt.id]
+                            }
+                            questionnaireSelections[qId] = byStep
                         } label: {
-                            HStack {
+                            HStack(spacing: 8) {
+                                Image(systemName: isMulti ? (isSelected ? "checkmark.square.fill" : "square") : (isSelected ? "largecircle.fill.circle" : "circle"))
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(isSelected ? Theme.Status.done : Theme.Text.secondary)
                                 Text(opt.label)
-                                    .font(.footnote.weight(.medium))
+                                    .font(.footnote.weight(isSelected ? .semibold : .regular))
+                                    .foregroundStyle(Theme.Text.primary)
                                 Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2)
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(Theme.Personal.well, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .background(
+                                isSelected ? Theme.Palette.secondary : Theme.Personal.well,
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(isSelected ? Theme.Palette.border : Color.clear, lineWidth: 0.75)
+                            )
                         }
                         .buttonStyle(.plain)
                     }
+
+                    TextField(
+                        "可选：补充文字说明…",
+                        text: Binding(
+                            get: { questionnaireFreeText[qId]?[step.id] ?? "" },
+                            set: { val in
+                                var map = questionnaireFreeText[qId] ?? [:]
+                                map[step.id] = val
+                                questionnaireFreeText[qId] = map
+                            }
+                        )
+                    )
+                    .font(.caption)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Theme.Personal.well, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    let payload = q.steps.map { step -> QuestionnaireReplyAnswerDTO in
+                        let sel = questionnaireSelections[qId]?[step.id] ?? []
+                        let ft = (questionnaireFreeText[qId]?[step.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        return QuestionnaireReplyAnswerDTO(
+                            stepId: step.id,
+                            selectedOptionIds: sel,
+                            freeText: ft.isEmpty ? nil : ft
+                        )
+                    }
+                    Task {
+                        let ok = await store.submitQuestionnaire(q, answers: payload)
+                        if ok {
+                            questionnaireSelections.removeValue(forKey: qId)
+                            questionnaireFreeText.removeValue(forKey: qId)
+                        }
+                    }
+                } label: {
+                    Text("提交回答")
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.Palette.primary)
+                .disabled(!allStepsAnswered)
+                .accessibilityIdentifier("questionnaire.submit.\(qId)")
             }
         }
         .padding(14)
@@ -1276,7 +1430,7 @@ struct SunnyChatView: View {
                         isGeneratingPrompt = true
                         Task {
                             defer { isGeneratingPrompt = false }
-                            if let res = try? await store.client.utilityGeneratePrompt(goal: promptGoalInput, kind: promptKind) {
+                            if let res = try? await store.client.generatePrompt(goal: promptGoalInput, kind: promptKind) {
                                 draft = res.prompt
                                 SunnyHaptics.cardMorphOpen()
                                 showPromptGeneratorSheet = false

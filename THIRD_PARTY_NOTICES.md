@@ -52,6 +52,14 @@ Maxmini incorporates, integrates with, or derives compatible open-source compone
 
 ---
 
+## 8. yetone/magpie (MIT — Model Catalog, Provider Sheet & Routing Group Architecture)
+- **Upstream**: https://github.com/yetone/magpie
+- **License**: MIT License
+- **Copyright**: Copyright (c) 2026 yetone
+- **Usage in Sunny**: Architectural & interaction design for model catalog normalization, provider model-selection sheets, per-model capability overrides, and `group/*` failover routing groups (implemented in pure TypeScript / Go / SwiftUI with zero embedded JS VM dependencies).
+
+---
+
 ## Clean-Room & Exclusion Policy
 - **Zero Proprietary Code**: Maxmini contains **zero source code, binaries, schemas, or assets** from proprietary or non-commercial repositories (including `challmy/Sharkode`, licensed under Personal Non-Commercial License v1.0). All frame-epoch geometry guards (`epochId`), ordered non-replayable input acknowledgments (`InputAckLane`), and IME pre-edit protocols in Maxmini are independently designed and implemented from scratch.
 - **Zero Copyleft Contamination**: No AGPL-3.0 (`Strudel`) or EPL-2.0 (`elkjs`) packages or source files are included.

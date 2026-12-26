@@ -16,6 +16,20 @@ import type {
   UsageWindowAggregate,
   UtilityModelConfig,
 } from "../../../../protocol/types.js";
+import type {
+  CronJobRecord,
+  CronRunRecord,
+  ExtendedUsageWindowAggregate,
+  FullUsageDashboardResponse,
+  MemoryEntryRecord,
+  ModelCapabilityOverride,
+  ModelProviderRecord,
+  ModelRoutingGroup,
+  QueuedTurnMessage,
+  UsageDailyPoint,
+  UsageProviderBreakdown,
+  UsageSourceBreakdown,
+} from "../../../../protocol/types.js";
 
 export interface DeliveryLedgerRow {
   deliveryKey: string;
@@ -199,7 +213,147 @@ export class MaxminiHostStore {
         created_at_ms INTEGER NOT NULL,
         updated_at_ms INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS model_providers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        preset TEXT NOT NULL DEFAULT 'custom',
+        icon_key TEXT NOT NULL DEFAULT 'relay',
+        protocol TEXT NOT NULL DEFAULT 'openai-chat',
+        base_url TEXT NOT NULL,
+        endpoints_json TEXT NOT NULL DEFAULT '{}',
+        auth_mode TEXT NOT NULL DEFAULT 'env',
+        api_key_env_var TEXT,
+        vault_key_ref TEXT,
+        masked_tail TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        builtin INTEGER NOT NULL DEFAULT 0,
+        price_rate REAL NOT NULL DEFAULT 1.0,
+        fallback_refs_json TEXT NOT NULL DEFAULT '[]',
+        enabled_models_json TEXT NOT NULL DEFAULT '[]',
+        picked_from_json TEXT NOT NULL DEFAULT '[]',
+        delisted_models_json TEXT NOT NULL DEFAULT '[]',
+        last_latency_ms INTEGER,
+        last_tested_at_ms INTEGER,
+        last_test_error TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 100,
+        updated_at_ms INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS model_overrides (
+        provider_id TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        display_name TEXT,
+        context_window INTEGER,
+        max_output_tokens INTEGER,
+        modalities_json TEXT,
+        reasoning INTEGER,
+        supported_efforts_json TEXT,
+        note TEXT,
+        updated_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (provider_id, model_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS model_routing_groups (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'local',
+        members_json TEXT NOT NULL DEFAULT '[]',
+        disabled_members_json TEXT NOT NULL DEFAULT '[]',
+        routing TEXT NOT NULL DEFAULT 'order',
+        manual_pick TEXT,
+        affinity TEXT NOT NULL DEFAULT 'auto',
+        sink_on_rate_limit INTEGER NOT NULL DEFAULT 1,
+        default_effort TEXT NOT NULL DEFAULT 'auto',
+        note TEXT,
+        updated_at_ms INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS maxmini_persisted_messages (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        steward_name TEXT,
+        markdown TEXT NOT NULL,
+        attachments_json TEXT,
+        created_at_ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_persisted_messages_session ON maxmini_persisted_messages(session_id, created_at_ms);
+
+      CREATE TABLE IF NOT EXISTS maxmini_turn_queue (
+        message_id TEXT PRIMARY KEY,
+        client_msg_id TEXT UNIQUE NOT NULL,
+        session_id TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        text TEXT NOT NULL,
+        space_id TEXT,
+        effort TEXT,
+        attachments_json TEXT,
+        seq INTEGER NOT NULL,
+        generation INTEGER NOT NULL DEFAULT 1,
+        claimed_by TEXT,
+        consumed_at_ms INTEGER,
+        created_at_ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_turn_queue_session ON maxmini_turn_queue(session_id, consumed_at_ms, seq);
+
+      CREATE TABLE IF NOT EXISTS maxmini_cron_jobs (
+        job_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        cron_expression TEXT,
+        run_at_ms INTEGER,
+        timezone TEXT NOT NULL DEFAULT 'UTC',
+        session_id TEXT NOT NULL,
+        space_id TEXT,
+        prompt TEXT NOT NULL,
+        origin_channel TEXT NOT NULL DEFAULT 'local',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_run_at_ms INTEGER,
+        next_run_at_ms INTEGER,
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS maxmini_cron_runs (
+        run_id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL,
+        scheduled_for_ms INTEGER NOT NULL,
+        started_at_ms INTEGER NOT NULL,
+        finished_at_ms INTEGER,
+        status TEXT NOT NULL,
+        error TEXT,
+        UNIQUE(job_id, scheduled_for_ms)
+      );
+
+      CREATE TABLE IF NOT EXISTS maxmini_memory_entries (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL,
+        space_id TEXT,
+        session_id TEXT,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        source_session_id TEXT,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS maxmini_governance_ops (
+        operation_id TEXT PRIMARY KEY,
+        op_kind TEXT NOT NULL,
+        source_space_id TEXT NOT NULL,
+        target_space_id TEXT,
+        status TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL
+      );
     `);
+    const usageCols = this.db.prepare("PRAGMA table_info(usage_events)").all() as Array<{ name: string }>;
+    if (!usageCols.some((c) => c.name === "reasoning_tokens")) {
+      this.db.exec("ALTER TABLE usage_events ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;");
+    }
   }
 
   getDelivery(deliveryKey: string): DeliveryLedgerRow | null {
@@ -610,8 +764,8 @@ export class MaxminiHostStore {
         `INSERT OR REPLACE INTO usage_events (
            event_id, ts_ms, day_key, session_id, space_id, turn_id, source_kind,
            provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-           estimated_cost_usd, context_fill_tokens, context_window_limit, latency_ms, estimated
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           estimated_cost_usd, context_fill_tokens, context_window_limit, reasoning_tokens, latency_ms, estimated
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         event.eventId,
@@ -630,6 +784,7 @@ export class MaxminiHostStore {
         Number.isFinite(event.estimatedCostUsd) ? Math.max(0, event.estimatedCostUsd) : 0,
         Math.max(0, Math.round(event.contextFillTokens)),
         Math.max(0, Math.round(event.contextWindowLimit)),
+        Math.max(0, Math.round(event.reasoningTokens ?? 0)),
         Math.max(0, Math.round(event.latencyMs)),
         event.estimated ? 1 : 0
       );
@@ -870,5 +1025,368 @@ export class MaxminiHostStore {
       .prepare(`DELETE FROM maxmini_chat_sessions WHERE session_id = ? AND is_primary = 0`)
       .run(sessionId);
     return Number(res.changes ?? 0) > 0;
+  }
+
+  private aggregateExtendedUsageSince(sinceMs: number): ExtendedUsageWindowAggregate {
+    const base = this.aggregateUsageSince(sinceMs);
+    const extra = this.db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+           COALESCE(SUM(CASE WHEN source_kind = 'decision' THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens ELSE 0 END), 0) AS decision_tokens
+         FROM usage_events
+         WHERE ts_ms >= ?`
+      )
+      .get(sinceMs) as Record<string, unknown> | undefined;
+    const reasoningTokens = Number(extra?.reasoning_tokens ?? 0);
+    const decisionTokens = Number(extra?.decision_tokens ?? 0);
+    const denom = Math.max(1, base.inputTokens + base.cacheReadTokens);
+    const cacheHitRatePercent = base.cacheReadTokens > 0 ? Number(((base.cacheReadTokens / denom) * 100).toFixed(1)) : 0;
+    return { ...base, reasoningTokens, decisionTokens, cacheHitRatePercent };
+  }
+
+  getFullUsageDashboard(options: {
+    sessionId: string;
+    days?: number;
+    nowMs?: number;
+    quotaPools?: QuotaPoolSummary[];
+    defaultContextLimit?: number;
+  }): FullUsageDashboardResponse {
+    const nowMs = options.nowMs ?? Date.now();
+    const base = this.getUsageSummary(options);
+    const nowDate = new Date(nowMs);
+    const startOfToday = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+    const startOfWeek = nowMs - 7 * 24 * 60 * 60 * 1000;
+    const startOf30d = nowMs - 30 * 24 * 60 * 60 * 1000;
+    const today = this.aggregateExtendedUsageSince(startOfToday);
+    const week = this.aggregateExtendedUsageSince(startOfWeek);
+    const days30 = this.aggregateExtendedUsageSince(startOf30d);
+    const seriesDays = Math.min(30, Math.max(7, options.days ?? 14));
+    const sinceSeries = nowMs - seriesDays * 24 * 60 * 60 * 1000;
+    const dailyRows = this.db
+      .prepare(
+        `SELECT day_key, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens,
+           COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens, COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+           COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS total_tokens
+         FROM usage_events WHERE ts_ms >= ? GROUP BY day_key ORDER BY day_key ASC`
+      )
+      .all(sinceSeries) as Array<Record<string, unknown>>;
+    const byDay = new Map<string, UsageDailyPoint>();
+    for (const r of dailyRows) {
+      const dayKey = String(r.day_key);
+      byDay.set(dayKey, {
+        dayKey,
+        inputTokens: Number(r.input_tokens ?? 0),
+        outputTokens: Number(r.output_tokens ?? 0),
+        cacheReadTokens: Number(r.cache_read_tokens ?? 0),
+        reasoningTokens: Number(r.reasoning_tokens ?? 0),
+        totalTokens: Number(r.total_tokens ?? 0),
+      });
+    }
+    const dailySeries: UsageDailyPoint[] = [];
+    for (let i = seriesDays - 1; i >= 0; i -= 1) {
+      const d = new Date(nowMs - i * 86_400_000);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      dailySeries.push(byDay.get(key) ?? { dayKey: key, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, reasoningTokens: 0, totalTokens: 0 });
+    }
+    const provRows = this.db
+      .prepare(
+        `SELECT provider, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+           COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS total_tokens
+         FROM usage_events WHERE ts_ms >= ? GROUP BY provider ORDER BY total_tokens DESC`
+      )
+      .all(startOf30d) as Array<Record<string, unknown>>;
+    const provTotal = provRows.reduce((acc, r) => acc + Number(r.total_tokens ?? 0), 0);
+    const byProvider: UsageProviderBreakdown[] = provRows.map((r) => {
+      const totalTokens = Number(r.total_tokens ?? 0);
+      const inTok = Number(r.input_tokens ?? 0);
+      const cacheTok = Number(r.cache_read_tokens ?? 0);
+      const providerId = String(r.provider ?? "unknown");
+      return {
+        providerId,
+        providerName: providerId === "local-proxy" ? "本机 Magpie 网关" : providerId,
+        totalTokens,
+        cacheHitRatePercent: cacheTok > 0 ? Number(((cacheTok / Math.max(1, inTok + cacheTok)) * 100).toFixed(1)) : 0,
+        sharePercent: provTotal > 0 ? Number(((totalTokens / provTotal) * 100).toFixed(1)) : 0,
+      };
+    });
+    const srcRows = this.db
+      .prepare(
+        `SELECT source_kind, COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS total_tokens, COUNT(*) AS turns
+         FROM usage_events WHERE ts_ms >= ? GROUP BY source_kind ORDER BY total_tokens DESC`
+      )
+      .all(startOf30d) as Array<Record<string, unknown>>;
+    const srcTotal = srcRows.reduce((acc, r) => acc + Number(r.total_tokens ?? 0), 0);
+    const labelMap: Record<string, string> = { chat: "主对话 (Chat)", subtask: "子任务 (Subtask)", utility: "轻量工具 (Utility)", decision: "思考判档 (Decision)" };
+    const bySource: UsageSourceBreakdown[] = srcRows.map((r) => {
+      const sourceKind = String(r.source_kind ?? "chat") as UsageSourceBreakdown["sourceKind"];
+      const totalTokens = Number(r.total_tokens ?? 0);
+      return { sourceKind, label: labelMap[sourceKind] ?? sourceKind, totalTokens, turns: Number(r.turns ?? 0), sharePercent: srcTotal > 0 ? Number(((totalTokens / srcTotal) * 100).toFixed(1)) : 0 };
+    });
+    return { ...base, windows: { today, week, days30 }, dailySeries, byProvider, bySource };
+  }
+
+  upsertModelProviderRow(row: {
+    id: string; name: string; preset: string; iconKey: string; protocol: string; baseUrl: string; endpointsJson: string;
+    authMode: string; apiKeyEnvVar: string | null; vaultKeyRef: string | null; maskedTail: string | null;
+    enabled: boolean; builtin: boolean; priceRate: number; fallbackRefsJson: string; enabledModelsJson: string;
+    pickedFromJson: string; delistedModelsJson: string; lastLatencyMs: number | null; lastTestedAtMs: number | null;
+    lastTestError: string | null; sortOrder: number; updatedAtMs: number;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO model_providers (
+          id, name, preset, icon_key, protocol, base_url, endpoints_json, auth_mode,
+          api_key_env_var, vault_key_ref, masked_tail, enabled, builtin, price_rate,
+          fallback_refs_json, enabled_models_json, picked_from_json, delisted_models_json,
+          last_latency_ms, last_tested_at_ms, last_test_error, sort_order, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        row.id, row.name, row.preset, row.iconKey, row.protocol, row.baseUrl, row.endpointsJson, row.authMode,
+        row.apiKeyEnvVar, row.vaultKeyRef, row.maskedTail, row.enabled ? 1 : 0, row.builtin ? 1 : 0, row.priceRate,
+        row.fallbackRefsJson, row.enabledModelsJson, row.pickedFromJson, row.delistedModelsJson,
+        row.lastLatencyMs, row.lastTestedAtMs, row.lastTestError, row.sortOrder, row.updatedAtMs
+      );
+  }
+
+  listModelProviderRows(): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM model_providers ORDER BY builtin DESC, sort_order ASC, id ASC`).all() as Array<Record<string, unknown>>;
+  }
+
+  getModelProviderRow(id: string): Record<string, unknown> | null {
+    const r = this.db.prepare(`SELECT * FROM model_providers WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return r ?? null;
+  }
+
+  deleteModelProviderRow(id: string): boolean {
+    const res = this.db.prepare(`DELETE FROM model_providers WHERE id = ? AND builtin = 0`).run(id);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  upsertModelOverride(ov: ModelCapabilityOverride): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO model_overrides (
+          provider_id, model_id, display_name, context_window, max_output_tokens,
+          modalities_json, reasoning, supported_efforts_json, note, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        ov.providerId, ov.modelId, ov.displayName ?? null, ov.contextWindow ?? null, ov.maxOutputTokens ?? null,
+        ov.modalities ? JSON.stringify(ov.modalities) : null, ov.reasoning == null ? null : ov.reasoning ? 1 : 0,
+        ov.supportedEfforts ? JSON.stringify(ov.supportedEfforts) : null, ov.note ?? null, ov.updatedAtMs
+      );
+  }
+
+  listModelOverrides(providerId?: string): ModelCapabilityOverride[] {
+    const rows = (providerId
+      ? this.db.prepare(`SELECT * FROM model_overrides WHERE provider_id = ?`).all(providerId)
+      : this.db.prepare(`SELECT * FROM model_overrides`).all()) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      providerId: String(r.provider_id),
+      modelId: String(r.model_id),
+      displayName: r.display_name == null ? null : String(r.display_name),
+      contextWindow: r.context_window == null ? null : Number(r.context_window),
+      maxOutputTokens: r.max_output_tokens == null ? null : Number(r.max_output_tokens),
+      modalities: r.modalities_json ? JSON.parse(String(r.modalities_json)) : null,
+      reasoning: r.reasoning == null ? null : Number(r.reasoning) === 1,
+      supportedEfforts: r.supported_efforts_json ? JSON.parse(String(r.supported_efforts_json)) : null,
+      note: r.note == null ? null : String(r.note),
+      updatedAtMs: Number(r.updated_at_ms),
+    }));
+  }
+
+  deleteModelOverride(providerId: string, modelId: string): boolean {
+    const res = this.db.prepare(`DELETE FROM model_overrides WHERE provider_id = ? AND model_id = ?`).run(providerId, modelId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  upsertModelRoutingGroup(group: ModelRoutingGroup): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO model_routing_groups (
+          id, name, source, members_json, disabled_members_json, routing, manual_pick,
+          affinity, sink_on_rate_limit, default_effort, note, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        group.id, group.name, group.source, JSON.stringify(group.members), JSON.stringify(group.disabledMembers),
+        group.routing, group.manualPick ?? null, group.affinity, group.sinkOnRateLimit ? 1 : 0,
+        group.defaultEffort, group.note ?? null, group.updatedAtMs
+      );
+  }
+
+  listModelRoutingGroups(): ModelRoutingGroup[] {
+    const rows = this.db.prepare(`SELECT * FROM model_routing_groups ORDER BY source ASC, id ASC`).all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      ref: `group/${String(r.id)}`,
+      name: String(r.name),
+      source: String(r.source) === "magpie" ? "magpie" : "local",
+      members: JSON.parse(String(r.members_json || "[]")),
+      disabledMembers: JSON.parse(String(r.disabled_members_json || "[]")),
+      routing: String(r.routing || "order") as ModelRoutingGroup["routing"],
+      manualPick: r.manual_pick == null ? null : String(r.manual_pick),
+      affinity: String(r.affinity || "auto") as ModelRoutingGroup["affinity"],
+      sinkOnRateLimit: Number(r.sink_on_rate_limit ?? 1) === 1,
+      defaultEffort: String(r.default_effort || "auto") as ModelRoutingGroup["defaultEffort"],
+      note: r.note == null ? null : String(r.note),
+      updatedAtMs: Number(r.updated_at_ms),
+    }));
+  }
+
+  deleteModelRoutingGroup(id: string): boolean {
+    const res = this.db.prepare(`DELETE FROM model_routing_groups WHERE id = ?`).run(id);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  savePersistedMessage(msg: { id: string; sessionId: string; turnId: string; role: "user" | "assistant"; stewardName?: string; markdown: string; attachments?: unknown; createdAtMs: number }): void {
+    this.db
+      .prepare(`INSERT OR REPLACE INTO maxmini_persisted_messages (id, session_id, turn_id, role, steward_name, markdown, attachments_json, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(msg.id, msg.sessionId, msg.turnId, msg.role, msg.stewardName ?? null, msg.markdown, msg.attachments ? JSON.stringify(msg.attachments) : null, msg.createdAtMs);
+  }
+
+  listPersistedMessages(sessionId: string): Array<{ id: string; sessionId: string; turnId: string; role: "user" | "assistant"; stewardName?: string; markdown: string; attachments?: Array<{ attachmentId?: string; name: string; localPath?: string; path?: string; mimeType?: string; sizeBytes?: number; isImage?: boolean }>; createdAtMs: number }> {
+    const rows = this.db.prepare(`SELECT * FROM maxmini_persisted_messages WHERE session_id = ? ORDER BY created_at_ms ASC`).all(sessionId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      sessionId: String(r.session_id),
+      turnId: String(r.turn_id),
+      role: String(r.role) === "user" ? "user" : "assistant",
+      stewardName: r.steward_name == null ? undefined : String(r.steward_name),
+      markdown: String(r.markdown),
+      attachments: r.attachments_json ? JSON.parse(String(r.attachments_json)) : undefined,
+      createdAtMs: Number(r.created_at_ms),
+    }));
+  }
+
+  enqueueDurableTurnMessage(item: Omit<QueuedTurnMessage, "seq">): QueuedTurnMessage {
+    const existing = this.db.prepare(`SELECT * FROM maxmini_turn_queue WHERE client_msg_id = ?`).get(item.clientMsgId) as Record<string, unknown> | undefined;
+    if (existing) return this.mapQueuedTurnRow(existing);
+    const maxRow = this.db.prepare(`SELECT COALESCE(MAX(seq), 0) AS max_seq FROM maxmini_turn_queue WHERE session_id = ?`).get(item.sessionId) as { max_seq: number };
+    const seq = Number(maxRow?.max_seq ?? 0) + 1;
+    this.db
+      .prepare(`INSERT INTO maxmini_turn_queue (message_id, client_msg_id, session_id, origin, mode, text, space_id, effort, attachments_json, seq, generation, claimed_by, consumed_at_ms, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(item.messageId, item.clientMsgId, item.sessionId, item.origin, item.mode, item.text, item.spaceId, item.effort ?? null, item.attachments ? JSON.stringify(item.attachments) : null, seq, item.generation, item.claimedBy, item.consumedAtMs, item.createdAtMs);
+    return { ...item, seq };
+  }
+
+  listPendingTurnQueue(sessionId: string): QueuedTurnMessage[] {
+    const rows = this.db.prepare(`SELECT * FROM maxmini_turn_queue WHERE session_id = ? AND consumed_at_ms IS NULL ORDER BY seq ASC`).all(sessionId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapQueuedTurnRow(r));
+  }
+
+  claimNextQueuedTurnMessage(sessionId: string, claimerId: string): QueuedTurnMessage | null {
+    const row = this.db.prepare(`SELECT * FROM maxmini_turn_queue WHERE session_id = ? AND consumed_at_ms IS NULL AND claimed_by IS NULL ORDER BY seq ASC LIMIT 1`).get(sessionId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const msgId = String(row.message_id);
+    this.db.prepare(`UPDATE maxmini_turn_queue SET claimed_by = ? WHERE message_id = ?`).run(claimerId, msgId);
+    return { ...this.mapQueuedTurnRow(row), claimedBy: claimerId };
+  }
+
+  releaseTurnQueueClaim(messageId: string): void {
+    this.db.prepare(`UPDATE maxmini_turn_queue SET claimed_by = NULL WHERE message_id = ? AND consumed_at_ms IS NULL`).run(messageId);
+  }
+
+  markTurnQueueConsumed(messageId: string, nowMs = Date.now()): void {
+    this.db.prepare(`UPDATE maxmini_turn_queue SET consumed_at_ms = ? WHERE message_id = ?`).run(nowMs, messageId);
+  }
+
+  cancelQueuedTurnMessage(messageId: string): boolean {
+    const res = this.db.prepare(`DELETE FROM maxmini_turn_queue WHERE message_id = ? AND consumed_at_ms IS NULL`).run(messageId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  private mapQueuedTurnRow(r: Record<string, unknown>): QueuedTurnMessage {
+    return {
+      messageId: String(r.message_id),
+      clientMsgId: String(r.client_msg_id),
+      sessionId: String(r.session_id),
+      origin: String(r.origin) as QueuedTurnMessage["origin"],
+      mode: String(r.mode) as QueuedTurnMessage["mode"],
+      text: String(r.text),
+      spaceId: r.space_id == null ? null : String(r.space_id),
+      effort: r.effort == null ? null : (String(r.effort) as QueuedTurnMessage["effort"]),
+      attachments: r.attachments_json ? JSON.parse(String(r.attachments_json)) : undefined,
+      seq: Number(r.seq),
+      generation: Number(r.generation),
+      claimedBy: r.claimed_by == null ? null : String(r.claimed_by),
+      consumedAtMs: r.consumed_at_ms == null ? null : Number(r.consumed_at_ms),
+      createdAtMs: Number(r.created_at_ms),
+    };
+  }
+
+  upsertCronJob(job: CronJobRecord): void {
+    this.db
+      .prepare(`INSERT OR REPLACE INTO maxmini_cron_jobs (job_id, name, cron_expression, run_at_ms, timezone, session_id, space_id, prompt, origin_channel, enabled, last_run_at_ms, next_run_at_ms, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(job.jobId, job.name, job.cronExpression, job.runAtMs, job.timezone, job.sessionId, job.spaceId, job.prompt, job.originChannel, job.enabled ? 1 : 0, job.lastRunAtMs, job.nextRunAtMs, job.createdAtMs, job.updatedAtMs);
+  }
+
+  listCronJobs(): CronJobRecord[] {
+    const rows = this.db.prepare(`SELECT * FROM maxmini_cron_jobs ORDER BY created_at_ms DESC`).all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      jobId: String(r.job_id), name: String(r.name), cronExpression: r.cron_expression == null ? null : String(r.cron_expression),
+      runAtMs: r.run_at_ms == null ? null : Number(r.run_at_ms), timezone: String(r.timezone), sessionId: String(r.session_id),
+      spaceId: r.space_id == null ? null : String(r.space_id), prompt: String(r.prompt), originChannel: String(r.origin_channel),
+      enabled: Number(r.enabled) === 1, lastRunAtMs: r.last_run_at_ms == null ? null : Number(r.last_run_at_ms),
+      nextRunAtMs: r.next_run_at_ms == null ? null : Number(r.next_run_at_ms), createdAtMs: Number(r.created_at_ms), updatedAtMs: Number(r.updated_at_ms),
+    }));
+  }
+
+  deleteCronJob(jobId: string): boolean {
+    const res = this.db.prepare(`DELETE FROM maxmini_cron_jobs WHERE job_id = ?`).run(jobId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  recordCronRun(run: CronRunRecord): boolean {
+    const res = this.db.prepare(`INSERT OR IGNORE INTO maxmini_cron_runs (run_id, job_id, scheduled_for_ms, started_at_ms, finished_at_ms, status, error) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(run.runId, run.jobId, run.scheduledForMs, run.startedAtMs, run.finishedAtMs, run.status, run.error);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  finishCronRun(runId: string, status: CronRunRecord["status"], error: string | null = null, finishedAtMs = Date.now()): void {
+    this.db.prepare(`UPDATE maxmini_cron_runs SET status = ?, error = ?, finished_at_ms = ? WHERE run_id = ?`).run(status, error, finishedAtMs, runId);
+  }
+
+  listCronRuns(jobId?: string): CronRunRecord[] {
+    const rows = (jobId
+      ? this.db.prepare(`SELECT * FROM maxmini_cron_runs WHERE job_id = ? ORDER BY started_at_ms DESC LIMIT 50`).all(jobId)
+      : this.db.prepare(`SELECT * FROM maxmini_cron_runs ORDER BY started_at_ms DESC LIMIT 100`).all()) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      runId: String(r.run_id), jobId: String(r.job_id), scheduledForMs: Number(r.scheduled_for_ms),
+      startedAtMs: Number(r.started_at_ms), finishedAtMs: r.finished_at_ms == null ? null : Number(r.finished_at_ms),
+      status: String(r.status) as CronRunRecord["status"], error: r.error == null ? null : String(r.error),
+    }));
+  }
+
+  upsertMemoryEntry(entry: MemoryEntryRecord): void {
+    this.db.prepare(`INSERT OR REPLACE INTO maxmini_memory_entries (id, scope, space_id, session_id, title, content, source_session_id, tags_json, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(entry.id, entry.scope, entry.spaceId, entry.sessionId, entry.title, entry.content, entry.sourceSessionId, JSON.stringify(entry.tags), entry.createdAtMs, entry.updatedAtMs);
+  }
+
+  searchMemoryEntries(query: string, spaceId?: string | null): MemoryEntryRecord[] {
+    const q = query.trim().toLowerCase();
+    const rows = (spaceId
+      ? this.db.prepare(`SELECT * FROM maxmini_memory_entries WHERE scope = 'global' OR space_id = ? ORDER BY updated_at_ms DESC LIMIT 100`).all(spaceId)
+      : this.db.prepare(`SELECT * FROM maxmini_memory_entries ORDER BY updated_at_ms DESC LIMIT 100`).all()) as Array<Record<string, unknown>>;
+    const entries: MemoryEntryRecord[] = rows.map((r) => ({
+      id: String(r.id), scope: String(r.scope) as MemoryEntryRecord["scope"], spaceId: r.space_id == null ? null : String(r.space_id),
+      sessionId: r.session_id == null ? null : String(r.session_id), title: String(r.title), content: String(r.content),
+      sourceSessionId: r.source_session_id == null ? null : String(r.source_session_id), tags: JSON.parse(String(r.tags_json || "[]")),
+      createdAtMs: Number(r.created_at_ms), updatedAtMs: Number(r.updated_at_ms),
+    }));
+    if (!q) return entries;
+    return entries.filter((e) => e.title.toLowerCase().includes(q) || e.content.toLowerCase().includes(q) || e.tags.some((t) => t.toLowerCase().includes(q)));
+  }
+
+  getGovernanceOp<T = Record<string, unknown>>(operationId: string): { status: string; result: T } | null {
+    const r = this.db.prepare(`SELECT status, result_json FROM maxmini_governance_ops WHERE operation_id = ?`).get(operationId) as { status: string; result_json: string } | undefined;
+    if (!r) return null;
+    return { status: String(r.status), result: JSON.parse(String(r.result_json)) as T };
+  }
+
+  saveGovernanceOp(operationId: string, opKind: string, sourceSpaceId: string, targetSpaceId: string | null, status: string, result: unknown, nowMs = Date.now()): void {
+    this.db.prepare(`INSERT OR REPLACE INTO maxmini_governance_ops (operation_id, op_kind, source_space_id, target_space_id, status, result_json, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(operationId, opKind, sourceSpaceId, targetSpaceId, status, JSON.stringify(result), nowMs);
   }
 }

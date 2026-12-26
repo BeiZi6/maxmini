@@ -172,7 +172,15 @@ test("Full Windows 11 loopback E2E: direct Sunny APIs, approvals, ask_user, work
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ requestIds: [perm1.requestId], decision: "allowOnce", idempotencyKey: "ik-1" }),
     }).then((r) => r.json()) as { resolvedIds: string[]; decision: string };
-    assert.equal(permRes.resolvedIds.length, 2);
+    // P1 strict rule: allowOnce consumes ONLY perm-1; perm-2 stays pending until explicitly decided
+    assert.deepEqual(permRes.resolvedIds, [perm1.requestId]);
+    assert.equal(bridge.listPendingPermissions().length, 1);
+    const perm2Res = await fetch(`${hostAddr.origin}/api/v1/bunny/permissions/reply`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestIds: ["perm-2"], decision: "allowAlways" }),
+    }).then((r) => r.json()) as { resolvedIds: string[]; decision: string };
+    assert.deepEqual(perm2Res.resolvedIds, ["perm-2"]);
     assert.equal(bridge.listPendingPermissions().length, 0);
 
     // Interactive ask_user questionnaire + native reply

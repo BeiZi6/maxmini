@@ -122,14 +122,21 @@ func effortPillShortLabel(pref string) string {
 }
 
 func (a *App) supportedEffortsForUI() ([]string, bool) {
-	cap := a.runtimeCfg.EffortCapability
-	if cap == nil {
-		return []string{"off", "low", "medium", "high"}, true
+	if entry := a.findCatalogModel(a.activeChatModelRef()); entry != nil {
+		if !entry.Reasoning || len(entry.SupportedEfforts) == 0 {
+			return nil, false
+		}
+		return entry.SupportedEfforts, true
 	}
-	if !cap.SupportsEffortControl || cap.Kind == "fixed_only" || len(cap.SupportedEfforts) == 0 {
-		return nil, false
+	if cap := a.runtimeCfg.EffortCapability; cap != nil {
+		if cap.Kind == "fixed_only" || !cap.SupportsEffortControl {
+			return nil, false
+		}
+		if len(cap.SupportedEfforts) > 0 {
+			return cap.SupportedEfforts, true
+		}
 	}
-	return cap.SupportedEfforts, true
+	return []string{"off", "low", "medium", "high"}, true
 }
 
 func (a *App) viewEmptyChatHero(c *ui.Context, p Palette) {
@@ -379,8 +386,11 @@ func (a *App) viewApprovalCard(c *ui.Context, p Palette, req hostclient.Permissi
 				ui.Box(c).Size(22, 22).Radius(6).Background(p.AmberSoft).Center().Draw(func(pt *ui.Painter, r ui.Rect) {
 					drawIconShield(pt, ui.Rect{X: r.X + 4, Y: r.Y + 4, W: 14, H: 14}, p.Amber)
 				})
-				ui.Text(c, "Approval Required").FontSize(12.5).FontWeight(600).TextColor(p.Foreground)
+				ui.Text(c, "需要你的授权确认").FontSize(12.5).FontWeight(600).TextColor(p.Foreground)
 				statusTag(c, req.ToolName, p.SecondaryFg, p.Secondary)
+				if req.RiskLevel == "high" {
+					statusTag(c, "高危 · 仅单次", p.Destructive, p.AmberSoft)
+				}
 				ui.Spacer(c)
 			})
 			ui.Text(c, req.Summary).FontSize(12.5).LineHeight(1.42).TextColor(p.SecondaryFg)
@@ -390,13 +400,15 @@ func (a *App) viewApprovalCard(c *ui.Context, p Palette, req hostclient.Permissi
 				})
 			}
 			ui.Row(c).Gap(8).PaddingY(2).Children(func() {
-				if solidPillButton(c, "perm-once-"+req.RequestID, "Allow Once", true, false, p).Clicked() {
+				if solidPillButton(c, "perm-once-"+req.RequestID, "批准一次", true, false, p).Clicked() {
 					a.submitPermissionDecision(req.RequestID, "allowOnce")
 				}
-				if solidPillButton(c, "perm-always-"+req.RequestID, "Allow Always", false, false, p).Clicked() {
-					a.submitPermissionDecision(req.RequestID, "allowAlways")
+				if req.CanAllowAlways() {
+					if solidPillButton(c, "perm-always-"+req.RequestID, "本会话允许", false, false, p).Clicked() {
+						a.submitPermissionDecision(req.RequestID, "allowAlways")
+					}
 				}
-				if pillActionButton(c, "perm-deny-"+req.RequestID, "Deny", false, p, nil).Clicked() {
+				if pillActionButton(c, "perm-deny-"+req.RequestID, "拒绝", false, p, nil).Clicked() {
 					a.submitPermissionDecision(req.RequestID, "deny")
 				}
 			})
@@ -405,63 +417,126 @@ func (a *App) viewApprovalCard(c *ui.Context, p Palette, req hostclient.Permissi
 }
 
 func (a *App) submitPermissionDecision(requestID, decision string) {
-	kept := a.approvals[:0]
-	for _, r := range a.approvals {
-		if r.RequestID != requestID {
-			kept = append(kept, r)
-		}
-	}
-	a.approvals = kept
-	a.setToast("Permission decision sent: " + decision)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
-		_ = a.client.ReplyPermissions(ctx, []string{requestID}, decision)
+		res, err := a.client.ReplyPermissions(ctx, []string{requestID}, decision)
+		a.runOnUI(func() {
+			if err != nil {
+				a.setToast("审批提交失败，请重试：" + err.Error())
+				return
+			}
+			if res.RejectedReason != "" {
+				a.setToast("服务端拒绝该授权范围：" + res.RejectedReason)
+				return
+			}
+			removed := map[string]bool{requestID: true}
+			for _, id := range res.ResolvedIDs {
+				removed[id] = true
+			}
+			kept := a.approvals[:0]
+			for _, r := range a.approvals {
+				if !removed[r.RequestID] {
+					kept = append(kept, r)
+				}
+			}
+			a.approvals = kept
+			if res.Conflict {
+				a.setToast("该请求已由其他设备决策：" + res.AuthoritativeDecision)
+			} else {
+				a.setToast("已提交审批决定")
+			}
+		})
 	}()
 }
 
 func (a *App) viewQuestionnaireCard(c *ui.Context, p Palette, q hostclient.QuestionnaireRequest) {
+	qID := q.ID()
 	ui.Row(c).FillWidth().Justify(ui.Center).PaddingX(24).PaddingY(4).Children(func() {
-		ui.Column(c.Key("quest-"+q.QuestionnaireID)).FillWidth().MaxWidth(740).Padding(13).Radius(14).Background(p.Card).Border(1, p.Border).Gap(9).Children(func() {
+		ui.Column(c.Key("quest-"+qID)).FillWidth().MaxWidth(740).Padding(13).Radius(14).Background(p.Card).Border(1, p.Border).Gap(9).Children(func() {
 			title := q.Title
 			if title == "" {
-				title = "Sunny needs your decision"
+				title = "需要你补充决定"
 			}
 			ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(p.Foreground)
-			if a.questChoices[q.QuestionnaireID] == nil {
-				a.questChoices[q.QuestionnaireID] = map[string]string{}
+			if a.questSelectedIDs == nil {
+				a.questSelectedIDs = map[string]map[string][]string{}
 			}
+			if a.questSelectedIDs[qID] == nil {
+				a.questSelectedIDs[qID] = map[string][]string{}
+			}
+			if a.questFreeText == nil {
+				a.questFreeText = map[string]map[string]string{}
+			}
+			if a.questFreeText[qID] == nil {
+				a.questFreeText[qID] = map[string]string{}
+			}
+
 			for _, step := range q.Steps {
+				isMulti := strings.EqualFold(step.SelectionMode, "multiple")
 				ui.Text(c, step.Question).FontSize(12.5).TextColor(p.SecondaryFg)
 				ui.Row(c).Wrap().Gap(6).Children(func() {
+					curIDs := a.questSelectedIDs[qID][step.ID]
 					for _, opt := range step.Options {
-						selected := a.questChoices[q.QuestionnaireID][step.ID] == opt.Label
-						if pillActionButton(c, "qopt-"+q.QuestionnaireID+"-"+step.ID+"-"+opt.Label, opt.Label, selected, p, nil).Clicked() {
-							a.questChoices[q.QuestionnaireID][step.ID] = opt.Label
+						optID := opt.ID
+						if optID == "" {
+							optID = opt.Label
+						}
+						selected := sliceContainsStr(curIDs, optID)
+						if pillActionButton(c, "qopt-"+qID+"-"+step.ID+"-"+optID, opt.Label, selected, p, nil).Clicked() {
+							if isMulti {
+								a.questSelectedIDs[qID][step.ID] = toggleStrInSlice(curIDs, optID)
+							} else {
+								a.questSelectedIDs[qID][step.ID] = []string{optID}
+							}
 						}
 					}
 				})
+				ft := a.questFreeText[qID][step.ID]
+				ui.TextInput(c.Key("qft-"+qID+"-"+step.ID), &ft).FillWidth().Placeholder("可选：补充文字说明…")
+				a.questFreeText[qID][step.ID] = ft
 			}
+
+			allAnswered := true
+			for _, step := range q.Steps {
+				if len(a.questSelectedIDs[qID][step.ID]) == 0 && strings.TrimSpace(a.questFreeText[qID][step.ID]) == "" {
+					allAnswered = false
+					break
+				}
+			}
+
 			ui.Row(c).Gap(8).Children(func() {
-				if solidPillButton(c, "qsub-"+q.QuestionnaireID, "Submit", true, false, p).Clicked() {
-					choices := a.questChoices[q.QuestionnaireID]
+				if solidPillButton(c, "qsub-"+qID, "提交回答", true, !allAnswered, p).Clicked() && allAnswered {
 					var answers []map[string]any
-					for stepID, label := range choices {
-						answers = append(answers, map[string]any{"stepId": stepID, "selectedLabels": []string{label}})
+					for _, step := range q.Steps {
+						entry := map[string]any{
+							"stepId":            step.ID,
+							"selectedOptionIds": a.questSelectedIDs[qID][step.ID],
+						}
+						if ft := strings.TrimSpace(a.questFreeText[qID][step.ID]); ft != "" {
+							entry["freeText"] = ft
+						}
+						answers = append(answers, entry)
 					}
-					a.removeQuestionnaire(q.QuestionnaireID)
 					go func() {
-						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+						ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 						defer cancel()
-						_ = a.client.ReplyQuestionnaire(ctx, q.QuestionnaireID, answers)
+						if err := a.client.ReplyQuestionnaire(ctx, qID, answers); err != nil {
+							a.runOnUI(func() { a.setToast("提交问卷失败，请检查后重试：" + err.Error()) })
+							return
+						}
+						a.runOnUI(func() {
+							a.removeQuestionnaire(qID)
+							a.setToast("已提交问卷回答")
+						})
 					}()
 				}
-				if pillActionButton(c, "qdis-"+q.QuestionnaireID, "Dismiss", false, p, nil).Clicked() {
-					a.removeQuestionnaire(q.QuestionnaireID)
+				if pillActionButton(c, "qdis-"+qID, "取消", false, p, nil).Clicked() {
 					go func() {
 						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 						defer cancel()
-						_ = a.client.DismissQuestionnaire(ctx, q.QuestionnaireID)
+						_ = a.client.DismissQuestionnaire(ctx, qID)
+						a.runOnUI(func() { a.removeQuestionnaire(qID) })
 					}()
 				}
 			})
@@ -469,15 +544,42 @@ func (a *App) viewQuestionnaireCard(c *ui.Context, p Palette, q hostclient.Quest
 	})
 }
 
+func sliceContainsStr(list []string, target string) bool {
+	for _, v := range list {
+		if v == target {
+			return true
+		}
+	}
+	return false
+}
+
+func toggleStrInSlice(list []string, target string) []string {
+	out := make([]string, 0, len(list)+1)
+	found := false
+	for _, v := range list {
+		if v == target {
+			found = true
+			continue
+		}
+		out = append(out, v)
+	}
+	if !found {
+		out = append(out, target)
+	}
+	return out
+}
+
 func (a *App) removeQuestionnaire(id string) {
 	kept := a.questionnaires[:0]
 	for _, q := range a.questionnaires {
-		if q.QuestionnaireID != id {
+		if q.ID() != id {
 			kept = append(kept, q)
 		}
 	}
 	a.questionnaires = kept
 	delete(a.questChoices, id)
+	delete(a.questSelectedIDs, id)
+	delete(a.questFreeText, id)
 }
 
 func (a *App) viewComposerDock(c *ui.Context, p Palette) {
@@ -581,6 +683,25 @@ func (a *App) viewComposerDock(c *ui.Context, p Palette) {
 						col = p.MutedFg
 					}
 					drawIconWand(pt, ui.Rect{X: r.X + 7, Y: r.Y + 7, W: 16, H: 16}, col)
+				})
+
+				// Quick model switcher capsule [◈ 模型名 ▾] (real-time linkage with effort capability)
+				mShort := a.activeChatModelShortName()
+				mBtn := ui.Row(c.Key("btn-chat-model-capsule")).Height(26).PaddingX(9).Radius(8).Background(p.RecessedWell).Border(1, p.Border).AlignItems(ui.Center).Gap(5).Cursor(ui.CursorPointer).Tooltip("快捷切换当前对话模型")
+				if mBtn.Hovered() || (a.modelPickerOpen && a.modelPickerTarget == "chat") {
+					mBtn.Background(p.HoverFill)
+				}
+				if mBtn.Clicked() {
+					a.effortMenuOpen = false
+					a.modelPickerTarget = "chat"
+					a.modelPickerFilter = "all"
+					a.modelPickerSearch = ""
+					a.modelPickerOpen = !a.modelPickerOpen
+				}
+				mBtn.Children(func() {
+					ui.Text(c, "◈").FontSize(11).TextColor(p.Amber)
+					ui.Text(c, mShort).FontSize(11.5).FontWeight(500).TextColor(p.Foreground).MaxLines(1).Ellipsis("…").MaxWidth(156)
+					ui.Text(c, "▾").FontSize(10).TextColor(p.MutedFg)
 				})
 
 				// Auto thinking effort selector capsule (hidden for fixed_only models)

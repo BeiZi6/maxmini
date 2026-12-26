@@ -12,7 +12,7 @@ struct RootView: View {
 
         ZStack(alignment: .bottomTrailing) {
             TabView(selection: $app.selectedTab) {
-                Tab("工作台", systemImage: "square.stack.3d.up", value: AppTab.workbench) {
+                Tab("事项", systemImage: "square.stack.3d.up", value: AppTab.workbench) {
                     WorkbenchView()
                 }
                 Tab(value: AppTab.sunny) {
@@ -24,6 +24,9 @@ struct RootView: View {
                         Image(uiImage: sunnyIconFrame == 0 ? SunnyTabIcon.tabBarImage : SunnyTabIcon.selectionFrames[sunnyIconFrame])
                             .renderingMode(.template)
                     }
+                }
+                Tab("用量", systemImage: "chart.bar.xaxis", value: AppTab.usage) {
+                    TokenUsageTabView()
                 }
                 Tab("空间", systemImage: "folder", value: AppTab.workspace) {
                     WorkspaceHubView()
@@ -72,6 +75,10 @@ struct RootView: View {
         }
         .sheet(isPresented: $app.showSettingsSheet) {
             SettingsView()
+                .environment(store)
+        }
+        .sheet(isPresented: $app.showModelPickerSheet) {
+            ModelPickerSheet()
                 .environment(store)
         }
         .sheet(isPresented: $app.showUsageSheet) {

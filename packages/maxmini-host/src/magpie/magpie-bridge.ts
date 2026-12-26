@@ -128,9 +128,12 @@ function pickPrimaryModel(applied: Record<string, unknown> | null, models: Magpi
       }
     }
   }
+  // User policy: GPT prioritizes ChatGPT (group/bunny-chatgpt-auto / chatgpt/* / codex/*) first, xyu/* strictly as fallback.
   const preferred = [
-    "group/bunny-astra-auto",
     "group/bunny-chatgpt-auto",
+    "group/bunny-astra-auto",
+    "chatgpt/gpt-6.3-astra",
+    "codex/gpt-5.3-codex",
     "agy-cli/gemini-4-neon",
     "agy-cli/gemini-4-carbon",
     "xyu/gpt-6.3-astra",
@@ -175,7 +178,12 @@ function formatProviderLabel(provider: string, poolName: string): string {
               : p === "grok"
                 ? "Grok"
                 : provider;
-  const cleanPool = poolName.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/g, "").trim();
+  // Strip any email or slash-account suffix aggressively
+  const cleanPool = poolName
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "")
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
   if (!cleanPool || cleanPool.toLowerCase() === base.toLowerCase()) {
     return base;
   }
@@ -379,8 +387,32 @@ export class MagpieBridgeService {
             : typeof m.name === "string" && m.name.trim()
               ? m.name.trim()
               : id;
-        const reasoningLevels = Array.isArray(m.reasoning_levels)
-          ? m.reasoning_levels.filter((x): x is string => typeof x === "string")
+        const rawLevels = Array.isArray(m.supported_reasoning_levels)
+          ? m.supported_reasoning_levels
+          : Array.isArray(m.reasoning_levels)
+            ? m.reasoning_levels
+            : undefined;
+        const reasoningLevels = rawLevels
+          ? rawLevels.filter((x): x is string => typeof x === "string")
+          : undefined;
+        const maxOutputTokens =
+          parseFiniteNum(m.max_output_tokens) ??
+          parseFiniteNum(m.max_completion_tokens) ??
+          parseFiniteNum(m.output_tokens) ??
+          16_384;
+        const rawModalities = Array.isArray(m.modalities)
+          ? m.modalities.filter((x): x is string => typeof x === "string").map((x) => x.toLowerCase())
+          : [];
+        const modalities = (
+          rawModalities.length > 0
+            ? rawModalities.filter((x) => ["text", "image", "audio", "video", "pdf"].includes(x))
+            : /gemini|claude|gpt|astra|vision|4o/i.test(id)
+              ? ["text", "image"]
+              : ["text"]
+        ) as MagpieModelInfo["modalities"];
+        const isGroup = id.startsWith("group/");
+        const groupMembers = Array.isArray(m.members)
+          ? m.members.filter((x): x is string => typeof x === "string")
           : undefined;
         const pricingObj =
           m.pricing && typeof m.pricing === "object" ? (m.pricing as Record<string, unknown>) : null;
@@ -389,6 +421,10 @@ export class MagpieBridgeService {
           displayName,
           ownedBy: typeof m.owned_by === "string" ? m.owned_by : undefined,
           contextWindow,
+          maxOutputTokens,
+          modalities,
+          isGroup,
+          groupMembers,
           reasoning: typeof m.reasoning === "boolean" ? m.reasoning : undefined,
           reasoningLevels,
           pricing: pricingObj
@@ -574,10 +610,13 @@ export class MagpieBridgeService {
       const quota = rec.quota as Record<string, unknown> | undefined;
       if (!quota || typeof quota !== "object") continue;
 
-      const providerRaw =
+      // Strictly strip everything after "/" in entryKey (often user email) and NEVER read quota.user
+      const rawLeft = entryKey.split("/")[0]?.trim() || "";
+      const providerCandidate =
         typeof quota.provider === "string" && quota.provider.trim()
-          ? quota.provider.trim()
-          : entryKey.split("/")[0]?.trim() || "";
+          ? quota.provider.trim().split("/")[0]!.trim()
+          : rawLeft;
+      const providerRaw = providerCandidate.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/g, "").trim();
       if (!providerRaw || isRedactedSensitiveKey(providerRaw)) continue;
 
       const atStr = typeof rec.at === "string" ? rec.at : typeof quota.readAt === "string" ? quota.readAt : "";
@@ -596,8 +635,13 @@ export class MagpieBridgeService {
     const seenIds = new Set<string>();
 
     for (const [provider, { quota }] of bestByProvider.entries()) {
-      const plan = typeof quota.plan === "string" && quota.plan.trim() ? quota.plan.trim() : null;
-      const balance = typeof quota.balance === "string" && quota.balance.trim() ? quota.balance.trim() : null;
+      const sanitizeStr = (v: unknown): string | null => {
+        if (typeof v !== "string") return null;
+        const clean = v.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/g, "").trim();
+        return clean || null;
+      };
+      const plan = sanitizeStr(quota.plan);
+      const balance = sanitizeStr(quota.balance);
       const windows = Array.isArray(quota.windows) ? (quota.windows as Array<Record<string, unknown>>) : [];
 
       if (windows.length === 0) continue;

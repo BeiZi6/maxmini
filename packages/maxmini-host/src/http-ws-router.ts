@@ -33,6 +33,11 @@ import {
   type ReleaseTracksInfo,
   type ScreenInputAckFrame,
   type ScreenStatusFrame,
+  type FullUsageDashboardResponse,
+  type ModelCapabilityOverride,
+  type ModelProviderUpsertInput,
+  type ModelRoutingGroup,
+  type RoleModelBindings,
   type ThinkingEffortPreference,
   type UsageSummaryResponse,
   type WorkingStateKind,
@@ -40,7 +45,9 @@ import {
 import { DecisionConfigError } from "./agent/decision-model-service.js";
 import { LiveBunnyHarnessRuntime } from "./agent/live-harness-runtime.js";
 import { AgentRuntimeConfigError } from "./agent/runtime-config.js";
+import { BunnyOrchestrator } from "./bunny/bunny-orchestrator.js";
 import { MagpieBridgeService, type MagpieBindResult } from "./magpie/magpie-bridge.js";
+import { ModelCatalogService, ModelCatalogValidationError } from "./models/model-catalog-service.js";
 import { AGENT_SETUP_PROMPT_VERSION, getAgentSetupPrompt, mintPairingBundle, runDoctor } from "./cli-commands.js";
 import type { MaxminiHostStore } from "./db/host-store.js";
 import { DynamicModuleError, DynamicModuleRegistry } from "./dynamic-modules.js";
@@ -143,6 +150,9 @@ export class MaxminiHostServer {
   readonly searchRegistry: SearchPluginRegistry;
   readonly extensionRegistry: ExtensionRegistry;
   readonly magpieBridge: MagpieBridgeService;
+  readonly modelCatalog: ModelCatalogService;
+  readonly orchestrator: BunnyOrchestrator;
+  readonly serverEpoch: string = `ep_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 6)}`;
   readonly agentRuntime: LiveBunnyHarnessRuntime;
   readonly dynamicModules: DynamicModuleRegistry;
 
@@ -230,6 +240,11 @@ export class MaxminiHostServer {
         env: options.env,
         allowDefaultPortProbe: options.allowMagpieDefaultPortProbe ?? false,
       });
+    this.orchestrator = new BunnyOrchestrator({
+      bridge: this.bridge,
+      hostStore: this.hostStore,
+      onEvent: (type, payload) => this.publishEvent(type, payload),
+    });
     this.agentRuntime =
       options.agentRuntime ??
       new LiveBunnyHarnessRuntime({
@@ -250,6 +265,17 @@ export class MaxminiHostServer {
           this.publishEvent(type, payload);
         },
       });
+    this.modelCatalog = new ModelCatalogService({
+      hostStore: this.hostStore,
+      magpieBridge: this.magpieBridge,
+      dataDir: this.dataDir ?? path.dirname(this.hostStore.dbPath),
+      env: options.env,
+      runtimeConfigService: this.agentRuntime.getConfigService(),
+      utilityService: this.utilityModel,
+      decisionService: this.agentRuntime.getDecisionService(),
+    });
+    (this.agentRuntime as unknown as { modelCatalog?: ModelCatalogService; orchestrator?: BunnyOrchestrator }).modelCatalog = this.modelCatalog;
+    (this.agentRuntime as unknown as { modelCatalog?: ModelCatalogService; orchestrator?: BunnyOrchestrator }).orchestrator = this.orchestrator;
     this.dynamicModules =
       options.dynamicModules ??
       new DynamicModuleRegistry({
@@ -363,6 +389,17 @@ export class MaxminiHostServer {
       sessionId,
       quotaPools,
       defaultContextLimit: modelMeta?.contextWindow ?? 0,
+    });
+  }
+
+  private buildFullUsageDashboard(sessionId: string): FullUsageDashboardResponse {
+    const runtimeCfg = this.agentRuntime.getConfigView();
+    const meta = this.magpieBridge.getModelMetadata(runtimeCfg.model);
+    const pools = this.magpieBridge.readQuotaPools();
+    return this.hostStore.getFullUsageDashboard({
+      sessionId,
+      quotaPools: pools,
+      defaultContextLimit: meta?.contextWindow ?? 128_000,
     });
   }
 
@@ -1274,7 +1311,10 @@ export class MaxminiHostServer {
           runtime: this.agentRuntime.getConfigView(),
           decision: this.agentRuntime.getDecisionConfig(),
           magpie: this.magpieBridge.getStatus(),
+          serverEpoch: this.serverEpoch,
+          modelCatalog: this.modelCatalog.getCatalogSnapshot(),
           usageSummary: this.buildUsageSummary(this.bridge.mainSessionId),
+          usageDashboard: this.buildFullUsageDashboard(this.bridge.mainSessionId),
           search: this.searchRegistry.getConfigView(),
           extensions: this.extensionRegistry.getSnapshot(),
           utilityModel: this.utilityModel.getConfigView(),
@@ -1310,6 +1350,341 @@ export class MaxminiHostServer {
       if (method === "GET" && pathname === "/api/v1/usage/summary") {
         const sessionId = url.searchParams.get("sessionId")?.trim() || this.bridge.mainSessionId;
         this.sendJson(res, 200, this.buildUsageSummary(sessionId));
+        return;
+      }
+
+      // Full Usage & Quota Dashboard (V3 Token Usage Tab · /api/usage/dashboard + /api/v1/usage/dashboard)
+      if (method === "GET" && (pathname === "/api/usage/dashboard" || pathname === "/api/v1/usage/dashboard")) {
+        const sessionId = url.searchParams.get("sessionId")?.trim() || this.bridge.mainSessionId;
+        this.sendJson(res, 200, this.buildFullUsageDashboard(sessionId));
+        return;
+      }
+
+      // ==================== Magpie-Faithful Model & Provider Management Routes (V3) ====================
+      if (method === "GET" && (pathname === "/api/models/catalog" || pathname === "/api/v1/models/catalog")) {
+          this.sendJson(res, 200, this.modelCatalog.getCatalogSnapshot());
+        return;
+      }
+
+      if (method === "PUT" && (pathname === "/api/models/roles" || pathname === "/api/v1/models/roles")) {
+        const body = await this.readJsonBody(req);
+        const roleBindings = this.modelCatalog.updateRoleBindings(body as Partial<RoleModelBindings>);
+        const catalog = this.modelCatalog.getCatalogSnapshot();
+        this.publishEvent("bunny.models.updated", { roleBindings, updatedAtMs: catalog.updatedAtMs });
+        this.sendJson(res, 200, { roleBindings, runtimeConfig: this.agentRuntime.getConfigView(), catalog });
+        return;
+      }
+
+      const sessModelMatch = /^\/api(?:\/v1)?\/sessions\/([^/]+)\/model$/.exec(pathname);
+      if (method === "PATCH" && sessModelMatch) {
+        const targetSessionId = decodeURIComponent(sessModelMatch[1]!);
+        const body = await this.readJsonBody(req);
+        const modelRef = typeof body.modelRef === "string" ? body.modelRef.trim() : "";
+        if (!modelRef) {
+          this.sendJson(res, 400, { error: "modelRef_required" });
+          return;
+        }
+        const effort = typeof body.effort === "string" ? (body.effort as ThinkingEffortPreference) : undefined;
+        const setAsPrimary = body.setAsPrimary !== false;
+        const result = this.modelCatalog.setSessionModelOverride(targetSessionId, { modelRef, effort, applyGlobally: setAsPrimary });
+        this.publishEvent("bunny.models.updated", { sessionId: targetSessionId, modelRef: result.modelRef, effort: result.effort });
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && (pathname === "/api/magpie/sync" || pathname === "/api/v1/magpie/sync")) {
+        const body = await this.readJsonBody(req);
+        const autoBindIfEmpty = body.autoBindIfEmpty !== false;
+        const result = await this.modelCatalog.syncMagpie({ autoBindIfEmpty });
+        this.publishEvent("bunny.magpie.status", { status: result.catalog.magpieStatus });
+        this.publishEvent("bunny.models.updated", { updatedAtMs: result.catalog.updatedAtMs });
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && (pathname === "/api/models/providers" || pathname === "/api/v1/models/providers")) {
+        const body = await this.readJsonBody(req);
+        const created = this.modelCatalog.upsertProvider(body as unknown as ModelProviderUpsertInput);
+        this.publishEvent("bunny.models.updated", { providerId: created.id });
+        this.sendJson(res, 201, created);
+        return;
+      }
+
+      const provFetchMatch = /^\/api(?:\/v1)?\/models\/providers\/([^/]+)\/fetch-models$/.exec(pathname);
+      if (method === "POST" && provFetchMatch) {
+        const providerId = decodeURIComponent(provFetchMatch[1]!);
+        const result = await this.modelCatalog.fetchProviderModels(providerId);
+        this.publishEvent("bunny.models.updated", { providerId });
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      const provTestMatch = /^\/api(?:\/v1)?\/models\/providers\/([^/]+)\/test$/.exec(pathname);
+      if (method === "POST" && provTestMatch) {
+        const providerId = decodeURIComponent(provTestMatch[1]!);
+        const body = await this.readJsonBody(req);
+        const modelId = typeof body.modelId === "string" ? body.modelId : undefined;
+        const result = await this.modelCatalog.testProviderConnectivity(providerId);
+        this.sendJson(res, 200, result);
+        return;
+      }
+
+      const provIdMatch = /^\/api(?:\/v1)?\/models\/providers\/([^/]+)$/.exec(pathname);
+      if (provIdMatch) {
+        const providerId = decodeURIComponent(provIdMatch[1]!);
+        if (method === "PATCH") {
+          const body = await this.readJsonBody(req);
+          if (Array.isArray(body.enabledModels) && typeof body.baseUrl !== "string") {
+            const updated = this.modelCatalog.updateProviderEnabledModels(
+              providerId,
+              body.enabledModels.map(String),
+              Array.isArray(body.customAdditions) ? body.customAdditions.map(String) : []
+            );
+            this.publishEvent("bunny.models.updated", { providerId: updated.id });
+            this.sendJson(res, 200, updated);
+            return;
+          }
+          const updated = this.modelCatalog.upsertProvider({ ...(body as unknown as ModelProviderUpsertInput), id: providerId });
+          this.publishEvent("bunny.models.updated", { providerId: updated.id });
+          this.sendJson(res, 200, updated);
+          return;
+        }
+        if (method === "GET") {
+          this.sendJson(res, 200, this.modelCatalog.getProviderSheet(providerId));
+          return;
+        }
+        if (method === "DELETE") {
+          const deletedRes = this.modelCatalog.deleteProvider(providerId);
+          this.publishEvent("bunny.models.updated", { providerId, deleted: true });
+          this.sendJson(res, 200, { deleted: true, ...deletedRes });
+          return;
+        }
+      }
+
+      if (pathname === "/api/models/overrides" || pathname === "/api/v1/models/overrides") {
+        if (method === "PUT") {
+          const body = await this.readJsonBody(req);
+          const saved = this.modelCatalog.upsertOverride(body as unknown as Omit<ModelCapabilityOverride, "updatedAtMs">);
+          this.publishEvent("bunny.models.updated", { providerId: saved.providerId, modelId: saved.modelId });
+          this.sendJson(res, 200, saved);
+          return;
+        }
+        if (method === "DELETE") {
+          const providerId = url.searchParams.get("providerId")?.trim() ?? "";
+          const modelId = url.searchParams.get("modelId")?.trim() ?? "";
+          const deleted = this.modelCatalog.deleteOverride(providerId, modelId);
+          this.publishEvent("bunny.models.updated", { providerId, modelId, deleted });
+          this.sendJson(res, deleted ? 200 : 404, { deleted });
+          return;
+        }
+      }
+
+      if (pathname === "/api/models/groups" || pathname === "/api/v1/models/groups") {
+        if (method === "GET") {
+          this.sendJson(res, 200, { groups: this.modelCatalog.getCatalogSnapshot().groups });
+          return;
+        }
+        if (method === "POST" || method === "PUT") {
+          const body = await this.readJsonBody(req);
+          const saved = this.modelCatalog.saveRoutingGroup({
+            id: String(body.id ?? ""),
+            name: String(body.name ?? body.id ?? "自建路由组"),
+            source: (body.source as "magpie" | "local") ?? "local",
+            members: Array.isArray(body.members) ? body.members.map(String) : [],
+            disabledMembers: Array.isArray(body.disabledMembers) ? body.disabledMembers.map(String) : [],
+            routing: (body.routing as "order" | "smart" | "manual") ?? "order",
+            manualPick: typeof body.manualPick === "string" ? body.manualPick : null,
+            affinity: (body.affinity as "auto" | "session" | "turn" | "off") ?? "auto",
+            sinkOnRateLimit: body.sinkOnRateLimit !== false,
+            defaultEffort: (body.defaultEffort as ThinkingEffortPreference) ?? "auto",
+            note: typeof body.note === "string" ? body.note : null,
+          });
+          this.publishEvent("bunny.models.updated", { groupId: saved.id });
+          this.sendJson(res, method === "POST" ? 201 : 200, saved);
+          return;
+        }
+      }
+
+      const groupIdMatch = /^\/api(?:\/v1)?\/models\/groups\/([^/]+)$/.exec(pathname);
+      if (groupIdMatch) {
+        const groupId = decodeURIComponent(groupIdMatch[1]!);
+        if (method === "PUT" || method === "PATCH") {
+          const body = await this.readJsonBody(req);
+          const saved = this.modelCatalog.saveRoutingGroup({
+            id: groupId,
+            name: String(body.name ?? groupId),
+            source: (body.source as "magpie" | "local") ?? "local",
+            members: Array.isArray(body.members) ? body.members.map(String) : [],
+            disabledMembers: Array.isArray(body.disabledMembers) ? body.disabledMembers.map(String) : [],
+            routing: (body.routing as "order" | "smart" | "manual") ?? "order",
+            manualPick: typeof body.manualPick === "string" ? body.manualPick : null,
+            affinity: (body.affinity as "auto" | "session" | "turn" | "off") ?? "auto",
+            sinkOnRateLimit: body.sinkOnRateLimit !== false,
+            defaultEffort: (body.defaultEffort as ThinkingEffortPreference) ?? "auto",
+            note: typeof body.note === "string" ? body.note : null,
+          });
+          this.publishEvent("bunny.models.updated", { groupId: saved.id });
+          this.sendJson(res, 200, saved);
+          return;
+        }
+        if (method === "DELETE") {
+          const deleted = this.modelCatalog.deleteRoutingGroup(groupId);
+          this.publishEvent("bunny.models.updated", { groupId, deleted });
+          this.sendJson(res, deleted ? 200 : 404, { deleted, id: groupId });
+          return;
+        }
+      }
+
+      // ==================== Bunny Alignment Routes (Orchestrator, Governance, Cron, Memory, Artifacts) ====================
+      const assignAppendMatch = /^\/api\/v1\/bunny\/assignments\/([^/]+)\/append$/.exec(pathname);
+      if (method === "POST" && assignAppendMatch) {
+        const targetId = decodeURIComponent(assignAppendMatch[1]!);
+        const body = await this.readJsonBody(req);
+        const out = this.orchestrator.appendToAssignment(targetId, {
+          reason: (body.reason as "rework" | "supplement" | "decision" | "next_turn") ?? "supplement",
+          text: typeof body.prompt === "string" ? body.prompt : String(body.text ?? ""),
+        });
+        this.sendJson(res, out.ok ? 200 : 400, out);
+        return;
+      }
+
+      const assignCancelMatch = /^\/api\/v1\/bunny\/assignments\/([^/]+)\/cancel$/.exec(pathname);
+      if (method === "POST" && assignCancelMatch) {
+        const targetId = decodeURIComponent(assignCancelMatch[1]!);
+        this.agentRuntime.abortSession(targetId);
+        const out = this.orchestrator.cancelAssignment(targetId);
+        this.sendJson(res, out.ok ? 200 : 400, out);
+        return;
+      }
+
+      const assignTakeoverMatch = /^\/api\/v1\/bunny\/assignments\/([^/]+)\/takeover$/.exec(pathname);
+      if (method === "POST" && assignTakeoverMatch) {
+        const targetId = decodeURIComponent(assignTakeoverMatch[1]!);
+        const body = await this.readJsonBody(req);
+        const prevRec = this.bridge.getAssignment(targetId);
+        const out = this.orchestrator.takeoverAssignment(targetId, {
+          assignerSessionId: prevRec?.assignerSessionId ?? this.bridge.mainSessionId,
+          spaceId: prevRec?.spaceId ?? null,
+          title: (typeof body.title === "string" && body.title.trim()) || prevRec?.title || "接手任务",
+          objective: typeof body.objective === "string" ? body.objective : (prevRec?.title ?? ""),
+          model: typeof body.model === "string" ? body.model : prevRec?.model,
+          runFn: async () => ({ finalText: "", hasStructuredVerification: true, verificationPassed: true }),
+        });
+        this.sendJson(res, out.ok ? 200 : 400, out);
+        return;
+      }
+
+      const spaceGovernMatch = /^\/api\/v1\/bunny\/spaces\/([^/]+)\/govern$/.exec(pathname);
+      if (method === "POST" && spaceGovernMatch) {
+        const sourceSpaceId = decodeURIComponent(spaceGovernMatch[1]!);
+        const body = await this.readJsonBody(req);
+        const out = this.orchestrator.governSpace({
+          operationId: typeof body.operationId === "string" && body.operationId.trim() ? body.operationId.trim() : `gov_${crypto.randomUUID().slice(0, 8)}`,
+          opKind: (body.opKind as "archive" | "restore" | "migrate" | "merge" | "split") ?? "archive",
+          sourceSpaceId,
+          targetSpaceId: typeof body.targetSpaceId === "string" ? body.targetSpaceId : null,
+          force: body.force === true,
+        });
+        this.sendJson(res, out.ok ? 200 : 409, out);
+        return;
+      }
+
+      if (pathname === "/api/v1/bunny/cron/jobs") {
+        if (method === "GET") {
+          this.sendJson(res, 200, { jobs: this.hostStore.listCronJobs() });
+          return;
+        }
+        if (method === "POST") {
+          const body = await this.readJsonBody(req);
+          const nowMs = Date.now();
+          const job = {
+            jobId: typeof body.jobId === "string" && body.jobId.trim() ? body.jobId.trim() : `cron_${crypto.randomUUID().slice(0, 8)}`,
+            name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : "定时任务",
+            cronExpression: typeof body.cronExpression === "string" ? body.cronExpression : null,
+            runAtMs: typeof body.runAtMs === "number" ? body.runAtMs : null,
+            timezone: typeof body.timezone === "string" ? body.timezone : "UTC",
+            sessionId: typeof body.sessionId === "string" ? body.sessionId : this.bridge.mainSessionId,
+            spaceId: typeof body.spaceId === "string" ? body.spaceId : null,
+            prompt: typeof body.prompt === "string" ? body.prompt : "",
+            originChannel: typeof body.originChannel === "string" ? body.originChannel : "desktop",
+            enabled: body.enabled !== false,
+            lastRunAtMs: null,
+            nextRunAtMs: typeof body.runAtMs === "number" ? body.runAtMs : nowMs + 60_000,
+            createdAtMs: nowMs,
+            updatedAtMs: nowMs,
+          };
+          this.hostStore.upsertCronJob(job);
+          this.sendJson(res, 201, job);
+          return;
+        }
+      }
+
+      if (method === "GET" && pathname === "/api/v1/bunny/cron/runs") {
+        const jobId = url.searchParams.get("jobId") ?? undefined;
+        this.sendJson(res, 200, { runs: this.hostStore.listCronRuns(jobId) });
+        return;
+      }
+
+      const cronDelMatch = /^\/api\/v1\/bunny\/cron\/jobs\/([^/]+)$/.exec(pathname);
+      if (method === "DELETE" && cronDelMatch) {
+        const ok = this.hostStore.deleteCronJob(decodeURIComponent(cronDelMatch[1]!));
+        this.sendJson(res, ok ? 200 : 404, { deleted: ok });
+        return;
+      }
+
+      if (pathname === "/api/v1/bunny/memory") {
+        if (method === "GET") {
+          const q = url.searchParams.get("q") ?? "";
+          const spaceId = url.searchParams.get("spaceId") ?? undefined;
+          this.sendJson(res, 200, { entries: this.hostStore.searchMemoryEntries(q, spaceId) });
+          return;
+        }
+        if (method === "POST") {
+          const body = await this.readJsonBody(req);
+          const nowMs = Date.now();
+          const entry = {
+            id: typeof body.id === "string" && body.id.trim() ? body.id.trim() : `mem_${crypto.randomUUID().slice(0, 8)}`,
+            scope: (body.scope as "global" | "space" | "session") ?? "global",
+            spaceId: typeof body.spaceId === "string" ? body.spaceId : null,
+            sessionId: typeof body.sessionId === "string" ? body.sessionId : null,
+            title: typeof body.title === "string" ? body.title : "记忆条目",
+            content: typeof body.content === "string" ? body.content : "",
+            sourceSessionId: typeof body.sourceSessionId === "string" ? body.sourceSessionId : null,
+            tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
+            createdAtMs: nowMs,
+            updatedAtMs: nowMs,
+          };
+          this.hostStore.upsertMemoryEntry(entry);
+          this.sendJson(res, 201, entry);
+          return;
+        }
+      }
+
+      const artDlMatch = /^\/api\/v1\/bunny\/artifacts\/([^/]+)\/download$/.exec(pathname);
+      if (method === "GET" && artDlMatch) {
+        const art = this.bridge.getArtifact(decodeURIComponent(artDlMatch[1]!));
+        if (!art) {
+          this.sendJson(res, 404, { error: "artifact_not_found" });
+          return;
+        }
+        const resolved = path.resolve(this.workspaceRoot, art.path);
+        const wsRoot = path.resolve(this.workspaceRoot);
+        const attRoot = path.resolve(this.dataDir ?? path.dirname(this.hostStore.dbPath), "attachments");
+        if (!resolved.startsWith(wsRoot) && !resolved.startsWith(attRoot)) {
+          this.sendJson(res, 403, { error: "artifact_path_forbidden" });
+          return;
+        }
+        if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+          this.sendJson(res, 404, { error: "artifact_file_missing" });
+          return;
+        }
+        const bytes = fs.readFileSync(resolved);
+        res.writeHead(200, {
+          "Content-Type": art.mimeType || "application/octet-stream",
+          "Content-Length": String(bytes.length),
+          "Content-Disposition": `inline; filename="${art.name.replace(/"/g, "")}"`,
+        });
+        res.end(bytes);
         return;
       }
 
@@ -1766,13 +2141,21 @@ export class MaxminiHostServer {
           this.sendJson(res, 200, this.bridge.readSpaceContext(spaceId));
           return;
         }
-        if (method === "PUT") {
+                if (method === "PUT") {
           const body = await this.readJsonBody(req);
-          if (typeof body.content !== "string" || typeof body.expectedRevision !== "number") {
-            this.sendJson(res, 400, { error: "content_and_expectedRevision_required" });
+          const hasContent = typeof body.content === "string";
+          const hasSections = body.sections && typeof body.sections === "object" && !Array.isArray(body.sections);
+          const expRev =
+            typeof body.expectedRevision === "string" || typeof body.expectedRevision === "number"
+              ? body.expectedRevision
+              : undefined;
+          if ((!hasContent && !hasSections) || expRev === undefined) {
+            this.sendJson(res, 400, { error: "content_or_sections_and_expectedRevision_required" });
             return;
           }
-          const updated = this.bridge.writeSpaceContext(spaceId, body.content, body.expectedRevision);
+          const updated = hasSections && !hasContent
+            ? this.bridge.writeSpaceContext(spaceId, { sections: body.sections as Record<string, string> }, expRev)
+            : this.bridge.writeSpaceContext(spaceId, String(body.content ?? ""), expRev);
           this.sendJson(res, 200, updated);
           return;
         }
@@ -1825,7 +2208,23 @@ export class MaxminiHostServer {
       if (sessMsgMatch) {
         const sessionId = decodeURIComponent(sessMsgMatch[1]!);
         if (method === "GET") {
-          this.sendJson(res, 200, { sessionId, messages: this.bridge.listMessages(sessionId) });
+          let msgs = this.bridge.listMessages(sessionId);
+          if (msgs.length === 0) {
+            const persisted = this.hostStore.listPersistedMessages(sessionId);
+            if (persisted.length > 0) {
+              msgs = persisted.map((m) => ({
+                id: m.id,
+                sessionId: m.sessionId,
+                turnId: m.turnId,
+                role: m.role,
+                stewardName: m.stewardName,
+                markdown: m.markdown,
+                createdAtMs: m.createdAtMs,
+                attachments: m.attachments,
+              }));
+            }
+          }
+          this.sendJson(res, 200, { sessionId, messages: msgs });
           return;
         }
         if (method === "POST") {
@@ -1886,6 +2285,15 @@ export class MaxminiHostServer {
             spaceId: typeof body.spaceId === "string" ? body.spaceId : undefined,
             attachments: resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
           });
+          this.hostStore.savePersistedMessage({
+            id: result.userMessage.id,
+            sessionId,
+            turnId: result.turnId,
+            role: "user",
+            markdown: text,
+            attachments: resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
+            createdAtMs: result.userMessage.createdAtMs,
+          });
           let suggestedTitle: string | null = null;
           if (
             existingCount === 0 &&
@@ -1941,7 +2349,15 @@ export class MaxminiHostServer {
           this.sendJson(res, 400, { error: "invalid_permission_reply" });
           return;
         }
-        const result = this.bridge.replyPermissions(requestIds, decision);
+        const result = this.bridge.replyPermissions(
+          requestIds,
+          decision,
+          typeof body.actorId === "string" ? body.actorId : "user"
+        );
+        if (result.conflict) {
+          this.sendJson(res, 409, result);
+          return;
+        }
         this.sendJson(res, 200, result);
         return;
       }
@@ -1949,12 +2365,12 @@ export class MaxminiHostServer {
       const qReplyMatch = /^\/api\/v1\/bunny\/questionnaires\/([^/]+)\/reply$/.exec(pathname);
       if (method === "POST" && qReplyMatch) {
         const body = await this.readJsonBody(req);
-        const ok = this.bridge.replyQuestionnaire(
+        const qResult = this.bridge.validateAndReplyQuestionnaire(
           decodeURIComponent(qReplyMatch[1]!),
           (body.answers as AskQuestionnaireReplyAnswer[]) ?? [],
           typeof body.submittedAt === "number" ? body.submittedAt : Date.now()
         );
-        this.sendJson(res, ok ? 200 : 404, { ok });
+        this.sendJson(res, qResult.statusCode, qResult);
         return;
       }
 
@@ -1991,14 +2407,27 @@ export class MaxminiHostServer {
 
       this.sendJson(res, 404, { error: "not_found", path: pathname });
     } catch (err) {
-      if (err instanceof SpaceContextConflictError) {
-        this.sendJson(res, 409, {
-          error: "space_context_conflict",
-          expectedRevision: err.expectedRevision,
-          actualRevision: err.actualRevision,
+      if (err instanceof ModelCatalogValidationError) {
+        this.sendJson(res, err.statusCode, {
+          error: "MODEL_CATALOG_INVALID",
+          message: err.message,
         });
         return;
       }
+      if (err instanceof SpaceContextConflictError) {
+        this.sendJson(res, 409, {
+          error: "SPACE_CONTEXT_CONFLICT",
+          message: err.message,
+          provided_revision: err.expectedRevision,
+          current_revision: err.actualRevision,
+          current_summary: err.currentSummary,
+          current_sections: err.currentSections,
+          current_content_truncated: false,
+          next_step: "Re-read space context, merge sections against current_summary, and retry with current_revision.",
+        });
+        return;
+      }
+
       if (err instanceof UtilityFeatureDisabledError) {
         this.sendJson(res, 409, {
           error: "utility_feature_disabled",

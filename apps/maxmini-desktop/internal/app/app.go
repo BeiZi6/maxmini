@@ -62,6 +62,7 @@ type App struct {
 	reclaimTimer *time.Timer
 	quitting     atomic.Bool
 
+	appearanceMode  string
 	lightMode       bool
 	darkTheme       *ui.Theme
 	lightTheme      *ui.Theme
@@ -87,7 +88,9 @@ type App struct {
 	messages       []hostclient.ChatMessage
 	approvals      []hostclient.PermissionRequest
 	questionnaires []hostclient.QuestionnaireRequest
-	questChoices   map[string]map[string]string
+	questChoices     map[string]map[string]string
+	questSelectedIDs map[string]map[string][]string
+	questFreeText    map[string]map[string]string
 
 	chatList         ui.ListState
 	mdOpts           markdown.Options
@@ -119,7 +122,33 @@ type App struct {
 	magpieProbing           bool
 	runtimeCfg              hostclient.RuntimeHealthSummary
 	decisionCfg             hostclient.DecisionModelConfig
+	modelCatalog            hostclient.ModelCatalogSnapshot
+	sessionModelRef         string
+	modelPickerOpen         bool
+	modelPickerTarget       string
+	modelPickerSearch       string
+	modelPickerFilter       string
+	modelSheetOpen          bool
+	modelSheetProviderID    string
+	modelSheetSearch        string
+	modelSheetFilter        string
+	modelSheetCustomID      string
+	modelSheetExpandedID    string
+	modelSheetItems         []hostclient.ModelCatalogEntry
+	modelSheetSelected      map[string]bool
+	overrideCtxInput        string
+	overrideOutInput        string
+	providerEditorOpen      bool
+	provEditID              string
+	provEditName            string
+	provEditProtocol        string
+	provEditBaseURL         string
+	provEditAuthMode        string
+	provEditRawKey          string
+	provEditEnvVar          string
 	usageSummary            hostclient.UsageSummaryResponse
+	usageDashboard          hostclient.FullUsageDashboardResponse
+	usageRankByProvider     bool
 	usageOpen               bool
 	usageWindow             string
 	selectedEffort          string
@@ -184,7 +213,12 @@ func New(cfg Config) *App {
 		usageWindow:      "today",
 		endedOpen:        map[string]bool{},
 		thinkingExpanded: map[string]bool{},
+		appearanceMode:   "system",
+		lightMode:        detectSystemPrefersLight(),
 		questChoices:     map[string]map[string]string{},
+		questSelectedIDs: map[string]map[string][]string{},
+		questFreeText:    map[string]map[string]string{},
+		modelSheetSelected: map[string]bool{},
 		dynamicStrVals:   map[string]map[string]string{},
 		dynamicBoolVals:  map[string]map[string]bool{},
 		manifestURL:     cfg.ManifestURL,
@@ -219,7 +253,37 @@ func New(cfg Config) *App {
 	}
 }
 
+func (a *App) AppearanceMode() string {
+	if a.appearanceMode == "" {
+		return "system"
+	}
+	return a.appearanceMode
+}
+
+func (a *App) SetAppearanceMode(mode string) {
+	switch mode {
+	case "light":
+		a.appearanceMode = "light"
+		a.applyResolvedLightMode(true)
+	case "dark":
+		a.appearanceMode = "dark"
+		a.applyResolvedLightMode(false)
+	default:
+		a.appearanceMode = "system"
+		a.applyResolvedLightMode(detectSystemPrefersLight())
+	}
+}
+
 func (a *App) SetLightMode(light bool) {
+	if light {
+		a.appearanceMode = "light"
+	} else {
+		a.appearanceMode = "dark"
+	}
+	a.applyResolvedLightMode(light)
+}
+
+func (a *App) applyResolvedLightMode(light bool) {
 	a.lightMode = light
 	if light {
 		a.mdOpts.Theme = a.lightMdTheme
@@ -304,8 +368,14 @@ func (a *App) RefreshAll(ctx context.Context) {
 			if boot.Magpie != nil {
 				a.magpieStatus = *boot.Magpie
 			}
+			if boot.ModelCatalog != nil {
+				a.modelCatalog = *boot.ModelCatalog
+			}
 			if boot.UsageSummary != nil {
 				a.usageSummary = *boot.UsageSummary
+			}
+			if boot.UsageDashboard != nil {
+				a.usageDashboard = *boot.UsageDashboard
 			}
 			if len(boot.DynamicModules) > 0 {
 				a.setDynamicModules(boot.DynamicModules)
@@ -334,6 +404,11 @@ func (a *App) RefreshAll(ctx context.Context) {
 func (a *App) refreshUsageAsync() {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
+	if dash, err := a.client.GetFullUsageDashboard(ctx, a.activeSessionID); err == nil {
+		a.runOnUI(func() {
+			a.usageDashboard = dash
+		})
+	}
 	if sum, err := a.client.GetUsageSummary(ctx, a.activeSessionID); err == nil {
 		a.runOnUI(func() {
 			a.usageSummary = sum
@@ -497,6 +572,9 @@ func (a *App) View(c *ui.Context) {
 			}
 			a.viewMainRightPane(c, p)
 			a.viewUsagePopoverOverlay(c, p)
+			a.viewModelPickerOverlay(c, p)
+			a.viewProviderModelSheetOverlay(c, p)
+			a.viewProviderEditorOverlay(c, p)
 		})
 	})
 }
@@ -585,19 +663,7 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 		// Compact T3 Code-style usage/quota micro-capsule
 		a.viewTopBarUsagePill(c, p)
 
-		ui.Box(c).Width(6)
 
-		// Subtle Dark/Light switch button
-		themeBtn := ui.Box(c.Key("win-theme")).Size(30, 30).Shrink(0).Radius(8).Center().Cursor(ui.CursorPointer).Tooltip("切换深色 / 浅色外观")
-		if themeBtn.Hovered() {
-			themeBtn.Background(p.HoverFill)
-		}
-		if themeBtn.Clicked() {
-			a.SetLightMode(!a.lightMode)
-		}
-		themeBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
-			drawIconThemeToggle(pt, ui.Rect{X: r.X + 7, Y: r.Y + 7, W: 16, H: 16}, p.SecondaryFg, a.lightMode)
-		})
 
 		ui.Box(c).Width(6)
 		ui.Box(c).Width(1).Height(14).Background(p.Border)
@@ -644,78 +710,81 @@ func (a *App) viewMainTopBar(c *ui.Context, p Palette) {
 }
 
 func (a *App) viewMainRightPane(c *ui.Context, p Palette) {
-	if a.settingsOpen || a.activeTab != TabChat {
-		sub := a.currentSettingsSubTab()
-		ui.Column(c.Key(fmt.Sprintf("settings-pane-%d", sub))).FillWidth().Grow(1).Background(p.Background).
-			Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 5, Opacity: 0}, Animation: &MotionSettleSpring}).
-			Children(func() {
-				// Unified Settings Header: Back to conversation + 3 clean sub-tabs
-				ui.Row(c).FillWidth().PaddingX(24).PaddingY(12).BorderWidth(0, 0, 1, 0).BorderColor(p.Hairline).AlignItems(ui.Center).Gap(12).Children(func() {
-					backBtn := ui.Row(c.Key("btn-settings-back")).Height(30).PaddingX(10).Radius(8).Background(p.RecessedWell).Border(1, p.Border).AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
-					if backBtn.Hovered() {
-						backBtn.Background(p.HoverFill)
-					}
-					applyTactileButtonPose(backBtn, false, 0.96)
-					if backBtn.Clicked() {
-						a.CloseSettings()
-					}
-					backBtn.Children(func() {
-						ui.Box(c).Size(13, 13).Draw(func(pt *ui.Painter, r ui.Rect) { drawIconArrowLeft(pt, r, p.Foreground) })
-						ui.Text(c, "返回对话").FontSize(12).FontWeight(500).TextColor(p.Foreground).NoWrap()
-					})
-
-					ui.Row(c).Padding(3).Radius(9).Background(p.RecessedWell).Border(1, p.Border).Gap(2).AlignItems(ui.Center).Children(func() {
-						subItems := []struct {
-							key   string
-							label string
-							tab   Tab
-						}{
-							{"set-sub-general", "模型与常规", TabUtility},
-							{"set-sub-pairing", "设备配对", TabPairing},
-							{"set-sub-update", "软件更新", TabUpdate},
-						}
-						for _, item := range subItems {
-							active := sub == item.tab
-							sb := ui.Row(c.Key(item.key)).Height(26).PaddingX(12).Radius(7).AlignItems(ui.Center).Cursor(ui.CursorPointer)
-							fg := p.SecondaryFg
-							if active {
-								sb.Background(p.Card).Border(1, p.CardEdge)
-								fg = p.Foreground
-							} else if sb.Hovered() {
-								sb.Background(p.HoverFill).Border(1, ui.Transparent)
-								fg = p.Foreground
-							} else {
-								sb.Border(1, ui.Transparent)
-							}
-							t := item.tab
-							if sb.Clicked() {
-								a.OpenSettings(t)
-							}
-							sb.Children(func() {
-								ui.Text(c, item.label).FontSize(12).FontWeight(500).TextColor(fg).NoWrap()
-							})
-						}
-					})
-					ui.Spacer(c)
-				})
-
-				switch sub {
-				case TabPairing:
-					a.viewPairingCenter(c, p)
-				case TabUpdate:
-					a.viewUpdateSettings(c, p)
-				default:
-					a.viewUtilityAndModules(c, p)
-				}
-			})
+	if !a.settingsOpen && a.activeTab == TabChat {
+		ui.Column(c.Key("right-pane-chat")).FillWidth().Grow(1).Background(p.Background).Children(func() {
+			a.viewChatPane(c, p)
+		})
 		return
 	}
 
-	ui.Column(c.Key("right-pane-chat-"+a.activeSessionID)).FillWidth().Grow(1).Background(p.Background).
-		Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 4, Opacity: 0}, Animation: &MotionSettleSpring}).
-		Children(func() {
-			a.viewChatPane(c, p)
+	ui.Row(c.Key("right-pane-settings-shell")).FillWidth().Grow(1).Background(p.Background).Children(func() {
+		ui.Column(c.Key("settings-left-rail")).Width(142).FillHeight().Padding(14, 10, 14, 10).BorderWidth(0, 1, 0, 0).BorderColor(p.Hairline).Gap(4).Children(func() {
+			backBtn := ui.Row(c.Key("btn-settings-back")).FillWidth().Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
+			if backBtn.Hovered() {
+				backBtn.Background(p.HoverFill)
+			}
+			if backBtn.Clicked() {
+				a.CloseSettings()
+			}
+			backBtn.Children(func() {
+				ui.Box(c).Size(13, 13).Draw(func(pt *ui.Painter, r ui.Rect) { drawIconArrowLeft(pt, r, p.SecondaryFg) })
+				ui.Text(c, "返回对话").FontSize(12.5).FontWeight(500).TextColor(p.Foreground)
+			})
+
+			ui.Box(c).FillWidth().Height(1).Background(p.Hairline).Margin(4, 0, 6, 0)
+
+			railItems := []struct {
+				key   string
+				label string
+				tab   Tab
+			}{
+				{"rail-models", "模型与渠道", TabUtility},
+				{"rail-usage", "用量与额度", TabUsage},
+				{"rail-assist", "辅助能力", TabAssist},
+				{"rail-pairing", "设备配对", TabPairing},
+				{"rail-update", "软件更新", TabUpdate},
+			}
+			for _, item := range railItems {
+				active := a.activeTab == item.tab
+				row := ui.Row(c.Key(item.key)).FillWidth().Height(34).PaddingX(10).Radius(8).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+				tc := p.SecondaryFg
+				if active {
+					row.Background(p.Card).Border(1, p.CardEdge)
+					tc = p.Foreground
+				} else if row.Hovered() {
+					row.Background(p.HoverFill).Border(1, ui.Transparent)
+					tc = p.Foreground
+				} else {
+					row.Border(1, ui.Transparent)
+				}
+				tabTarget := item.tab
+				if row.Clicked() {
+					a.OpenSettings(tabTarget)
+					if tabTarget == TabUsage {
+						go a.refreshUsageAsync()
+					}
+				}
+				row.Children(func() {
+					ui.Text(c, item.label).FontSize(12.5).FontWeight(500).TextColor(tc)
+				})
+			}
 		})
+
+		ui.Column(c.Key(fmt.Sprintf("settings-content-%d", a.activeTab))).Grow(1).FillHeight().MinWidth(0).Children(func() {
+			switch a.activeTab {
+			case TabUsage:
+				a.viewFullUsageDashboard(c, p)
+			case TabAssist:
+				a.viewAssistCapabilities(c, p)
+			case TabPairing:
+				a.viewPairingCenter(c, p)
+			case TabUpdate:
+				a.viewUpdateSettings(c, p)
+			default:
+				a.viewUtilityAndModules(c, p)
+			}
+		})
+	})
 }
 
 func (a *App) applyEventFrame(frame hostclient.EventFrame) {
@@ -791,10 +860,14 @@ func (a *App) applyEventFrame(frame hostclient.EventFrame) {
 		}
 	case "bunny.permission.resolved":
 		var res struct {
-			RequestIDs []string `json:"requestIds"`
+			ResolvedIDs []string `json:"resolvedIds"`
+			RequestIDs  []string `json:"requestIds"`
 		}
 		if json.Unmarshal(frame.Payload, &res) == nil {
 			resolved := map[string]bool{}
+			for _, id := range res.ResolvedIDs {
+				resolved[id] = true
+			}
 			for _, id := range res.RequestIDs {
 				resolved[id] = true
 			}
@@ -808,10 +881,39 @@ func (a *App) applyEventFrame(frame hostclient.EventFrame) {
 		}
 	case "bunny.questionnaire.ask":
 		var q hostclient.QuestionnaireRequest
-		if json.Unmarshal(frame.Payload, &q) == nil && q.QuestionnaireID != "" {
+		if json.Unmarshal(frame.Payload, &q) == nil && q.ID() != "" {
 			a.questionnaires = append(a.questionnaires, q)
-			a.notifyUser("Sunny Question", q.Title)
+			a.notifyUser("Sunny 需要你确认", q.Title)
 		}
+	case "bunny.questionnaire.state":
+		var st struct {
+			RequestID string `json:"requestId"`
+			Status    string `json:"status"`
+		}
+		if json.Unmarshal(frame.Payload, &st) == nil && st.RequestID != "" && st.Status != "pending" {
+			a.removeQuestionnaire(st.RequestID)
+		}
+	case "bunny.models.updated":
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if cat, err := a.client.GetModelCatalog(ctx); err == nil {
+				a.runOnUI(func() { a.modelCatalog = cat })
+			}
+		}()
+	case "bunny.turn.failover_notice":
+		var fn struct {
+			ToRef string `json:"toRef"`
+		}
+		if json.Unmarshal(frame.Payload, &fn) == nil && fn.ToRef != "" {
+			a.setToast("已自动切至备用线路：" + fn.ToRef)
+		}
+	case "bunny.seq_expired":
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			a.RefreshAll(ctx)
+		}()
 	case "bunny.device.revoked":
 		go a.refreshPairedDevices()
 	case "bunny.dynamic.modules_updated":
@@ -950,6 +1052,9 @@ func (a *App) OpenSettings(sub Tab) {
 		sub = TabUtility
 	}
 	a.settingsOpen = true
+	a.modelPickerOpen = false
+	a.modelSheetOpen = false
+	a.providerEditorOpen = false
 	a.settingsSubTab = sub
 	a.activeTab = sub
 	a.usageOpen = false
@@ -963,6 +1068,9 @@ func (a *App) OpenSettings(sub Tab) {
 
 func (a *App) CloseSettings() {
 	a.settingsOpen = false
+	a.modelPickerOpen = false
+	a.modelSheetOpen = false
+	a.providerEditorOpen = false
 	a.activeTab = TabChat
 }
 

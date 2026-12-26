@@ -43,6 +43,7 @@ export interface UsageMetrics {
   totalTokens: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  reasoningTokens?: number;
   estimated?: boolean;
 }
 

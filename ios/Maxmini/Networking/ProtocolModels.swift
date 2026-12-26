@@ -292,6 +292,8 @@ enum BunnyEventKind: Sendable, Equatable {
     case usageUpdated
     case magpieStatus
     case sessionsUpdated
+    case modelsUpdated
+    case failoverNotice
     case unknown(String)
 
     init(rawValue: String) {
@@ -310,6 +312,8 @@ enum BunnyEventKind: Sendable, Equatable {
         case "bunny.thread.title_updated": self = .threadTitleUpdated
         case "bunny.utility.config_updated": self = .utilityConfigUpdated
         case "bunny.dynamic.modules_updated": self = .dynamicModulesUpdated
+        case "bunny.models.updated": self = .modelsUpdated
+        case "bunny.turn.failover_notice": self = .failoverNotice
         case "bunny.turn.thinking_delta": self = .thinkingDelta
         case "bunny.turn.effort_decided": self = .effortDecided
         case "bunny.turn.tool_progress": self = .toolProgress
@@ -564,7 +568,15 @@ struct PendingPermissionDTO: Codable, Sendable, Identifiable, Equatable {
     let toolName: String
     let summary: String
     let riskLevel: String
+    let commandLine: String?
+    let allowAlwaysSupported: Bool?
+    let version: Int?
     let createdAtMs: Int64
+
+    var canAllowAlways: Bool {
+        if let explicit = allowAlwaysSupported { return explicit }
+        return riskLevel != "high"
+    }
 
     var id: String { requestId }
     var riskKind: PermissionRiskLevelDTO { PermissionRiskLevelDTO(rawValue: riskLevel) }
@@ -598,6 +610,9 @@ struct PendingPermissionDTO: Codable, Sendable, Identifiable, Equatable {
         toolName = (try? c.decodeIfPresent(String.self, forKey: .toolName)) ?? "tool"
         summary = (try? c.decodeIfPresent(String.self, forKey: .summary)) ?? ""
         riskLevel = (try? c.decodeIfPresent(String.self, forKey: .riskLevel)) ?? "medium"
+        commandLine = try? c.decodeIfPresent(String.self, forKey: .commandLine)
+        allowAlwaysSupported = try? c.decodeIfPresent(Bool.self, forKey: .allowAlwaysSupported)
+        version = try? c.decodeIfPresent(Int.self, forKey: .version)
         createdAtMs = (try? c.decodeIfPresent(Int64.self, forKey: .createdAtMs)) ?? 0
     }
 }
@@ -1152,6 +1167,151 @@ struct UtilityTranslationOverrideDTO: Codable, Sendable, Equatable {
         self.model = model
         self.baseUrl = baseUrl
         self.apiKeyEnvVar = apiKeyEnvVar
+
+// MARK: - V3 Magpie Model Catalog & Full Usage Dashboard DTOs
+
+struct ModelProviderDTO: Codable, Sendable, Identifiable, Equatable {
+    let id: String
+    let name: String
+    let preset: String
+    let protocolKind: String
+    let baseUrl: String
+    let authMode: String
+    let credentialConfigured: Bool
+    let maskedTail: String?
+    let enabled: Bool
+    let builtin: Bool
+    let pickedFromCount: Int
+    let enabledModels: [String]
+    let lastLatencyMs: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, preset, baseUrl, authMode, credentialConfigured, maskedTail, enabled, builtin, pickedFromCount, enabledModels, lastLatencyMs
+        case protocolKind = "protocol"
+    }
+}
+
+struct ModelCatalogEntryDTO: Codable, Sendable, Identifiable, Equatable {
+    let ref: String
+    let providerId: String
+    let providerName: String
+    let subProvider: String?
+    let modelId: String
+    let displayName: String
+    let isGroup: Bool
+    let enabled: Bool
+    let protocolKind: String
+    let contextWindow: Int
+    let maxOutputTokens: Int
+    let modalities: [String]
+    let reasoning: Bool
+    let supportedEfforts: [String]
+    let quotaRemainingPercent: Double?
+    let latencyMs: Int?
+
+    var id: String { ref }
+
+    enum CodingKeys: String, CodingKey {
+        case ref, providerId, providerName, subProvider, modelId, displayName, isGroup, enabled, contextWindow, maxOutputTokens, modalities, reasoning, supportedEfforts, quotaRemainingPercent, latencyMs
+        case protocolKind = "protocol"
+    }
+}
+
+struct ModelRoutingGroupDTO: Codable, Sendable, Identifiable, Equatable {
+    let id: String
+    let ref: String
+    let name: String
+    let source: String
+    let members: [String]
+    let routing: String
+    let sinkOnRateLimit: Bool
+    let defaultEffort: String
+}
+
+struct RoleModelBindingsDTO: Codable, Sendable, Equatable {
+    let primary: String
+    let subtask: String
+    let utility: String
+    let decision: String
+    let defaultEffort: String
+}
+
+struct ModelCatalogSnapshotDTO: Codable, Sendable, Equatable {
+    let magpieStatus: MagpieBridgeStatusDTO
+    let providers: [ModelProviderDTO]
+    let models: [ModelCatalogEntryDTO]
+    let groups: [ModelRoutingGroupDTO]
+    let roleBindings: RoleModelBindingsDTO
+    let quotaPools: [QuotaPoolSummaryDTO]
+    let updatedAtMs: Int64
+}
+
+struct ExtendedUsageWindowDTO: Codable, Sendable, Equatable {
+    let inputTokens: Int
+    let outputTokens: Int
+    let cacheReadTokens: Int
+    let cacheWriteTokens: Int
+    let totalTokens: Int
+    let estimatedCostUsd: Double
+    let turns: Int
+    let reasoningTokens: Int
+    let decisionTokens: Int
+    let cacheHitRatePercent: Double
+}
+
+struct UsageDailyPointDTO: Codable, Sendable, Identifiable, Equatable {
+    let dayKey: String
+    let inputTokens: Int
+    let outputTokens: Int
+    let cacheReadTokens: Int
+    let reasoningTokens: Int
+    let totalTokens: Int
+    var id: String { dayKey }
+}
+
+struct UsageProviderBreakdownDTO: Codable, Sendable, Identifiable, Equatable {
+    let providerId: String
+    let providerName: String
+    let totalTokens: Int
+    let cacheHitRatePercent: Double
+    let sharePercent: Double
+    var id: String { providerId }
+}
+
+struct UsageSourceBreakdownDTO: Codable, Sendable, Identifiable, Equatable {
+    let sourceKind: String
+    let label: String
+    let totalTokens: Int
+    let turns: Int
+    let sharePercent: Double
+    var id: String { sourceKind }
+}
+
+struct FullUsageDashboardDTO: Codable, Sendable, Equatable {
+    struct Windows: Codable, Sendable, Equatable {
+        let today: ExtendedUsageWindowDTO
+        let week: ExtendedUsageWindowDTO
+        let days30: ExtendedUsageWindowDTO
+    }
+    let sessionContext: SessionContextFillDTO
+    let quotaPools: [QuotaPoolSummaryDTO]
+    let windows: Windows
+    let byModel: [UsageModelBreakdownDTO]
+    let dailySeries: [UsageDailyPointDTO]
+    let byProvider: [UsageProviderBreakdownDTO]
+    let bySource: [UsageSourceBreakdownDTO]
+    let updatedAtMs: Int64
+}
+
+struct PermissionReplyResultDTO: Codable, Sendable, Equatable {
+    let resolvedIds: [String]
+    let decision: String
+    let deduplicated: Bool?
+    let conflict: Bool?
+    let authoritativeDecision: String?
+    let rejectedReason: String?
+}
+
     }
 
     init(from decoder: Decoder) throws {

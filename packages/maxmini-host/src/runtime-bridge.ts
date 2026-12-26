@@ -26,16 +26,32 @@ import {
 } from "../../../protocol/types.js";
 import { initBunnySchema } from "./db/bunny-schema.js";
 
+export function computeSpaceContextRevision(content: string): string {
+  const normalized = content.replace(/\r\n/g, "\n").trim();
+  return crypto.createHash("sha256").update(normalized, "utf8").digest("hex").slice(0, 12);
+}
+
 export class SpaceContextConflictError extends Error {
   readonly statusCode = 409;
-  readonly expectedRevision: number;
-  readonly actualRevision: number;
+  readonly code = "SPACE_CONTEXT_CONFLICT";
+  readonly expectedRevision: string | number;
+  readonly actualRevision: string;
+  readonly currentSummary: string;
+  readonly currentSections: Record<string, string>;
 
-  constructor(spaceId: string, expectedRevision: number, actualRevision: number) {
+  constructor(
+    spaceId: string,
+    expectedRevision: string | number,
+    actualRevision: string,
+    currentSummary = "",
+    currentSections: Record<string, string> = {}
+  ) {
     super(`Space context conflict for ${spaceId}: expected revision ${expectedRevision}, got ${actualRevision}`);
     this.name = "SpaceContextConflictError";
     this.expectedRevision = expectedRevision;
     this.actualRevision = actualRevision;
+    this.currentSummary = currentSummary;
+    this.currentSections = currentSections;
   }
 }
 
@@ -266,37 +282,77 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
     const space = this.listSpaces().find((s) => s.id === spaceId);
     const ctxPath = this.getSpaceContextPath(spaceId, space?.name);
     const content = fs.existsSync(ctxPath) ? fs.readFileSync(ctxPath, "utf8") : "";
-    const revision = this.contextRevisions.get(spaceId) ?? (fs.existsSync(ctxPath) ? 1 : 0);
+    const revisionHash = computeSpaceContextRevision(content);
     return {
       spaceId,
       content,
-      revision,
+      revision: revisionHash,
+      revisionHash,
       sections: parseSpaceContextSections(content),
     };
   }
 
-  writeSpaceContext(spaceId: string, content: string, expectedRevision: number): SpaceContextDocument {
+  writeSpaceContext(
+    spaceId: string,
+    contentOrSections: string | { content?: string; sections?: Record<string, string> },
+    expectedRevision: string | number
+  ): SpaceContextDocument {
     const current = this.readSpaceContext(spaceId);
-    if (current.revision !== expectedRevision) {
-      throw new SpaceContextConflictError(spaceId, expectedRevision, current.revision);
+    const currentHash = String(current.revision);
+    const providedStr = String(expectedRevision ?? "").trim();
+    const emptyLegacyMatch = current.content.trim() === "" && (providedStr === "0" || providedStr === "");
+    const numericLegacyMatch =
+      /^\d+$/.test(providedStr) &&
+      Number(providedStr) === (this.contextRevisions.get(spaceId) ?? (current.content.trim() ? 1 : 0));
+    if (providedStr !== currentHash && !emptyLegacyMatch && !numericLegacyMatch) {
+      throw new SpaceContextConflictError(
+        spaceId,
+        expectedRevision,
+        currentHash,
+        current.content.slice(0, 4000),
+        current.sections
+      );
     }
+
+    let finalContent: string;
+    if (typeof contentOrSections === "string") {
+      finalContent = contentOrSections;
+    } else if (typeof contentOrSections.content === "string") {
+      finalContent = contentOrSections.content;
+    } else {
+      // Partial section merge: preserve all untouched headings and sections
+      const mergedSections: Record<string, string> = { ...current.sections };
+      for (const [heading, body] of Object.entries(contentOrSections.sections ?? {})) {
+        mergedSections[heading.trim()] = body.trim();
+      }
+      const space = this.listSpaces().find((s) => s.id === spaceId);
+      const title = space?.name || spaceId;
+      const parts: string[] = [`# ${title}`];
+      for (const [heading, body] of Object.entries(mergedSections)) {
+        parts.push(`## ${heading}\n${body}`);
+      }
+      finalContent = parts.join("\n\n") + "\n";
+    }
+
     const space = this.listSpaces().find((s) => s.id === spaceId);
     const ctxPath = this.getSpaceContextPath(spaceId, space?.name);
     fs.mkdirSync(path.dirname(ctxPath), { recursive: true });
     const tmpPath = `${ctxPath}.tmp-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(tmpPath, content, "utf8");
+    fs.writeFileSync(tmpPath, finalContent, "utf8");
     fs.renameSync(tmpPath, ctxPath);
-    const nextRevision = current.revision + 1;
-    this.contextRevisions.set(spaceId, nextRevision);
+    const nextNum = (this.contextRevisions.get(spaceId) ?? 0) + 1;
+    this.contextRevisions.set(spaceId, nextNum);
+    const nextHash = computeSpaceContextRevision(finalContent);
     this.bunnyDb
       .prepare(`UPDATE local_runtime_task_spaces SET updated_at_ms = ? WHERE id = ?`)
       .run(Date.now(), spaceId);
     this.emit("workline.updated", { spaceId });
     return {
       spaceId,
-      content,
-      revision: nextRevision,
-      sections: parseSpaceContextSections(content),
+      content: finalContent,
+      revision: nextHash,
+      revisionHash: nextHash,
+      sections: parseSpaceContextSections(finalContent),
     };
   }
 
@@ -585,8 +641,60 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
     return { turnId, userMessage };
   }
 
+  private readonly settledPermissions = new Map<string, { decision: PermissionDecision; resolvedAtMs: number; decidedBy?: string }>();
+
+  listWorkingStateHistory(limit = 50): Array<{ id: string; entryId: string; action: string; payload: Record<string, unknown>; createdAtMs: number }> {
+    const rows = this.bunnyDb
+      .prepare(
+        `SELECT id, entry_id, action, payload_json, created_at_ms
+         FROM local_runtime_working_state_events ORDER BY created_at_ms DESC LIMIT ?`
+      )
+      .all(Math.max(1, Math.min(200, limit))) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      entryId: String(r.entry_id),
+      action: String(r.action),
+      payload: JSON.parse(String(r.payload_json || "{}")) as Record<string, unknown>,
+      createdAtMs: Number(r.created_at_ms),
+    }));
+  }
+
+  supersedeWorkingState(oldEntryId: string, newContent: string, kind?: WorkingStateKind): WorkingStateEntry | null {
+    const existing = this.listWorkingState().find((e) => e.id === oldEntryId);
+    if (!existing) return null;
+    const now = Date.now();
+    const replacement = this.addWorkingState(kind ?? existing.kind, newContent);
+    this.bunnyDb
+      .prepare(`UPDATE local_runtime_working_state_entries SET status = 'superseded', updated_at_ms = ? WHERE id = ?`)
+      .run(now, oldEntryId);
+    this.bunnyDb
+      .prepare(`INSERT INTO local_runtime_working_state_events (entry_id, action, payload_json, created_at_ms) VALUES (?, 'supersede', ?, ?)`)
+      .run(oldEntryId, JSON.stringify({ replacedBy: replacement.id, newContent }), now);
+    return replacement;
+  }
+
+  withdrawWorkingState(entryId: string, reason = "withdrawn"): boolean {
+    const now = Date.now();
+    const res = this.bunnyDb
+      .prepare(`UPDATE local_runtime_working_state_entries SET status = 'closed', updated_at_ms = ? WHERE id = ? AND status = 'active'`)
+      .run(now, entryId);
+    if (Number(res.changes ?? 0) > 0) {
+      this.bunnyDb
+        .prepare(`INSERT INTO local_runtime_working_state_events (entry_id, action, payload_json, created_at_ms) VALUES (?, 'withdraw', ?, ?)`)
+        .run(entryId, JSON.stringify({ reason }), now);
+      return true;
+    }
+    return false;
+  }
+
   askPermission(req: Omit<PendingPermissionRequest, "createdAtMs"> & { createdAtMs?: number }): PendingPermissionRequest {
-    const full: PendingPermissionRequest = { ...req, createdAtMs: req.createdAtMs ?? Date.now() };
+    const full: PendingPermissionRequest = {
+      ...req,
+      version: req.version ?? 1,
+      status: "pending",
+      allowAlwaysSupported: req.allowAlwaysSupported ?? (req.riskLevel !== "high"),
+      createdAtMs: req.createdAtMs ?? Date.now(),
+    };
     this.pendingPermissions.set(full.requestId, full);
     this.emit("permission.ask", full);
     return full;
@@ -596,28 +704,103 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
     return [...this.pendingPermissions.values()];
   }
 
-  replyPermissions(requestIds: string[], decision: PermissionDecision): { resolvedIds: string[]; decision: PermissionDecision } {
+  replyPermissions(
+    requestIds: string[],
+    decision: PermissionDecision,
+    actorDeviceId?: string
+  ): {
+    resolvedIds: string[];
+    decision: PermissionDecision;
+    deduplicated?: boolean;
+    conflict?: boolean;
+    authoritativeDecision?: PermissionDecision;
+    rejectedReason?: string;
+  } {
     const resolvedIds: string[] = [];
-    const fingerprints = new Set<string>();
+    const sessionAllowedScopes = new Set<string>();
+
+    // Check if every requested ID was already settled (atomic CAS idempotency / conflict check)
+    let anyPending = false;
+    let firstSettled: { decision: PermissionDecision; resolvedAtMs: number; decidedBy?: string } | undefined;
     for (const id of requestIds) {
-      const found = this.pendingPermissions.get(id);
-      if (found) {
-        fingerprints.add(found.fingerprint);
+      if (this.pendingPermissions.has(id)) {
+        anyPending = true;
+      } else if (!firstSettled && this.settledPermissions.has(id)) {
+        firstSettled = this.settledPermissions.get(id);
       }
     }
-    // Fingerprint coalescing matches upstream minimax-code request-contracts.ts
-    for (const [id, req] of this.pendingPermissions.entries()) {
-      if (requestIds.includes(id) || fingerprints.has(req.fingerprint)) {
-        this.pendingPermissions.delete(id);
-        resolvedIds.push(id);
+    if (!anyPending && firstSettled) {
+      if (firstSettled.decision === decision) {
+        return {
+          resolvedIds: [],
+          decision: firstSettled.decision,
+          deduplicated: true,
+          authoritativeDecision: firstSettled.decision,
+        };
+      }
+      return {
+        resolvedIds: [],
+        decision: firstSettled.decision,
+        conflict: true,
+        authoritativeDecision: firstSettled.decision,
+      };
+    }
+
+    // Reject allowAlways on any high-risk or unsupported request without consuming it
+    if (decision === "allowAlways") {
+      for (const id of requestIds) {
+        const req = this.pendingPermissions.get(id);
+        if (req && (req.allowAlwaysSupported === false || req.riskLevel === "high")) {
+          return {
+            resolvedIds: [],
+            decision,
+            rejectedReason: "allow_always_not_supported_for_high_risk",
+          };
+        }
       }
     }
-    this.emit("permission.resolved", { resolvedIds, decision });
+
+    const now = Date.now();
+    for (const id of requestIds) {
+      const req = this.pendingPermissions.get(id);
+      if (!req) continue;
+      this.pendingPermissions.delete(id);
+      this.settledPermissions.set(id, { decision, resolvedAtMs: now, decidedBy: actorDeviceId });
+      resolvedIds.push(id);
+      if (decision === "allowAlways" && req.allowAlwaysSupported !== false && req.canonicalScope) {
+        sessionAllowedScopes.add(`${req.sessionId}::${req.canonicalScope}`);
+      }
+    }
+
+    // ONLY allowAlways may coalesce identical canonicalScope strictly inside the SAME sessionId!
+    // allowOnce and deny NEVER coalesce other requests.
+    if (decision === "allowAlways" && sessionAllowedScopes.size > 0) {
+      for (const [id, req] of [...this.pendingPermissions.entries()]) {
+        if (
+          req.allowAlwaysSupported !== false &&
+          req.canonicalScope &&
+          sessionAllowedScopes.has(`${req.sessionId}::${req.canonicalScope}`)
+        ) {
+          this.pendingPermissions.delete(id);
+          this.settledPermissions.set(id, { decision, resolvedAtMs: now, decidedBy: actorDeviceId });
+          resolvedIds.push(id);
+        }
+      }
+    }
+
+    if (resolvedIds.length > 0) {
+      this.emit("permission.resolved", { resolvedIds, decision });
+    }
     return { resolvedIds, decision };
   }
 
   askQuestionnaire(q: Omit<PendingQuestionnaire, "createdAtMs"> & { createdAtMs?: number }): PendingQuestionnaire {
-    const full: PendingQuestionnaire = { ...q, createdAtMs: q.createdAtMs ?? Date.now() };
+    const full: PendingQuestionnaire = {
+      ...q,
+      version: q.version ?? 1,
+      status: "pending",
+      createdAtMs: q.createdAtMs ?? Date.now(),
+    };
     this.pendingQuestionnaires.set(full.requestId, full);
     this.emit("questionnaire.ask", full);
     return full;
@@ -627,13 +810,72 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
     return [...this.pendingQuestionnaires.values()];
   }
 
-  replyQuestionnaire(requestId: string, answers: AskQuestionnaireReplyAnswer[], submittedAt = Date.now()): boolean {
+  validateAndReplyQuestionnaire(
+    requestId: string,
+    answers: AskQuestionnaireReplyAnswer[],
+    submittedAt = Date.now()
+  ): { ok: boolean; statusCode: number; error?: string; alreadyAnswered?: boolean } {
     const q = this.pendingQuestionnaires.get(requestId);
-    if (!q) return false;
+    if (!q) {
+      if (this.questionnaireAnswers.has(requestId)) {
+        return { ok: true, statusCode: 200, alreadyAnswered: true };
+      }
+      return { ok: false, statusCode: 404, error: "questionnaire_not_found" };
+    }
+
+    if (!Array.isArray(answers) || answers.length === 0) {
+      return { ok: false, statusCode: 400, error: "answers_required" };
+    }
+
+    const stepById = new Map(q.steps.map((s) => [s.id, s]));
+    const seenSteps = new Set<string>();
+
+    for (const ans of answers) {
+      const stepId = typeof ans?.stepId === "string" ? ans.stepId.trim() : "";
+      if (!stepId || !stepById.has(stepId)) {
+        return { ok: false, statusCode: 400, error: `unknown_step:${stepId}` };
+      }
+      if (seenSteps.has(stepId)) {
+        return { ok: false, statusCode: 400, error: `duplicate_step:${stepId}` };
+      }
+      seenSteps.add(stepId);
+
+      const step = stepById.get(stepId)!;
+      const validOptionIds = new Set(step.options.map((o) => o.id));
+      const selectedIds = Array.isArray(ans.selectedOptionIds)
+        ? ans.selectedOptionIds.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+        : [];
+      const freeText = typeof ans.freeText === "string" ? ans.freeText.trim() : "";
+
+      for (const oid of selectedIds) {
+        if (!validOptionIds.has(oid)) {
+          return { ok: false, statusCode: 400, error: `invalid_option:${stepId}:${oid}` };
+        }
+      }
+      if (selectedIds.length === 0 && !freeText) {
+        return { ok: false, statusCode: 400, error: `empty_answer:${stepId}` };
+      }
+      if (step.selectionMode === "single" && selectedIds.length > 1) {
+        return { ok: false, statusCode: 400, error: `single_select_violation:${stepId}` };
+      }
+    }
+
+    // Every step in the questionnaire MUST be covered
+    for (const step of q.steps) {
+      if (!seenSteps.has(step.id)) {
+        return { ok: false, statusCode: 400, error: `missing_step:${step.id}` };
+      }
+    }
+
     this.pendingQuestionnaires.delete(requestId);
     this.questionnaireAnswers.set(requestId, { answers, submittedAt });
     this.emit("questionnaire.state", { requestId, status: "answered", answers, submittedAt });
-    return true;
+    return { ok: true, statusCode: 200 };
+  }
+
+  replyQuestionnaire(requestId: string, answers: AskQuestionnaireReplyAnswer[], submittedAt = Date.now()): boolean {
+    const res = this.validateAndReplyQuestionnaire(requestId, answers, submittedAt);
+    return res.ok;
   }
 
   dismissQuestionnaire(requestId: string): boolean {

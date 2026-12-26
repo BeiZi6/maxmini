@@ -127,11 +127,14 @@ func (c *Client) SendMessageWithEffort(ctx context.Context, sessionID, spaceID, 
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/sessions/"+url.PathEscape(sessionID)+"/messages", payload, nil)
 }
 
-func (c *Client) ReplyPermissions(ctx context.Context, requestIDs []string, decision string) error {
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/permissions/reply", map[string]any{
+func (c *Client) ReplyPermissions(ctx context.Context, requestIDs []string, decision string) (PermissionReplyResult, error) {
+	var out PermissionReplyResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/bunny/permissions/reply", map[string]any{
 		"requestIds": requestIDs,
 		"decision":   decision,
-	}, nil)
+		"actorId":    "desktop",
+	}, &out)
+	return out, err
 }
 
 func (c *Client) ReplyQuestionnaire(ctx context.Context, questionnaireID string, answers []map[string]any) error {
@@ -331,4 +334,113 @@ func (c *Client) CreateSession(ctx context.Context, title, spaceID string) (Chat
 func (c *Client) DeleteSession(ctx context.Context, sessionID string) error {
 	return c.doJSON(ctx, http.MethodDelete, "/api/v1/bunny/sessions/"+url.PathEscape(sessionID), nil, nil)
 }
+
+func (c *Client) GetModelCatalog(ctx context.Context) (ModelCatalogSnapshot, error) {
+	var out ModelCatalogSnapshot
+	err := c.doJSON(ctx, http.MethodGet, "/api/models/catalog", nil, &out)
+	return out, err
+}
+
+func (c *Client) SyncMagpieCatalog(ctx context.Context, autoBindIfEmpty bool) (ModelCatalogSnapshot, error) {
+	var resp struct {
+		Catalog ModelCatalogSnapshot `json:"catalog"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/magpie/sync", map[string]any{"autoBindIfEmpty": autoBindIfEmpty}, &resp)
+	return resp.Catalog, err
+}
+
+func (c *Client) UpdateModelRoles(ctx context.Context, patch map[string]any) (ModelCatalogSnapshot, error) {
+	var resp struct {
+		Catalog ModelCatalogSnapshot `json:"catalog"`
+	}
+	err := c.doJSON(ctx, http.MethodPut, "/api/models/roles", patch, &resp)
+	return resp.Catalog, err
+}
+
+func (c *Client) SetSessionModel(ctx context.Context, sessionID, modelRef, effort string, setAsPrimary bool) error {
+	body := map[string]any{
+		"modelRef":     modelRef,
+		"setAsPrimary": setAsPrimary,
+	}
+	if effort != "" {
+		body["effort"] = effort
+	}
+	return c.doJSON(ctx, http.MethodPatch, "/api/sessions/"+url.PathEscape(sessionID)+"/model", body, nil)
+}
+
+func (c *Client) GetProviderSheet(ctx context.Context, providerID string) (ProviderSheetResponse, error) {
+	var out ProviderSheetResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/models/providers/"+url.PathEscape(providerID), nil, &out)
+	return out, err
+}
+
+func (c *Client) UpsertModelProvider(ctx context.Context, payload map[string]any) (ModelProviderRecord, error) {
+	var out ModelProviderRecord
+	method := http.MethodPost
+	path := "/api/models/providers"
+	if id, ok := payload["id"].(string); ok && strings.TrimSpace(id) != "" {
+		if isPatch, _ := payload["_patch"].(bool); isPatch {
+			method = http.MethodPatch
+			path = "/api/models/providers/" + url.PathEscape(id)
+		}
+	}
+	err := c.doJSON(ctx, method, path, payload, &out)
+	return out, err
+}
+
+func (c *Client) DeleteModelProvider(ctx context.Context, providerID string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/api/models/providers/"+url.PathEscape(providerID), nil, nil)
+}
+
+func (c *Client) FetchProviderModels(ctx context.Context, providerID string) ([]ModelCatalogEntry, error) {
+	var resp struct {
+		Models []ModelCatalogEntry `json:"models"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/models/providers/"+url.PathEscape(providerID)+"/fetch-models", map[string]any{}, &resp)
+	return resp.Models, err
+}
+
+func (c *Client) UpdateProviderEnabledModels(ctx context.Context, providerID string, enabledModels []string, customAdditions []string) (ModelProviderRecord, error) {
+	var out ModelProviderRecord
+	err := c.doJSON(ctx, http.MethodPatch, "/api/models/providers/"+url.PathEscape(providerID), map[string]any{
+		"enabledModels":   enabledModels,
+		"customAdditions": customAdditions,
+	}, &out)
+	return out, err
+}
+
+func (c *Client) TestProviderConnectivity(ctx context.Context, providerID string) (int, bool, string, error) {
+	var resp struct {
+		OK        bool   `json:"ok"`
+		LatencyMs int    `json:"latencyMs"`
+		Error     string `json:"error"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/models/providers/"+url.PathEscape(providerID)+"/test", map[string]any{}, &resp)
+	return resp.LatencyMs, resp.OK, resp.Error, err
+}
+
+func (c *Client) UpsertModelOverride(ctx context.Context, ov ModelCapabilityOverride) error {
+	return c.doJSON(ctx, http.MethodPut, "/api/models/overrides", ov, nil)
+}
+
+func (c *Client) SaveRoutingGroup(ctx context.Context, group map[string]any) (ModelRoutingGroup, error) {
+	var out ModelRoutingGroup
+	err := c.doJSON(ctx, http.MethodPost, "/api/models/groups", group, &out)
+	return out, err
+}
+
+func (c *Client) DeleteRoutingGroup(ctx context.Context, groupID string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/api/models/groups/"+url.PathEscape(groupID), nil, nil)
+}
+
+func (c *Client) GetFullUsageDashboard(ctx context.Context, sessionID string) (FullUsageDashboardResponse, error) {
+	var out FullUsageDashboardResponse
+	q := ""
+	if strings.TrimSpace(sessionID) != "" {
+		q = "?sessionId=" + url.QueryEscape(sessionID)
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/usage/dashboard"+q, nil, &out)
+	return out, err
+}
+
 

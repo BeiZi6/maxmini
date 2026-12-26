@@ -127,6 +127,25 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings.row.pairing")
 
+                    Button {
+                        SunnyHaptics.crystallineTick()
+                        store.showModelPickerSheet = true
+                    } label: {
+                        HStack {
+                            Label("主对话模型", systemImage: "cpu")
+                                .foregroundStyle(Theme.Text.primary)
+                            Spacer()
+                            Text(store.activeModelShortName)
+                                .font(.footnote)
+                                .foregroundStyle(Theme.Text.secondary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Theme.Text.tertiary)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.row.primaryModel")
+
                     NavigationLink {
                         ChannelStatusView()
                             .environment(store)

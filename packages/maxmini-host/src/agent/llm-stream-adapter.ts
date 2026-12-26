@@ -384,11 +384,13 @@ function finalizeMessage(
     const outputTokens = Math.max(0, Math.round(reportedUsage.outputTokens ?? 0));
     const cacheReadTokens = Math.max(0, Math.round(reportedUsage.cacheReadTokens ?? 0));
     const cacheWriteTokens = Math.max(0, Math.round(reportedUsage.cacheWriteTokens ?? 0));
+    const reasoningTokens = Math.max(0, Math.round(reportedUsage.reasoningTokens ?? (thinkingBuf ? estimateTokensUtf8(thinkingBuf) : 0)));
     usage = {
       inputTokens,
       outputTokens,
       cacheReadTokens,
       cacheWriteTokens,
+      reasoningTokens,
       totalTokens: Math.max(inputTokens + outputTokens, Math.round(reportedUsage.totalTokens ?? inputTokens + outputTokens)),
       estimated: false,
     };

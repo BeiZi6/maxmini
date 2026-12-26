@@ -1,7 +1,7 @@
 /**
  * WorkbenchProjector: aggregates bunny.sqlite + bilingual context.md + deliverable artifacts
- * into the hierarchical Maxmini Workbench snapshot (`In progress` vs `No recent activity`)
- * and emits incremental `bunny.workbench.space_updated` / `bunny.workbench.task_updated` events.
+ * into the hierarchical Sunny Workbench snapshot (`inProgressSpaces` vs `inactiveSpaces`).
+ * Strictly separates completed vs failed / review_failed / stalled / stopped / cancelled / taken_over.
  */
 
 import fs from "node:fs";
@@ -21,8 +21,10 @@ import {
   spaceContextSection,
 } from "./runtime-bridge.js";
 
-const ACTIVE_STATES = new Set<AssignmentState>(["queued", "running", "waiting_approval", "waiting_answer"]);
+const ACTIVE_STATES = new Set<AssignmentState>(["queued", "running", "waiting_approval", "waiting_answer", "stalled"]);
 const AWAITING_STATES = new Set<AssignmentState>(["waiting_approval", "waiting_answer"]);
+const FAILED_STATES = new Set<AssignmentState>(["failed", "review_failed"]);
+const ENDED_STATES = new Set<AssignmentState>(["completed", "failed", "review_failed", "stopped", "cancelled", "taken_over"]);
 
 export function mapAssignmentStateToOrb(state: AssignmentState): OrbState {
   switch (state) {
@@ -37,8 +39,11 @@ export function mapAssignmentStateToOrb(state: AssignmentState): OrbState {
       return "done";
     case "failed":
     case "review_failed":
+    case "stalled":
       return "error";
     case "stopped":
+    case "cancelled":
+    case "taken_over":
       return "idle";
   }
 }
@@ -65,11 +70,6 @@ export class WorkbenchProjector {
     this.recentWindowMs = options?.recentWindowMs ?? 7 * 24 * 60 * 60 * 1000;
   }
 
-  /**
-   * Bilingual context.md extraction with (spaceId, mtimeMs) cache:
-   *   latestProgress     = 'Latest Progress' || '最新进展'
-   *   suggestedNextSteps = 'Suggested Next Steps' || '推进建议'
-   */
   extractBilingualContextBrief(spaceId: string, spaceName: string): { latestProgress: string; suggestedNextSteps: string } {
     const ctxPath = this.bridge.getSpaceContextPath(spaceId, spaceName);
     if (!fs.existsSync(ctxPath)) {
@@ -119,29 +119,30 @@ export class WorkbenchProjector {
     if (!space) return null;
     const tasks = this.bridge.listAssignments({ spaceId });
     const brief = this.extractBilingualContextBrief(space.id, space.name);
-
-    const activeTasks = tasks
-      .filter((t) => ACTIVE_STATES.has(t.state))
-      .map((t) => this.projectTaskNode(t));
+    const activeTasks = tasks.filter((t) => ACTIVE_STATES.has(t.state)).map((t) => this.projectTaskNode(t));
+    const endedTasks = tasks.filter((t) => ENDED_STATES.has(t.state)).map((t) => this.projectTaskNode(t));
     const runningCount = tasks.filter((t) => t.state === "running" || t.state === "queued").length;
     const awaitingCount = tasks.filter((t) => AWAITING_STATES.has(t.state)).length;
-    const endedCount = tasks.length - activeTasks.length;
-    const latestTaskActivity = tasks.reduce((max, t) => Math.max(max, t.updatedAtMs), 0);
-    const lastActivityAtMs = Math.max(space.updatedAtMs, latestTaskActivity);
-    const uiColor = this.hostStore.getSpaceUiColor(space.id) ?? space.uiColor ?? null;
-
+    const failedCount = tasks.filter((t) => FAILED_STATES.has(t.state)).length;
+    const stalledCount = tasks.filter((t) => t.state === "stalled").length;
+    // endedCount strictly counts terminal tasks, while failedCount & stalledCount are exposed explicitly
+    const endedCount = endedTasks.length;
+    const lastActivityAtMs = tasks.reduce((max, t) => Math.max(max, t.updatedAtMs), space.updatedAtMs);
     return {
       spaceId: space.id,
       name: space.name,
       goal: space.goal,
-      uiColor,
-      latestProgress: brief.latestProgress,
+      uiColor: space.uiColor ?? null,
+      latestProgress: brief.latestProgress || space.goal,
       suggestedNextSteps: brief.suggestedNextSteps,
       totalTaskCount: tasks.length,
       runningCount,
       awaitingCount,
       endedCount,
+      failedCount,
+      stalledCount,
       activeTasks,
+      endedTasks,
       lastActivityAtMs,
     };
   }
@@ -151,12 +152,16 @@ export class WorkbenchProjector {
     const inProgressSpaces: SpaceWorkbenchCard[] = [];
     const inactiveSpaces: SpaceCompactItem[] = [];
 
-    for (const space of spaces) {
-      const card = this.projectSpaceCard(space.id);
+    for (const sp of spaces) {
+      // Archived spaces hidden from default workbench list
+      const archivedFlag = this.hostStore.getHostConfigValue<{ archived?: boolean }>(`space.archived.${sp.id}`);
+      if (archivedFlag?.archived) continue;
+
+      const card = this.projectSpaceCard(sp.id);
       if (!card) continue;
-      const hasActiveWork = card.activeTasks.length > 0;
+      const hasAttention = card.activeTasks.length > 0 || (card.failedCount ?? 0) > 0 || (card.stalledCount ?? 0) > 0;
       const isRecent = nowMs - card.lastActivityAtMs <= this.recentWindowMs;
-      if (hasActiveWork || (isRecent && card.latestProgress.length > 0)) {
+      if (hasAttention || isRecent) {
         inProgressSpaces.push(card);
       } else {
         inactiveSpaces.push({
@@ -172,7 +177,6 @@ export class WorkbenchProjector {
     }
 
     inProgressSpaces.sort((a, b) => {
-      // Prioritize awaiting approvals/questions, then active running tasks, then most recent activity
       if ((b.awaitingCount > 0 ? 1 : 0) !== (a.awaitingCount > 0 ? 1 : 0)) {
         return (b.awaitingCount > 0 ? 1 : 0) - (a.awaitingCount > 0 ? 1 : 0);
       }

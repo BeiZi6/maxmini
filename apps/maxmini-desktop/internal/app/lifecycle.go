@@ -18,6 +18,8 @@ const (
 	TabPairing
 	TabUtility
 	TabUpdate
+	TabUsage
+	TabAssist
 )
 
 // ViewCursor is a <256-byte snapshot preserved across window destroy/rebuild cycles.

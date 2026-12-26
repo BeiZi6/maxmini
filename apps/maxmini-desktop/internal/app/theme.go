@@ -226,7 +226,7 @@ func pillActionButton(c *ui.Context, key, label string, active bool, p Palette, 
 			})
 		}
 		if label != "" {
-			ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(tc)
+			ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(tc).NoWrap()
 		}
 	})
 	return el
@@ -263,7 +263,7 @@ func solidPillButton(c *ui.Context, key, label string, primary, disabled bool, p
 	}
 	applyTactileButtonPose(el, disabled, 0.975)
 	el.Children(func() {
-		ui.Text(c, label).FontSize(12.5).FontWeight(600).TextColor(tc)
+		ui.Text(c, label).FontSize(12.5).FontWeight(600).TextColor(tc).NoWrap()
 	})
 	return el
 }

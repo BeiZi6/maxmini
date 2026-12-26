@@ -20,7 +20,10 @@ export type AssignmentState =
   | "stopped"
   | "waiting_approval"
   | "waiting_answer"
-  | "review_failed";
+  | "review_failed"
+  | "cancelled"
+  | "taken_over"
+  | "stalled";
 
 export type OrbState =
   | "idle"
@@ -55,7 +58,8 @@ export interface SpaceRecord {
 export interface SpaceContextDocument {
   spaceId: string;
   content: string;
-  revision: number;
+  revision: string | number;
+  revisionHash?: string;
   sections: Record<string, string>;
 }
 
@@ -117,7 +121,10 @@ export interface SpaceWorkbenchCard {
   runningCount: number;
   awaitingCount: number;
   endedCount: number;
+  failedCount?: number;
+  stalledCount?: number;
   activeTasks: ActiveTaskNode[];
+  endedTasks?: ActiveTaskNode[];
   lastActivityAtMs: number;
 }
 
@@ -138,12 +145,22 @@ export interface WorkbenchSnapshot {
 }
 
 export interface PendingPermissionRequest {
+  turnId?: string | null;
+  toolCallId?: string | null;
+  allowAlwaysSupported?: boolean;
+  canonicalScope?: string | null;
+  version?: number;
+  expiresAtMs?: number | null;
+  status?: "pending" | "approved" | "denied" | "expired";
+  decidedBy?: string | null;
+  decidedDecision?: PermissionDecision | null;
   requestId: string;
   sessionId: string;
   spaceId: string | null;
   fingerprint: string;
   toolName: string;
   summary: string;
+  commandLine?: string | null;
   riskLevel: "low" | "medium" | "high";
   createdAtMs: number;
 }
@@ -163,6 +180,10 @@ export interface QuestionnaireStep {
 }
 
 export interface PendingQuestionnaire {
+  version?: number;
+  async?: boolean;
+  originTaskId?: string | null;
+  status?: "pending" | "answered" | "dismissed" | "expired";
   requestId: string;
   agentName: string;
   sessionId: string;
@@ -1071,6 +1092,10 @@ export interface MagpieModelInfo {
   displayName: string;
   ownedBy?: string;
   contextWindow: number;
+  maxOutputTokens?: number;
+  modalities?: ModelModality[];
+  isGroup?: boolean;
+  groupMembers?: string[];
   reasoning?: boolean;
   reasoningLevels?: string[];
   pricing?: {
@@ -1118,6 +1143,7 @@ export interface UsageEventRecord {
   estimatedCostUsd: number;
   contextFillTokens: number;
   contextWindowLimit: number;
+  reasoningTokens?: number;
   latencyMs: number;
   estimated?: boolean;
 }
@@ -1200,4 +1226,282 @@ export interface ChatSessionSummary {
   createdAtMs: number;
   updatedAtMs: number;
 }
+
+// ============================================================================
+// V3 Magpie-Native Model & Channel Management + Full Usage Dashboard Contracts
+// ============================================================================
+
+export type ModelProtocolKind =
+  | "openai-responses"
+  | "anthropic-messages"
+  | "openai-chat"
+  | "google-gemini";
+
+export type ProviderAuthMode =
+  | "magpie-bridge"
+  | "env"
+  | "os-vault"
+  | "loopback-none";
+
+export type ProviderPresetId =
+  | "magpie-local"
+  | "openai-responses"
+  | "anthropic"
+  | "openai-compatible"
+  | "google-gemini"
+  | "ollama-local"
+  | "custom";
+
+export type ModelModality = "text" | "image" | "audio" | "video" | "pdf";
+export type ConcreteEffortTier = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+export interface ModelProviderRecord {
+  id: string;
+  name: string;
+  preset: ProviderPresetId;
+  iconKey: string;
+  protocol: ModelProtocolKind;
+  baseUrl: string;
+  endpoints?: {
+    responses?: string | null;
+    anthropic?: string | null;
+    chat?: string | null;
+    gemini?: string | null;
+  };
+  authMode: ProviderAuthMode;
+  apiKeyEnvVar?: string | null;
+  credentialConfigured: boolean;
+  maskedTail?: string | null;
+  enabled: boolean;
+  builtin: boolean;
+  priceRate: number;
+  fallbackRefs: string[];
+  enabledModels: string[];
+  pickedFromCount: number;
+  delistedModels: string[];
+  lastLatencyMs?: number | null;
+  lastTestedAtMs?: number | null;
+  lastTestError?: string | null;
+  sortOrder: number;
+  updatedAtMs: number;
+}
+
+export interface ModelProviderUpsertInput {
+  id?: string;
+  name: string;
+  preset?: ProviderPresetId;
+  iconKey?: string;
+  protocol: ModelProtocolKind;
+  baseUrl: string;
+  endpoints?: ModelProviderRecord["endpoints"];
+  authMode: ProviderAuthMode;
+  apiKeyEnvVar?: string | null;
+  rawApiKey?: string | null;
+  enabled?: boolean;
+  priceRate?: number;
+  fallbackRefs?: string[];
+  enabledModels?: string[];
+  sortOrder?: number;
+}
+
+export interface ModelCapabilityOverride {
+  providerId: string;
+  modelId: string;
+  displayName?: string | null;
+  contextWindow?: number | null;
+  maxOutputTokens?: number | null;
+  modalities?: ModelModality[] | null;
+  reasoning?: boolean | null;
+  supportedEfforts?: ConcreteEffortTier[] | null;
+  note?: string | null;
+  updatedAtMs: number;
+}
+
+export interface ModelCatalogEntry {
+  ref: string;
+  providerId: string;
+  providerName: string;
+  subProvider?: string | null;
+  modelId: string;
+  displayName: string;
+  isGroup: boolean;
+  enabled: boolean;
+  customAdded: boolean;
+  delisted: boolean;
+  protocol: ModelProtocolKind;
+  contextWindow: number;
+  maxOutputTokens: number;
+  modalities: ModelModality[];
+  reasoning: boolean;
+  supportedEfforts: ConcreteEffortTier[];
+  hasOverride: boolean;
+  note?: string | null;
+  quotaPoolId?: string | null;
+  quotaRemainingPercent?: number | null;
+  latencyMs?: number | null;
+}
+
+export type RoutingStrategy = "order" | "smart" | "manual";
+export type SessionAffinityMode = "auto" | "session" | "turn" | "off";
+
+export interface ModelRoutingGroup {
+  id: string;
+  ref: string;
+  name: string;
+  source: "magpie" | "local";
+  members: string[];
+  disabledMembers: string[];
+  routing: RoutingStrategy;
+  manualPick?: string | null;
+  affinity: SessionAffinityMode;
+  sinkOnRateLimit: boolean;
+  defaultEffort: ThinkingEffortPreference;
+  note?: string | null;
+  activeMemberRef?: string | null;
+  failoverCount24h?: number;
+  updatedAtMs: number;
+}
+
+export type AgentModelRole = "primary" | "subtask" | "utility" | "decision";
+
+export interface RoleModelBindings {
+  primary: string;
+  subtask: string;
+  utility: string;
+  decision: string;
+  defaultEffort: ThinkingEffortPreference;
+  updatedAtMs: number;
+}
+
+export interface ModelCatalogSnapshot {
+  magpieStatus: MagpieBridgeStatus;
+  providers: ModelProviderRecord[];
+  models: ModelCatalogEntry[];
+  groups: ModelRoutingGroup[];
+  roleBindings: RoleModelBindings;
+  quotaPools: QuotaPoolSummary[];
+  updatedAtMs: number;
+}
+
+export interface ExtendedUsageWindowAggregate extends UsageWindowAggregate {
+  reasoningTokens: number;
+  decisionTokens: number;
+  cacheHitRatePercent: number;
+}
+
+export interface UsageDailyPoint {
+  dayKey: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+}
+
+export interface UsageProviderBreakdown {
+  providerId: string;
+  providerName: string;
+  totalTokens: number;
+  cacheHitRatePercent: number;
+  sharePercent: number;
+}
+
+export interface UsageSourceBreakdown {
+  sourceKind: UsageSourceKind;
+  label: string;
+  totalTokens: number;
+  turns: number;
+  sharePercent: number;
+}
+
+export interface FullUsageDashboardResponse extends UsageSummaryResponse {
+  windows: {
+    today: ExtendedUsageWindowAggregate;
+    week: ExtendedUsageWindowAggregate;
+    days30: ExtendedUsageWindowAggregate;
+  };
+  dailySeries: UsageDailyPoint[];
+  byProvider: UsageProviderBreakdown[];
+  bySource: UsageSourceBreakdown[];
+}
+
+// ============================================================================
+// Bunny State Machine Alignment Contracts (Wakeup, Steering, Governance, Cron, Memory)
+// ============================================================================
+
+export type TurnWakeReason =
+  | "user"
+  | "user_answer"
+  | "task_report"
+  | "cron"
+  | "self_reminder"
+  | "background_task"
+  | "peer";
+
+export type UserSteeringMode = "preempt" | "next_turn";
+export type SteerOutcome =
+  | "preempted"
+  | "merged"
+  | "waited"
+  | "preempt_failed"
+  | "handed_back"
+  | "turn_ended";
+
+export interface QueuedTurnMessage {
+  messageId: string;
+  clientMsgId: string;
+  sessionId: string;
+  origin: TurnWakeReason;
+  mode: UserSteeringMode;
+  text: string;
+  spaceId: string | null;
+  effort?: ThinkingEffortPreference | null;
+  attachments?: MessageAttachmentRecord[];
+  seq: number;
+  generation: number;
+  claimedBy: string | null;
+  consumedAtMs: number | null;
+  createdAtMs: number;
+}
+
+export interface CronJobRecord {
+  jobId: string;
+  name: string;
+  cronExpression: string | null;
+  runAtMs: number | null;
+  timezone: string;
+  sessionId: string;
+  spaceId: string | null;
+  prompt: string;
+  originChannel: string;
+  enabled: boolean;
+  lastRunAtMs: number | null;
+  nextRunAtMs: number | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface CronRunRecord {
+  runId: string;
+  jobId: string;
+  scheduledForMs: number;
+  startedAtMs: number;
+  finishedAtMs: number | null;
+  status: "running" | "succeeded" | "failed" | "skipped";
+  error: string | null;
+}
+
+export interface MemoryEntryRecord {
+  id: string;
+  scope: "global" | "space" | "session";
+  spaceId: string | null;
+  sessionId: string | null;
+  title: string;
+  content: string;
+  sourceSessionId: string | null;
+  tags: string[];
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
 
