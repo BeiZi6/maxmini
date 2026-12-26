@@ -181,7 +181,9 @@ export function initBunnySchema(db: DatabaseSync): void {
     );
   `);
   inTransaction(db, () => {
+    const migrateArtifacts = !db.prepare('PRAGMA table_info(sunny_artifact_access)').all().some(c => c.name === 'superseded');
     for (const [table, columns] of Object.entries({
+      sunny_artifact_access: ["superseded INTEGER NOT NULL DEFAULT 0"],
       local_runtime_task_spaces: ["archived_at_ms INTEGER", "merged_into TEXT", "revision INTEGER NOT NULL DEFAULT 1", "directory TEXT"],
       local_runtime_working_state_entries: ["metadata_json TEXT NOT NULL DEFAULT '{}'"],
     })) {
@@ -193,6 +195,17 @@ export function initBunnySchema(db: DatabaseSync): void {
     // Old builds accumulated links on moves. Prefer the task's authoritative space;
     // for sessions without a task keep the newest link, deterministically.
     db.exec(`
+      -- Older hosts demoted replaced files to evidence without retaining a replacement ID.
+      -- A later same-name delivery in the same scope closes the earlier record on upgrade.
+      CREATE INDEX IF NOT EXISTS sunny_artifact_scope ON local_runtime_artifact_library(session_id,space_id,name,role);
+      INSERT INTO sunny_artifact_access(artifact_id,revoked_at_ms,superseded)
+        SELECT old.id,unixepoch()*1000,1 FROM local_runtime_artifact_library old
+        WHERE old.role='evidence' AND EXISTS (SELECT 1 FROM local_runtime_artifact_library cur
+          WHERE cur.session_id=old.session_id AND cur.space_id IS old.space_id AND cur.name=old.name
+          AND cur.role='deliverable' AND cur.rowid>old.rowid)
+        AND NOT EXISTS (SELECT 1 FROM sunny_artifact_access a WHERE a.artifact_id=old.id AND a.superseded=1)
+        AND ${migrateArtifacts ? 1 : 0}
+        ON CONFLICT(artifact_id) DO UPDATE SET superseded=1,revoked_at_ms=COALESCE(revoked_at_ms,excluded.revoked_at_ms),revision=revision+1;
       DELETE FROM local_runtime_task_space_sessions AS l WHERE EXISTS (
         SELECT 1 FROM local_runtime_assignment_tasks t WHERE t.session_id=l.session_id AND t.space_id IS NOT l.space_id
       );

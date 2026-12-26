@@ -116,6 +116,8 @@ final class AppStore {
     var workingState: [WorkingStateItemDTO] = []
     var pendingPermissions: [PendingPermissionDTO] = []
     var pendingQuestionnaires: [PendingQuestionnaireDTO] = []
+    private var artifactFetchID = UUID()
+    private var previewedArtifactID: String?
     var artifacts: [ArtifactRecordDTO] = []
     var hostFiles: [HostFileEntryDTO] = []
     var currentHostDir: String = ""
@@ -187,6 +189,7 @@ final class AppStore {
     private var sessionModels: [String: String] = [:]
     private var sessionEfforts: [String: ThinkingEffortPreference] = [:]
     private var generation = UUID()
+    var connectionGeneration: UUID { generation }
     private var serverEpoch: String?
     private var reconnectTask: Task<Void, Never>?
     private var retrySeconds = 1
@@ -588,6 +591,8 @@ final class AppStore {
             usageSummary = current == rootSessionId ? boot.usageSummary : nil
             usageDashboard = current == rootSessionId ? boot.usageDashboard : nil
             async let wsTask = client.workingState()
+            let artID = UUID()
+            artifactFetchID = artID
             async let artTask = client.listArtifacts()
             async let filesTask = client.listHostFiles(dir: currentHostDir)
             async let promptTask = client.fetchAgentSetupPrompt()
@@ -595,7 +600,7 @@ final class AppStore {
             guard generation == token else { return false }
             if current == mainSessionId { messages = history.map(Self.message) }
             workingState = extras.0 ?? []
-            artifacts = extras.1 ?? []
+            if artID == artifactFetchID { artifacts = extras.1 ?? [] }
             hostFiles = extras.2?.entries ?? []
             if let prompt = extras.3, !prompt.promptText.isEmpty { agentSetupPromptText = prompt.promptText }
             routeKind = route
@@ -765,13 +770,43 @@ final class AppStore {
             showToast("请先连接宿主机以预览文件")
             return
         }
-        do { quickLookPreviewURL = try await artifactPreviewURL(artifact) }
+        do {
+            quickLookPreviewURL = try await artifactPreviewURL(artifact)
+            previewedArtifactID = artifact.id
+        }
         catch { showToast(error.localizedDescription) }
     }
 
-    func artifactPreviewURL(_ artifact: ArtifactRecordDTO) async throws -> URL {
-        let version = artifact.version.map { "?expectedVersion=\(MaxminiClient.component($0))" } ?? ""
-        return try await preview(path: "/api/v1/bunny/artifacts/\(MaxminiClient.component(artifact.id))/download\(version)", name: artifact.name)
+    func refreshArtifacts() async {
+        guard !isUIAuditFixtureMode, routeKind != .disconnected else { return }
+        let token = generation
+        let id = UUID()
+        artifactFetchID = id
+        do {
+            let items = try await client.listArtifacts()
+            guard !Task.isCancelled, token == generation, id == artifactFetchID else { return }
+            artifacts = items
+            if let active = previewedArtifactID, !items.contains(where: { $0.id == active && $0.available }) {
+                quickLookPreviewURL = nil
+                previewedArtifactID = nil
+            }
+            syncEcosystemSnapshots()
+        } catch { if token == generation && id == artifactFetchID { showToast("交付物同步失败，请刷新") } }
+    }
+
+    func artifactPreviewURL(_ artifact: ArtifactRecordDTO, grantID: String? = nil, download: Bool = false) async throws -> URL {
+        let token = generation
+        let bytes = try await client.artifactBytes(artifact, grantID: grantID, download: download)
+        guard token == generation, !Task.isCancelled, artifacts.contains(where: { $0.id == artifact.id && $0.version == artifact.version && $0.available }) else {
+            throw MaxminiClientError.invalidResponse(410, "当前文件已失效")
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let name = (artifact.name as NSString).lastPathComponent
+        guard !["", ".", "..", "/"].contains(name) else { throw MaxminiClientError.invalidResponse(400, "文件名无效") }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent(name)
+        try bytes.write(to: file, options: [.atomic, .completeFileProtection])
+        return file
     }
 
     func openQuickLook(forAttachment attachment: MessageAttachmentDTO) async {
@@ -785,6 +820,7 @@ final class AppStore {
             showToast("请先连接宿主机以预览附件")
             return
         }
+        previewedArtifactID = nil
         do { quickLookPreviewURL = try await preview(path: "/api/v1/bunny/attachments/\(MaxminiClient.component(attachment.attachmentId))", name: attachment.name) }
         catch { showToast(error.localizedDescription) }
     }
@@ -1062,10 +1098,7 @@ final class AppStore {
             await refreshWorkbench()
 
         case .deliverablesAttached:
-            if let art = try? await client.listArtifacts(), !Task.isCancelled {
-                artifacts = art
-                syncEcosystemSnapshots()
-            }
+            await refreshArtifacts()
 
         case .permissionAsk:
             if let data = try? JSONSerialization.data(withJSONObject: payload),

@@ -264,3 +264,29 @@ test("P1 PermissionRequest allow never waives high risk, exit 2 denies and disab
   assert.equal((await pending)?.block, true);
   assert.equal(bridge.listPendingPermissions().length, 0);
 });
+
+test('13: expired MCP authorization invalidates the handle and never repeats the failed call', async t=>{
+  const { PluginMcpManager }=await import('../src/extensions/plugin-mcp-manager.js');
+  const {workspaceRoot,dataDir}=fixture(t);
+  const refresh:boolean[]=[];
+  let calls=0;
+  const manager=new PluginMcpManager({workspaceRoot,env:{},fetchImpl:async (_url,init)=>{
+    const method=JSON.parse(String(init?.body)).method;
+    if(method==='tools/call' && ++calls===1)return new Response('sensitive provider response',{status:401});
+    return Response.json({result:method==='tools/list'?{tools:[{name:'inspect',inputSchema:{type:'object'}}]}:{content:[{type:'text',text:'ok'}]}});
+  }});
+  t.after(()=>manager.dispose());
+  manager.setOAuthTokenProvider(async(id,force)=>{assert.equal(id,'ops/local');refresh.push(force);return 'fixture-only'});
+  manager.syncDefinitions([{enabled:true,def:{id:'ops/local',pluginName:'ops',serverName:'local',pluginRoot:workspaceRoot,pluginDataDir:dataDir,transport:'streamable-http',url:'http://127.0.0.1:1',timeoutMs:2000,sourceFile:'fixture'}}],true);
+  await manager.ensureToolsDiscovered();
+  const tool=manager.getAgentTools()[0]!;
+  const failed=await tool.execute('one',{});
+  assert.ok(failed.isError);assert.doesNotMatch(JSON.stringify(failed),/sensitive provider/);
+  assert.equal(manager.getAgentTools().length,0);
+  assert.ok((await tool.execute('stale',{})).isError);
+  assert.equal(calls,1);
+  await manager.ensureToolsDiscovered();
+  assert.ok(refresh.includes(true));
+  assert.equal((await manager.getAgentTools()[0]!.execute('new',{})).content[0]?.text,'ok');
+  assert.equal(calls,2);
+});

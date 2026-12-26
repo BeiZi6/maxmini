@@ -16,7 +16,7 @@ func (a *App) CaptureAuditPages(dir string) error {
 		return errors.New("audit mode required")
 	}
 	var baseline *hostclient.SpaceCard
-	for _, page := range []string{"chat", "picker", "approval", "questionnaire", "workbench", "task", "review", "conclude", "retry", "governance", "settings", "models", "usage", "usage-light", "pairing", "assist", "update"} {
+	for _, page := range []string{"chat", "picker", "approval", "questionnaire", "artifacts", "preview", "memory", "workbench", "task", "review", "conclude", "retry", "governance", "settings", "models", "usage", "usage-light", "pairing", "assist", "update"} {
 		ready := make(chan struct{})
 		a.runOnUI(func() {
 			if baseline == nil {
@@ -59,14 +59,29 @@ func (a *App) auditPage(page string) {
 	case "questionnaire":
 		a.addQuestion(hostclient.QuestionnaireRequest{RequestID: "audit-question", SessionID: a.activeSessionID, SpaceID: sp.SpaceID, Title: "确认验收范围", Steps: []hostclient.QuestionnaireStep{
 			{ID: "theme", Question: "先检查哪种外观？", Options: []hostclient.QuestionnaireOption{{ID: "dark", Label: "深色", Recommended: true}, {ID: "light", Label: "浅色"}}},
+			{ID: "comment", Question: "有需要重点复核的细节吗？", SelectionMode: "single"},
 			{ID: "views", Question: "需要检查哪些页面？（可多选）", SelectionMode: "multiple", Options: []hostclient.QuestionnaireOption{{ID: "chat", Label: "会话"}, {ID: "usage", Label: "用量"}}},
 		}})
+	case "memory":
+		a.OpenSettings(TabMemory)
+		a.memory = memoryPanel{data: &hostclient.MemorySnapshot{Enabled: true, Revision: 3, Pending: []hostclient.MemoryItem{{ID: "pending", Scope: "space", SpaceID: sp.SpaceID, SourceSessionID: a.activeSessionID, Title: "验收流程", Content: "发布前先复核原生窗口。"}}, Approved: []hostclient.MemoryItem{{ID: "saved", Scope: "session", SessionID: a.activeSessionID, SourceSessionID: a.activeSessionID, Title: "输出偏好", Content: "优先给出可复现的步骤和测试结果。"}}}}
+	case "preview":
+		a.auditPage("artifacts")
+		a.detail.files[0].ReadVersion = a.detail.files[0].Version
+		a.detail.filePreview = makePreview(a.detail.files[0], []byte("验收清单\n\n确认版本与来源，核对授权有效期。"))
+	case "artifacts":
+		a.detail = &workspaceDetail{library: true, space: hostclient.SpaceCard{Name: "交付物与证据"}, files: []hostclient.Artifact{
+			{ID: "new", Name: "交付验收清单.md", Role: "deliverable", Version: "ac402cab1111eddf", Size: 1256, GrantState: "active", Grants: []hostclient.ArtifactGrant{{ID: "audit-link", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}}},
+			{ID: "image", Name: "深色界面截图.png", Role: "evidence", Version: "58eabdbc90c0e3f2", Size: 48129, GrantState: "revoked"},
+			{ID: "old", Name: "交付验收清单.md", Role: "evidence", Version: "34197c8613a436cb", Size: 1001, Superseded: true, Revoked: true},
+			{ID: "withdrawn", Name: "草稿.pdf", Role: "deliverable", Version: "f177cfbac48486af", Size: 4217, Revoked: true},
+		}}
 	case "governance":
 		rev := int64(3)
 		a.spaces = []hostclient.SpaceRecord{{ID: sp.SpaceID, Name: sp.Name, Revision: &rev}}
 		a.detail = &workspaceDetail{space: sp, tasks: append(append([]hostclient.TaskNode{}, sp.ActiveTasks...), sp.EndedTasks...), operation: "archive", preview: &hostclient.GovernanceResult{Preview: true, SourceRevision: &rev, Impact: &hostclient.GovernanceImpact{Active: []string{"active"}, SessionIDs: []string{"active", "ended"}, Artifacts: []string{"checklist"}}}}
 	case "workbench", "task", "review", "conclude", "retry":
-		a.detail = &workspaceDetail{space: sp, tasks: append(append([]hostclient.TaskNode{}, sp.ActiveTasks...), sp.EndedTasks...), reason: "supplement", brief: hostclient.Brief{SpaceID: sp.SpaceID, Content: "核对会话、模型设置与用量页。\n\n验收要求：对照深色和浅色外观，逐页检查 Windows 原生窗口。"}, files: []hostclient.Artifact{{Name: "界面验收清单.md", Size: 1256, Role: "deliverable", SessionID: sp.ActiveTasks[0].SessionID}}}
+		a.detail = &workspaceDetail{space: sp, tasks: append(append([]hostclient.TaskNode{}, sp.ActiveTasks...), sp.EndedTasks...), reason: "supplement", brief: hostclient.Brief{SpaceID: sp.SpaceID, Content: "核对会话、模型设置与用量页。\n\n验收要求：对照深色和浅色外观，逐页检查 Windows 原生窗口。"}, files: []hostclient.Artifact{{ID: "audit", Version: "ac402cab1111eddf", Name: "界面验收清单.md", Size: 1256, Role: "deliverable", SessionID: sp.ActiveTasks[0].SessionID}}}
 		if page != "workbench" {
 			a.detail.selected = sp.ActiveTasks[0].SessionID
 			if page != "task" {

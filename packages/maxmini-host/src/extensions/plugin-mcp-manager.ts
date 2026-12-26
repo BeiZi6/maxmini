@@ -54,7 +54,7 @@ export class PluginMcpManager {
   private readonly fetchImpl?: typeof fetch;
   private globalEnabled = true;
   private oauthTokenProvider?: (serverId: string, forceRefresh: boolean) => Promise<string | null>;
-  private dynamicTokens = new Map<string, string>();
+  private readonly refreshRequired = new Set<string>();
 
   constructor(options: { workspaceRoot: string; env?: Record<string, string | undefined>; fetchImpl?: typeof fetch }) {
     this.workspaceRoot = options.workspaceRoot;
@@ -75,6 +75,7 @@ export class PluginMcpManager {
       if (!nextIds.has(id)) {
         st.client?.dispose();
         this.states.delete(id);
+        this.refreshRequired.delete(id);
       }
     }
 
@@ -127,13 +128,27 @@ export class PluginMcpManager {
       cwd: def.pluginRoot,
       env: expandedEnv,
       url: def.url ? expandPluginPlaceholders(def.url, vars) : undefined,
-      headers: (() => {
-        const tok = this.dynamicTokens.get(def.id);
-        if (!tok) return expandedHeaders;
-        return { ...(expandedHeaders ?? {}), Authorization: `Bearer ${tok}` };
-      })(),
+      headers: expandedHeaders,
       timeoutMs: def.timeoutMs,
-      fetchImpl: this.fetchImpl,
+      fetchImpl: async (url, init) => {
+        const headers = new Headers(init?.headers);
+        const provider = this.oauthTokenProvider;
+        if (provider) {
+          const refresh = this.refreshRequired.has(def.id);
+          const token = await provider(def.id, refresh).catch(() => { throw new Error('MCP authorization unavailable'); });
+          if (refresh && !token) throw new Error('MCP reauthorization required');
+          if (token) headers.set('Authorization', `Bearer ${token}`);
+        }
+        init?.signal?.throwIfAborted();
+        const current = this.states.get(def.id);
+        if (current?.def !== def || !current.enabled) throw new Error('MCP server disabled');
+        const res = await (this.fetchImpl ?? fetch)(url, {...init, headers, redirect:'error'});
+        if (this.states.get(def.id) === current) {
+          if (res.status === 401 || res.status === 403) this.refreshRequired.add(def.id);
+          else if (res.ok) this.refreshRequired.delete(def.id);
+        }
+        return res;
+      },
     });
   }
 

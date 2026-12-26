@@ -125,6 +125,7 @@ interface LoadedPluginRecord {
 }
 
 export interface ExtensionRegistryOptions {
+  mcpOAuthTokenProvider?: (serverId: string, forceRefresh: boolean) => Promise<string | null>;
   hostStore?: MaxminiHostStore;
   dataDir: string;
   workspaceRoot: string;
@@ -351,6 +352,7 @@ export class ExtensionRegistry {
       env: options.env,
       fetchImpl: options.fetchImpl,
     });
+    if (options.mcpOAuthTokenProvider) this.mcpManager.setOAuthTokenProvider(options.mcpOAuthTokenProvider);
     this.hookRunner = new PluginHookRunner({
       minimaxHomeDir: this.minimaxHomeDir,
       env: options.env,

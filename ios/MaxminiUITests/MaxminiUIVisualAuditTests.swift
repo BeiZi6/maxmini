@@ -155,6 +155,24 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
         capture("15-model-picker-sheet-dark")
     }
 
+    func test07_ReviewedMemoryAndArtifactActions() {
+        let files = launchAuditApp(extraArgs: ["--ui-audit-tab", "workspace"])
+        XCTAssertTrue(files.staticTexts["ac402cab1111eddf"].waitForExistence(timeout: 8))
+        for label in ["预览", "下载", "按授权取件", "撤销授权"] { XCTAssertTrue(files.buttons[label].exists) }
+        files.buttons["撤销授权"].tap()
+        XCTAssertTrue(files.buttons["确认"].waitForExistence(timeout: 4))
+        capture("16-artifact-revoke-confirmation")
+        files.terminate()
+        let settings = launchAuditApp(extraArgs: ["--ui-audit-open-settings"])
+        let row = settings.buttons["settings.row.memory"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        if !row.isHittable { settings.swipeUp() }
+        row.tap()
+        XCTAssertTrue(settings.switches["memory.toggle"].waitForExistence(timeout: 8))
+        XCTAssertTrue(settings.buttons["允许写入"].exists)
+        capture("17-memory-review")
+    }
+
     func test06_WorkspaceAndRemoteDesktop() {
         let appWs = launchAuditApp(extraArgs: ["--ui-audit-tab", "workspace", "--ui-audit-appearance", "dark"])
         XCTAssertTrue(appWs.navigationBars["空间"].waitForExistence(timeout: 8))

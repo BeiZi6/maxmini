@@ -37,6 +37,12 @@
         "POST /api/v1/bunny/questionnaires/:requestId/dismiss",
         "GET /api/v1/bunny/artifacts",
         "GET /api/v1/bunny/artifacts/:id/content",
+        "GET /api/v1/bunny/artifacts/:id/download",
+        "GET /api/v1/bunny/artifact-links/:grantId",
+        "POST /api/v1/bunny/artifacts/:id/grant",
+        "POST /api/v1/bunny/artifacts/:id/revoke-link",
+        "POST /api/v1/bunny/artifacts/:id/revoke",
+        "POST /api/v1/bunny/artifacts/:id/read",
         "GET /api/v1/host/routes",
         "GET /api/v1/host/files",
         "POST /api/v1/host/terminal/sessions",
@@ -105,11 +111,22 @@
           ]
         },
         {
+          "feature": "User-reviewed long-term memory",
+          "iosScreen": "SunnyMemoryView",
+          "endpoints": ["GET /api/v1/bunny/memory", "POST /api/v1/bunny/memory", "GET /api/v1/bunny/memory/review", "POST /api/v1/bunny/memory/review"]
+        },
+        {
           "feature": "Deliverables, Workspace Files, Git AI & Memory Extract",
           "iosScreen": "WorkspaceHubView",
           "endpoints": [
             "GET /api/v1/bunny/artifacts",
             "GET /api/v1/bunny/artifacts/:id/content",
+            "GET /api/v1/bunny/artifacts/:id/download",
+            "GET /api/v1/bunny/artifact-links/:grantId",
+            "POST /api/v1/bunny/artifacts/:id/grant",
+            "POST /api/v1/bunny/artifacts/:id/revoke-link",
+            "POST /api/v1/bunny/artifacts/:id/revoke",
+            "POST /api/v1/bunny/artifacts/:id/read",
             "GET /api/v1/host/files",
             "POST /api/v1/utility/git-commit",
             "POST /api/v1/utility/slug",

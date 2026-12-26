@@ -197,9 +197,9 @@ test("17 HTTP: preview and download share scope, version, role, revocation and r
   fs.writeFileSync(file,"first");
   const register = (p:string) => bridge.recordArtifact({sessionId:bridge.mainSessionId, spaceId:null, turnId:"one", name:"审阅.txt", path:p, mimeType:"text/plain", role:"deliverable",size:5, deliveredAtMs:Date.now()});
   const outside = register(path.join(dir,"..","outside.txt"));
-  const a = register(file);
   const get = (id:string,action:string,body?:object) => fetch(`${origin}/api/v1/bunny/artifacts/${id}/${action}`,body ? {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)} : {});
   for (const suffix of ["content","download"]) assert.equal((await get(outside.id,suffix)).status,403);
+  const a = register(file);
   const first = await get(a.id,"content");
   assert.equal(first.status,200);
   const version = first.headers.get("x-artifact-version");
@@ -216,7 +216,7 @@ test("17 HTTP: preview and download share scope, version, role, revocation and r
   const c = bridge.captureArtifact({ ...b, name:"snapshot.txt" });
   fs.writeFileSync(file,"third");
   const d = bridge.captureArtifact({ ...b, name:"snapshot.txt" });
-  assert.equal(await (await get(c.id,"content")).text(),"second");
+  assert.equal((await get(c.id,"content")).status,410);
   assert.equal(await (await get(d.id,"download")).text(),"third");
   assert.equal(bridge.getArtifact(c.id)?.role,"evidence");
   const grantBytes = await get(d.id,'content');
@@ -225,7 +225,8 @@ test("17 HTTP: preview and download share scope, version, role, revocation and r
   assert.equal((await get(d.id,'grant',{...scope,version:'old'})).status,409);
   const grant = await (await get(d.id,'grant',scope)).json() as {id:string;path:string};
   assert.equal(await (await fetch(origin+grant.path)).text(),'third');
-  assert.equal((await get(c.id,'revoke-link',{...scope,grantId:grant.id})).status,404);
+  assert.equal((await get(c.id,'revoke-link',{...scope,grantId:grant.id})).status,409);
+  assert.equal((await get(c.id,'revoke-link',{...scope,version:c.version,grantId:grant.id})).status,404);
   assert.equal((await get(d.id,'revoke-link',{...scope,grantId:grant.id})).status,200);
   assert.equal((await fetch(origin+grant.path)).status,410);
   assert.equal((await get(d.id,'content')).status,200);
@@ -278,4 +279,151 @@ test('09 HTTP: original report is retried only after six attempts; concurrent re
   assert.equal(orch.sweepReports(item=>item.reportId===body.reportId && item.originChannel==='IM:offline').delivered,1);
   await request(path,body,409);
   assert.equal(runs,1);
+});
+
+test('17: separate clients see grant, replacement tombstone, expiry and irreversible withdrawal', async t => {
+  const {bridge,dir,origin,request} = await fixture(t,true);
+  const sessionId = bridge.mainSessionId;
+  const file = path.join(dir,'v.txt');
+  const make = (text:string,role:'deliverable'|'evidence'='deliverable') => {
+    fs.writeFileSync(file,text);
+    return bridge.captureArtifact({sessionId,spaceId:null,turnId:'t',name:'v.txt',path:file,mimeType:'text/plain',role,size:text.length,deliveredAtMs:Date.now()});
+  };
+  const row = async (id:string) => ((await request('artifacts?includeRevoked=1')).artifacts as Array<{id:string;version:string;revoked:boolean;superseded:boolean;grantState:string;grants:Array<{id:string}>}>).find(x=>x.id===id)!;
+  const download = (route:string) => fetch(origin+'/api/v1/bunny/'+route);
+  const a=make('one'), scope={sessionId,version:(await row(a.id)).version};
+  assert.match(scope.version,/^[a-f0-9]{16}$/);
+  const first=await request(`artifacts/${a.id}/grant`,scope,201);
+  assert.equal((await row(a.id)).grants[0]?.id,first.id);
+  assert.equal((await row(a.id)).grantState,'active');
+  const evidence=make('reference','evidence');
+  assert.equal(await (await download(`artifacts/${evidence.id}/content`)).text(),'reference');
+  const b=make('two');
+  const old=await row(a.id);
+  assert.ok(old.revoked && old.superseded);
+  assert.equal((await fetch(origin+first.path)).status,410);
+  for (const action of ['content','download','download?expectedVersion='+scope.version]) assert.equal((await download(`artifacts/${a.id}/${action}`)).status,410);
+  await request(`artifacts/${a.id}/grant`,scope,409);
+  await request(`artifacts/${b.id}/revoke`,scope,409);
+  const fresh={sessionId,version:(await row(b.id)).version};
+  const expired=await request(`artifacts/${b.id}/grant`,{...fresh,ttlMs:1},201);
+  await new Promise(resolve=>setTimeout(resolve,12));
+  assert.equal((await fetch(origin+expired.path)).status,410);
+  assert.equal((await row(b.id)).grantState,'expired');
+  const active=await request(`artifacts/${b.id}/grant`,fresh,201);
+  await request(`artifacts/${b.id}/revoke-link`,{...fresh,grantId:active.id});
+  assert.equal((await row(b.id)).grantState,'revoked');
+  assert.equal((await fetch(origin+active.path)).status,410);
+  assert.equal(await (await download(`artifacts/${b.id}/download?expectedVersion=${fresh.version}`)).text(),'two');
+  await request(`artifacts/${b.id}/revoke`,fresh);
+  assert.equal((await row(b.id)).revoked,true);
+  assert.equal((await download(`artifacts/${b.id}/download`)).status,410);
+  assert.deepEqual(((await request('artifacts')).artifacts as {id:string}[]).map(a=>a.id),[evidence.id]);
+});
+
+test('02/03: independent clients race on high risk scopes and edited three-step answers', async t => {
+  const {bridge,origin,request}=await fixture(t,true);
+  const owner={sessionId:bridge.mainSessionId,spaceId:null,version:1};
+  const post=(route:string,data:object)=>fetch(`${origin}/api/v1/bunny/${route}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)});
+  for (const [id,riskLevel] of [['a','low'],['b','low'],['c','high']] as const) bridge.askPermission({...owner,requestId:id,toolName:'write_file',summary:'review',canonicalScope:'same-name',fingerprint:id,riskLevel});
+  const decision={...owner,requestIds:['a','b'],decision:'allowAlways'};
+  await request('permissions/reply',decision,409);
+  await request('permissions/reply',{...decision,requestIds:['c']},409);
+  await request('permissions/reply',{...decision,requestIds:['a']});
+  assert.deepEqual(bridge.listPendingPermissions().map(p=>p.requestId),['b','c']);
+  const decisions=await Promise.all(['allowOnce','deny'].map(decision=>post('permissions/reply',{...owner,requestIds:['c'],decision})));
+  assert.deepEqual(decisions.map(x=>x.status).sort(),[200,409]);
+  const options=[{id:'a',label:'A'},{id:'b',label:'B'}];
+  bridge.askQuestionnaire({...owner,requestId:'multi',title:'Choices',agentName:'test',steps:[
+    {id:'one',question:'1',options,selectionMode:'single'}, {id:'many',question:'2',options,selectionMode:'multiple'},
+    {id:'note',question:'3',options:[],selectionMode:'single',allowFreeText:true}]});
+  const route='questionnaires/multi/reply';
+  const draft=[{stepId:'one',selectedOptionIds:['a']},{stepId:'many',selectedOptionIds:['a','b']}];
+  await request(route,{...owner,answers:draft},400);
+  draft[0]!.selectedOptionIds=['b'];
+  const answers=[...draft,{stepId:'note',selectedOptionIds:[],freeText:'  edited  '}];
+  const variants=[answers,[{stepId:'one',selectedOptionIds:['a']},...answers.slice(1)]];
+  const replies=await Promise.all(variants.map(answers=>post(route,{...owner,answers})));
+  assert.deepEqual(replies.map(r=>r.status).sort(),[200,409]);
+  const winner=variants[replies.findIndex(r=>r.ok)]!;
+  assert.equal((await request(route,{...owner,answers:winner})).alreadyAnswered,true);
+  assert.equal(bridge.getQuestionnaireAnswer('multi')!.answers[2]?.freeText,'edited');
+  assert.equal(bridge.bunnyDb.prepare("SELECT count(*) AS n FROM local_runtime_assignment_task_events WHERE event_type='user_answer'").get()?.n,1);
+});
+
+test('17: JSON relay parts validate version and link on every read, including after revoke', async t=>{
+  const {bridge,dir,request,origin}=await fixture(t,true);
+  const file=path.join(dir,'binary');
+  const bytes=Buffer.alloc(220000,0xff);
+  fs.writeFileSync(file,bytes);
+  const sessionId=bridge.mainSessionId;
+  const a=bridge.captureArtifact({sessionId,spaceId:null,name:'photo.bin',path:file,role:'deliverable',size:bytes.length,mimeType:'application/octet-stream',deliveredAtMs:2});
+  const grant=await request(`artifacts/${a.id}/grant`,{sessionId,version:a.version},201);
+  const url=`${origin}${grant.path}?format=chunk&expectedVersion=${a.version}&offset=`;
+  const first=await (await fetch(url+'0')).json() as {data:string;id:string;total:number};
+  assert.equal(first.total,bytes.length);
+  assert.equal(first.id,a.id);
+  const part=Buffer.from(first.data,'base64');
+  assert.ok(part.length<bytes.length && part.length>0);
+  const second=await (await fetch(url+part.length)).json() as {data:string};
+  assert.deepEqual(Buffer.concat([part,Buffer.from(second.data,'base64')]),bytes);
+  await request(`artifacts/${a.id}/revoke-link`,{sessionId,version:a.version,grantId:grant.id});
+  assert.equal((await fetch(url+part.length)).status,410);
+  await request(`artifacts/${a.id}/download?format=chunk&expectedVersion=old&offset=0`,undefined,409);
+  await request(`artifacts/${a.id}/download?format=chunk&expectedVersion=${a.version}&offset=-1`,undefined,400);
+});
+
+test('18: scoped memory does not leak across sibling sessions or spaces', (t) => {
+  const base = path.resolve('.tmp');
+  fs.mkdirSync(base, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(base, 'memory-scope-'));
+  const store = new MaxminiHostStore(dir);
+  t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  for (const [id, scope, spaceId, sessionId] of [['g','global',null,null],['s','space','x',null],['a','session','x','one'],['b','session','x','two'],['c','session',null,'main']] as const) {
+    store.upsertMemoryEntry({id, scope, spaceId, sessionId, title:id, content:'needle', tags:[], sourceSessionId:sessionId, createdAtMs:1, updatedAtMs:1});
+  }
+  const ids = (space?:string, session?:string) => store.searchMemoryEntries('needle', space, session).map(x=>x.id).sort();
+  assert.deepEqual(ids(), ['g']);
+  assert.deepEqual(ids('x'), ['g','s']);
+  assert.deepEqual(ids('x','one'), ['a','g','s']);
+  assert.deepEqual(ids('x','two'), ['b','g','s']);
+  assert.deepEqual(ids('y','one'), ['g']);
+  assert.deepEqual(ids(undefined,'main'), ['c','g']);
+});
+
+test('18: review is durable, explicit, scoped, single-winner and reversible while disabled', async t => {
+  const {request,bridge} = await fixture(t,true);
+  const sessionId = bridge.mainSessionId;
+  const p = await request('memory',{sessionId,content:'private note',id:'overwritten'},201);
+  assert.notEqual(p.id,'overwritten');
+  const view = await request('memory/review');
+  assert.equal((view.pending as any[])[0].sourceSessionId,sessionId);
+  assert.deepEqual((await request('memory?sessionId='+sessionId)).entries,[]);
+  const approve = {action:'approve',id:p.id,baseRevision:view.revision};
+  const saved = await request('memory/review',approve);
+  await request('memory/review',{...approve,action:'reject'},409);
+  assert.deepEqual((await request('memory')).entries,[]);
+  assert.equal(((await request('memory?sessionId='+sessionId)).entries as any[]).length,1);
+  const off = await request('memory/review',{action:'disable',baseRevision:saved.revision});
+  assert.deepEqual((await request('memory?sessionId='+sessionId)).entries,[]);
+  await request('memory',{content:'denied'},403);
+  const removed = await request('memory/review',{action:'revoke',id:p.id,baseRevision:off.revision});
+  await request('memory/review',{action:'enable',baseRevision:removed.revision});
+  assert.deepEqual((await request('memory?sessionId='+sessionId)).entries,[]);
+  await request('memory',{scope:'space',content:'bad'},400);
+});
+
+test('18: restart preserves pending review and disabled policy without publishing a rejected proposal', t => {
+  const dir = fs.mkdtempSync(path.join(path.resolve('.tmp'),'review-'));
+  let store = new MaxminiHostStore(dir);
+  t.after(()=>{store.close();fs.rmSync(dir,{recursive:true,force:true});});
+  store.proposeMemory({id:'m',scope:'global',sessionId:null,spaceId:null,title:'review',content:'note',tags:[],sourceSessionId:'origin',createdAtMs:1,updatedAtMs:1});
+  assert.ok(store.reviewMemory('disable','',1));
+  store.close(); store = new MaxminiHostStore(dir);
+  assert.equal(store.memoryReview().pending[0]?.sourceSessionId,'origin');
+  assert.equal(store.memoryReview().enabled,false);
+  assert.equal(store.reviewMemory('approve','m',2),false);
+  assert.ok(store.reviewMemory('reject','m',2));
+  assert.ok(store.reviewMemory('enable','',3));
+  assert.deepEqual(store.searchMemoryEntries('note'),[]);
 });

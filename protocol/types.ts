@@ -96,6 +96,13 @@ export interface ArtifactRecord {
   mimeType: string;
   size: number;
   deliveredAtMs: number;
+  version?: string | null;
+  revision?: number;
+  readVersion?: string | null;
+  revoked?: boolean;
+  superseded?: boolean;
+  grantState?: "none" | "active" | "revoked" | "expired";
+  grants?: { id: string; expiresAtMs: number }[];
 }
 
 export interface ActiveTaskNode {
@@ -150,6 +157,7 @@ export interface WorkbenchSnapshot {
 }
 
 export interface PendingPermissionRequest {
+  originTaskId?: string | null;
   turnId?: string | null;
   toolCallId?: string | null;
   allowAlwaysSupported?: boolean;
@@ -178,6 +186,7 @@ export interface QuestionnaireOption {
 }
 
 export interface QuestionnaireStep {
+  allowFreeText?: boolean;
   id: string;
   question: string;
   selectionMode: "single" | "multiple";
@@ -1497,6 +1506,18 @@ export interface CronRunRecord {
   finishedAtMs: number | null;
   status: "running" | "succeeded" | "failed" | "skipped";
   error: string | null;
+}
+
+export interface MemoryReviewSnapshot {
+  enabled: boolean;
+  revision: number;
+  pending: MemoryEntryRecord[];
+  approved: Omit<MemoryEntryRecord, 'tags'>[];
+}
+export interface MemoryReviewRequest {
+  action: 'enable' | 'disable' | 'approve' | 'reject' | 'revoke';
+  id?: string;
+  baseRevision: number;
 }
 
 export interface MemoryEntryRecord {

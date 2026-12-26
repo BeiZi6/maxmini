@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -212,4 +213,68 @@ test("15: compaction replay, provenance, rollback, expiry and tiered budget", t 
   assert.ok(a.renderGlobalConstraintExcerpt().join("").includes("keep"));
   now += 7 * 86400000;
   assert.equal(a.listRecentlyClosedWorkingState().length, 0);
+});
+
+// The child kills itself inside the production transaction callback. No JS finally/close can run.
+for (const phase of ['after-stage','after-commit'] as const) test(`16 SIGKILL: all five operations ${phase}`, {timeout:20000}, t => {
+  for (const opKind of ['archive','restore','merge','migrate','split'] as const) {
+    const {dir,open,close}=fixture(t);
+    const a=open();
+    const src=a.createSpace({name:'source'}).id;
+    const target=opKind==='split'?'split-new':opKind==='archive'||opKind==='restore'?null:a.createSpace({name:'target'}).id;
+    a.upsertAssignment({sessionId:'s',title:'history',spaceId:src,state:'completed'});
+    const file=path.join(dir,'check.txt');
+    fs.writeFileSync(file,'kept');
+    const art=a.captureArtifact({sessionId:'s',spaceId:src,name:'check.txt',path:file,role:'deliverable',mimeType:'text/plain',size:4,deliveredAtMs:1});
+    if(opKind==='restore')assert.ok(a.governSpace({operationId:'before',sourceSpaceId:src,opKind:'archive'}).ok);
+    const input={operationId:'kill',opKind,sourceSpaceId:src,targetSpaceId:target,...(opKind==='split'?{sessionIds:['s']}:{})};
+    close(a);
+    const code=`import {LocalBunnyRuntimeBridge} from ${JSON.stringify(new URL('../src/runtime-bridge.js',import.meta.url).href)};
+      import fs from 'node:fs';
+      const bridge=new LocalBunnyRuntimeBridge({bunnyDataDir:process.cwd(),governanceFault:phase=>{
+        if(phase===${JSON.stringify(phase)}) {fs.writeFileSync('killed',phase);process.kill(process.pid,'SIGKILL');}
+      }});
+      bridge.governSpace(${JSON.stringify(input)});`;
+    const result=spawnSync(process.execPath,['--input-type=module','-e',code],{cwd:dir,encoding:'utf8',timeout:5000,windowsHide:true});
+    assert.ifError(result.error);
+    assert.notEqual(result.status,0,`${opKind}: ${result.stderr}`);
+    assert.ok(fs.existsSync(path.join(dir,'killed')),`${opKind}: ${result.stderr}`);
+    const b=open();
+    assert.equal(b.getAssignment('s')?.spaceId,phase==='after-commit' && target ? target : src);
+    const retry=b.governSpace(input);
+    assert.ok(retry.ok,JSON.stringify(retry));
+    assert.equal(Boolean(retry.deduplicated),phase==='after-commit');
+    assert.ok(b.governSpace(input).deduplicated);
+    assert.equal(b.getAssignment('s')?.spaceId,target??src);
+    assert.equal(b.getArtifact(art.id)?.spaceId,target??src);
+    assert.equal(fs.readFileSync(b.artifactSnapshot(art.id),'utf8'),'kept');
+    assert.equal(b.bunnyDb.prepare("SELECT count(*) n FROM local_runtime_task_space_sessions WHERE session_id='s'").get()?.n,1);
+    assert.equal(b.bunnyDb.prepare('SELECT count(*) n FROM sunny_space_files').get()?.n,0);
+    assert.equal(Boolean(JSON.parse(fs.readFileSync(path.join(b.getSpaceDir(src),'meta.json'),'utf8')).archivedAtMs),['archive','merge'].includes(opKind));
+    close(b);
+  }
+});
+
+test('19: repeated upgrade reconciles duplicate links, pending decisions and obsolete grants', t=>{
+  const {open,close,dir}=fixture(t);
+  const a=open();
+  const src=a.createSpace({name:'authoritative'}),other=a.createSpace({name:'other'});
+  a.upsertAssignment({sessionId:'s',spaceId:src.id,title:'task',state:'completed'});
+  const file=path.join(dir,'versions');fs.writeFileSync(file,'before');
+  const input={sessionId:'s',spaceId:src.id,name:'same.md',role:'deliverable' as const,path:file,mimeType:'text/plain',size:6,deliveredAtMs:1};
+  const old=a.captureArtifact(input);
+  const grant=a.createArtifactGrant(old.id,old.version!,60000)!;
+  fs.writeFileSync(file,'after');a.captureArtifact(input);
+  a.bunnyDb.exec('DROP INDEX sunny_unique_space_session; ALTER TABLE sunny_artifact_access DROP COLUMN superseded; UPDATE sunny_artifact_access SET revoked_at_ms=NULL');
+  a.bunnyDb.prepare('INSERT INTO local_runtime_task_space_sessions(space_id,session_id,created_at_ms) VALUES(?,?,?)').run(other.id,'s',999999);
+  a.askQuestionnaire({sessionId:'s',spaceId:src.id,agentName:'agent',title:'answer',requestId:'pending',steps:[{id:'step',question:'?',selectionMode:'single',options:[{id:'yes',label:'Y'}]}]});
+  close(a);
+  for(let i=0;i<2;i++){
+    const b=open();
+    assert.deepEqual(b.bunnyDb.prepare("SELECT space_id FROM local_runtime_task_space_sessions WHERE session_id='s'").all().map(x=>x.space_id),[src.id]);
+    assert.equal(b.resolveArtifactGrant(grant.id),undefined);
+    assert.ok(b.artifactAccess(old.id).superseded);
+    assert.equal(b.listPendingQuestionnaires().length,1);
+    close(b);
+  }
 });

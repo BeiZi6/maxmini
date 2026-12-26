@@ -260,3 +260,36 @@ test('12: turn_ended while cancellation unwinds releases the next human input to
   assert.equal(store.listPendingTurnQueue(sid).length,0);
   assert.equal(store.readSessionHistory<{content:string}>(sid)!.filter(m=>m.content==='after-cancel').length,1);
 });
+
+test('13: live harness PTC enforces per-call permission, nesting and batch budget',async t=>{
+  const {host,requests,wires,send,sid,root}=await start(t,true);
+  const write={tool:'write_file',args:{path:'blocked.txt',content:'forbidden'}};
+  await send('ptc');await until(()=>requests.length===1);
+  finish(requests[0]!,'',{name:'run_ptc_batch',args:{calls:[{tool:'run_ptc_batch',args:{}},write]}});
+  await until(()=>host.bridge.listPendingPermissions().length===1);
+  const pending=host.bridge.listPendingPermissions()[0]!;
+  assert.equal(pending.toolName,'write_file');
+  host.bridge.replyPermissions([pending.requestId],'deny');
+  await until(()=>requests.length===2);
+  assert.match(JSON.stringify(wires[1]!.messages),/PTC_NESTING_FORBIDDEN/);
+  finish(requests[1]!,'',{name:'run_ptc_batch',args:{calls:Array(21).fill(write)}});
+  await until(()=>requests.length===3);
+  assert.match(JSON.stringify(wires[2]!.messages),/PTC_TOOL_CALL_LIMIT_EXCEEDED/);
+  finish(requests[2]!,'done');await until(()=>!host.harness.isSessionBusy(sid));
+  assert.equal(fs.existsSync(path.join(root,'blocked.txt')),false);
+});
+
+test('18: production memory tool proposes instead of publishing and honors disable mid-turn',async t=>{
+  const {host,requests,wires,send,sid,store}=await start(t,true);
+  await send('remember');await until(()=>requests.length===1);
+  finish(requests[0]!,'',{name:'memory_store',args:{action:'save',content:'review me'}});
+  await until(()=>requests.length===2);
+  const state=store.memoryReview();assert.equal(state.pending[0]?.sessionId,sid);
+  assert.deepEqual(store.searchMemoryEntries('',null,sid),[]);
+  assert.ok(store.reviewMemory('disable','',state.revision));
+  finish(requests[1]!,'',{name:'memory_store',args:{action:'save',scope:'global',content:'blocked'}});
+  await until(()=>requests.length===3);
+  assert.match(JSON.stringify(wires[2]!.messages.at(-1)),/memory_disabled/);
+  assert.equal(store.memoryReview().pending.length,1);
+  finish(requests[2]!,'done');await until(()=>!host.harness.isSessionBusy(sid));
+});

@@ -761,8 +761,12 @@ export class GenericMcpClient {
       const sid = resp.headers.get("mcp-session-id");
       if (sid) this.sessionId = sid;
       if (!resp.ok) {
-        const errText = await resp.text().catch(() => resp.statusText);
-        throw new Error(`MCP HTTP ${method} failed (${resp.status}): ${errText.slice(0, 300)}`);
+        await resp.body?.cancel().catch(() => {});
+        if (resp.status === 401 || resp.status === 403) {
+          this.dispose();
+          throw new Error('MCP authorization expired; reconnect before retrying');
+        }
+        throw new Error(`MCP HTTP ${method} failed (${resp.status})`);
       }
       if (isNotification || resp.status === 202 || resp.status === 204) {
         return {};
@@ -813,7 +817,9 @@ export class GenericMcpClient {
       timeoutMs,
       signal
     );
-    await this.sendHttpRpc("notifications/initialized", {}, timeoutMs, signal, true).catch(() => {});
+    await this.sendHttpRpc("notifications/initialized", {}, timeoutMs, signal, true).catch(err => {
+      if (this.lifetime.signal.aborted) throw err;
+    });
     this.httpInitialized = true;
   }
 

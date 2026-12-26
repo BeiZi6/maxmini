@@ -125,13 +125,19 @@ export class Interactions {
       const pending: string[] = [];
       const { version: ownerVersion, ...ownerScope } = owner;
       let scope = ownerScope;
+      let actionScope: string | undefined;
       for (const id of new Set(ids)) {
         const row = this.get("permission", id);
         if (!row || row.status === "expired") return reject(row ? "permission_expired" : "permission_not_found");
         const req: Permission = JSON.parse(String(row.request_json));
         if (!matches(req, scope)) return reject("permission_owner_mismatch");
         // Even a legacy reply without explicit owner fields may not span sessions or spaces.
-        scope = { sessionId: req.sessionId, spaceId: req.spaceId };
+        scope = { sessionId: req.sessionId, spaceId: req.spaceId, originTaskId: req.originTaskId ?? null };
+        const keyForAction = JSON.stringify([req.toolName, req.fingerprint, req.canonicalScope, req.commandLine, req.riskLevel]);
+        if (decision !== 'deny' && actionScope !== undefined && (actionScope !== keyForAction || req.riskLevel === 'high')) {
+          return reject('permission_scope_mismatch');
+        }
+        actionScope = keyForAction;
         const expectedVersion = typeof version === "object" ? version[id] : version ?? ownerVersion;
         if ((version !== undefined || ownerVersion !== undefined) && req.version !== expectedVersion) return reject("stale_permission_version");
         if (row.status !== "pending") {
@@ -148,7 +154,7 @@ export class Interactions {
       }
       if (decision === "allowAlways" && pending.length) {
         const rows = this.db.prepare("SELECT owner,request_json FROM sunny_interactions WHERE kind='permission' AND status='pending'").all();
-        const scopeKey = (req: Permission) => JSON.stringify([req.sessionId, req.spaceId, req.toolName, req.canonicalScope, req.commandLine]);
+        const scopeKey = (req: Permission) => JSON.stringify([req.sessionId, req.spaceId, req.originTaskId, req.toolName, req.fingerprint, req.canonicalScope, req.commandLine, req.riskLevel]);
         const requests = rows.map(row => ({ req: JSON.parse(String(row.request_json)) as Permission, owner: String(row.owner) }));
         const allowed = new Set(requests.filter(({ req }) => pending.includes(req.requestId) && req.canonicalScope).map(({ req }) => scopeKey(req)));
         for (const { req, owner } of requests) {

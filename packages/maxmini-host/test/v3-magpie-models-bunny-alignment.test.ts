@@ -463,6 +463,10 @@ test("Bunny Alignment Scenarios 06-17: durable history reload, 21-task FIFO queu
       body: JSON.stringify({ title: "发布纪律", content: "推送前本地全绿", tags: ["release"] }),
     });
     assert.equal(memRes.status, 201);
+    const proposal = await memRes.json() as { id: string; pending: boolean };
+    assert.equal(proposal.pending, true);
+    assert.equal(env.hostStore.searchMemoryEntries('发布').length, 0);
+    assert.ok(env.hostStore.reviewMemory('approve', proposal.id, env.hostStore.memoryPolicy().revision));
     const memSearch = await (await fetch(`${origin}/api/v1/bunny/memory?q=发布`)).json() as { entries: Array<{ title: string }> };
     assert.equal(memSearch.entries.length, 1);
 

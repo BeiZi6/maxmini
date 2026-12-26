@@ -132,6 +132,40 @@ test("Two-layer plain-direct relay: Layer-1 admission, Layer-2 device_auth, HTTP
     assert.equal(devBody.devices[0]?.clientDeviceId, clientDeviceId);
     assert.equal(devBody.devices[0]?.clientName, "Sunny's iPhone");
 
+    // Business RPC over the real relay server and host agent, not a JSON-only HTTP fixture.
+    let seq = 0;
+    const rpc = async (route: string, body?: object, status = 200) => {
+      const rpcId = `business-${++seq}`;
+      ws1.send(JSON.stringify({kind:'http',rpcId,method:body?'POST':'GET',path:`/api/v1/bunny/${route}`,body}));
+      const msg = await q1.next(m=>m.kind==='http_response' && m.rpcId===rpcId);
+      assert.equal(msg.status,status,route);
+      return msg.body as Record<string,any>;
+    };
+    const sessionId = bridge.mainSessionId;
+    const memory = await rpc('memory',{sessionId,content:'relay note'},201);
+    const review = await rpc('memory/review');
+    const accepted = await rpc('memory/review',{action:'approve',id:memory.id,baseRevision:review.revision});
+    assert.equal((await rpc('memory?sessionId='+sessionId)).entries[0].content,'relay note');
+    await rpc('memory/review',{action:'revoke',id:memory.id,baseRevision:accepted.revision});
+    assert.deepEqual((await rpc('memory?sessionId='+sessionId)).entries,[]);
+    const bytes = Buffer.alloc(220000,0xfe);
+    const file = path.join(tmpDir,'payload.bin'); fs.writeFileSync(file,bytes);
+    const art = bridge.captureArtifact({sessionId,spaceId:null,name:'payload.bin',path:file,role:'deliverable',size:bytes.length,mimeType:'application/octet-stream',deliveredAtMs:2});
+    const item = (await rpc('artifacts?includeRevoked=1')).artifacts[0];
+    assert.equal(item.version,art.version);
+    const scope = {sessionId,version:art.version};
+    const grant = await rpc(`artifacts/${art.id}/grant`,scope,201);
+    const link = `artifact-links/${grant.id}?format=chunk&expectedVersion=${art.version}&offset=`;
+    const first = Buffer.from((await rpc(link+'0')).data,'base64');
+    assert.equal(first.length,192*1024);
+    assert.deepEqual(Buffer.concat([first,Buffer.from((await rpc(link+first.length)).data,'base64')]),bytes);
+    await rpc(`artifacts/${art.id}/revoke-link`,{...scope,grantId:grant.id});
+    await rpc(link+'0',undefined,410);
+    await rpc(`artifacts/${art.id}/revoke`,scope);
+    await rpc(`artifacts/${art.id}/content?expectedVersion=${art.version}&format=chunk`,undefined,410);
+    assert.equal((await rpc('artifacts?includeRevoked=1')).artifacts[0].revoked,true);
+    assert.deepEqual((await rpc('artifacts')).artifacts,[]);
+
     // 3. Plaintext ws_subscribe -> ws_event live forwarding
     ws1.send(JSON.stringify({ kind: "ws_subscribe", stream: "bunny", afterSeq: 0 }));
     await new Promise((r) => setTimeout(r, 60));

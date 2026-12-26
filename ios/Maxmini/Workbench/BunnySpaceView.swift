@@ -105,6 +105,10 @@ struct BunnySpaceView: View {
                     }
                 }
                 .disabled(opening || store.isSending || store.routeKind == .disconnected)
+                Section("交付物与证据") {
+                    ForEach(store.artifacts.filter { $0.spaceId == space.id }) { file in SunnyArtifactRow(file: file) }
+                    Button("刷新交付物") { Task { await store.refreshArtifacts() } }
+                }
                 NavigationLink("事项简报") { SpaceBriefView(id: space.id) }
                 NavigationLink("工作台账（全局）") { WorkingLedgerView() }
                 NavigationLink("提醒与运行历史") { ReminderHistoryView(spaceID: space.id) }

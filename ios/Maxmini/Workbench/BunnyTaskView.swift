@@ -16,7 +16,6 @@ struct BunnyTaskView: View {
     @State private var busy = false
     @State private var status: String?
     @State private var errorText: String?
-    @State private var preview: URL?
 
     private func statusLabel(_ task: AssignmentDTO) -> String {
         if task.completionReason == "stalled" { return "异常停滞，已释放" }
@@ -67,12 +66,7 @@ struct BunnyTaskView: View {
                 .disabled(busy || store.routeKind == .disconnected)
                 Section("交付件与证据") {
                     ForEach(store.artifacts.filter { $0.sessionId == id }) { file in
-                        Button(file.name) {
-                            Task {
-                                do { preview = try await store.artifactPreviewURL(file) }
-                                catch { errorText = error.localizedDescription }
-                            }
-                        }
+                        SunnyArtifactRow(file: file)
                     }
                 }
                 Section("对话记录") {
@@ -97,7 +91,6 @@ struct BunnyTaskView: View {
         .onChange(of: reason) { _, _ in operationID = UUID().uuidString }
         .task(id: store.workbench.asOfSeq) { await refresh() }
         .refreshable { await refresh() }
-        .quickLookPreview($preview)
     }
 
     private func refresh() async {

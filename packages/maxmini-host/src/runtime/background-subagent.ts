@@ -25,6 +25,7 @@ export interface ManagedSubagentTask {
   status: ManagedTaskStatus;
   model: string | null;
   writableRoot: string | null;
+  verification?: boolean;
   maxSteps: number;
   stepsUsed: number;
   maxTokens: number;
@@ -151,7 +152,7 @@ export class BackgroundSubagentManager {
   }
 
   private start(namespace: ManagedTaskNamespace, input: {
-    ownerSessionId: string; title: string; model?: string | null; writableRoot?: string | null;
+    ownerSessionId: string; title: string; model?: string | null; writableRoot?: string | null; verification?: boolean;
     maxSteps?: number; maxTokens?: number; timeoutMs?: number; maxOutputChars?: number;
   }): { ok: true; entry: LiveTaskEntry } | Failure {
     if (this.disposed) return { ok: false, error: "manager_disposed" };
@@ -177,7 +178,7 @@ export class BackgroundSubagentManager {
     const entry = entryFor({
       taskId: `${namespace}_${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`,
       namespace, ownerSessionId: input.ownerSessionId, title: input.title, status: "running",
-      model: input.model ?? null, writableRoot: input.writableRoot ?? null,
+      model: input.model ?? null, writableRoot: input.writableRoot ?? null, ...(input.verification ? { verification: true } : {}),
       maxSteps: command ? 1 : maxSteps, stepsUsed: command ? 1 : 0,
       maxTokens: command ? 0 : maxTokens, tokensUsed: 0, maxOutputChars, ...(timeoutMs === undefined ? {} : { timeoutMs }),
       outputChunks: [], error: null, createdAtMs: now, updatedAtMs: now, finishedAtMs: null,
@@ -242,6 +243,7 @@ export class BackgroundSubagentManager {
   }
 
   spawnSubagent(input: {
+    verification?: boolean;
     ownerSessionId: string;
     title: string;
     model?: string | null;
@@ -338,6 +340,7 @@ export class BackgroundSubagentManager {
     const result = this.owned(taskId, ownerSessionId);
     if (!result.ok) return result;
     const { entry } = result;
+    if (entry.record.verification) return { ok: false, error: 'goal_verification_immutable' };
     if (entry.record.namespace !== "sub") return { ok: false, error: "append_not_supported" };
     if (dedupeId && entry.appendIds.has(dedupeId)) return { ok: true, status: "duplicate" };
     if (entry.record.status !== "running") return { ok: false, error: `task_not_running:${entry.record.status}` };

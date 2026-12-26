@@ -10,6 +10,10 @@ import (
 )
 
 type workspaceDetail struct {
+	library                                                                   bool
+	fileSeq                                                                   int
+	fileConfirm                                                               string
+	filePreview                                                               *artifactPreview
 	space                                                                     hostclient.SpaceCard
 	tasks                                                                     []hostclient.TaskNode
 	files                                                                     []hostclient.Artifact
@@ -86,7 +90,9 @@ func (a *App) openDetail(sp hostclient.SpaceCard, task string) {
 			d.busy = false
 			d.brief = b
 			d.tasks = tasks
-			d.files = files
+			if d.fileSeq == 0 {
+				d.files = files
+			}
 			if err != nil || te != nil || fe != nil {
 				d.notice = "部分内容未能载入，请重新打开事项"
 			}
@@ -187,6 +193,10 @@ func (a *App) viewDetail(c *ui.Context, p Palette) {
 				ui.Text(c, "正在同步…").FontSize(12).TextColor(p.MutedFg)
 				return
 			}
+			if d.library {
+				a.artifactList(c, p, d, "")
+				return
+			}
 			if d.selected != "" {
 				for _, t := range d.tasks {
 					if t.SessionID == d.selected {
@@ -231,13 +241,7 @@ func (a *App) viewDetail(c *ui.Context, p Palette) {
 					}
 				})
 			}
-			for _, f := range d.files {
-				role := "证据"
-				if f.Role == "deliverable" {
-					role = "交付物"
-				}
-				ui.Text(c, fmt.Sprintf("%s · %s  (%d B)", role, f.Name, f.Size)).FontSize(12).TextColor(p.SecondaryFg)
-			}
+			a.artifactList(c, p, d, "")
 			a.governancePanel(c, p, d)
 		})
 	})
@@ -272,11 +276,7 @@ func (a *App) taskPanel(c *ui.Context, p Palette, d *workspaceDetail, t hostclie
 				ui.Text(c, s).FontSize(12).TextColor(p.SecondaryFg)
 			}
 		}
-		for _, f := range d.files {
-			if f.SessionID == t.SessionID {
-				ui.Text(c, f.Name).FontSize(12).TextColor(p.SecondaryFg)
-			}
-		}
+		a.artifactList(c, p, d, t.SessionID)
 		if d.archived {
 			return
 		}

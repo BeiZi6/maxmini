@@ -46,6 +46,7 @@ function isProcessAlive(pid: number): boolean {
 }
 
 export interface LocalRuntimeHostV2Options {
+  mcpOAuthTokenProvider?: (serverId: string, forceRefresh: boolean) => Promise<string | null>;
   dataDir?: string;
   workspaceRoot?: string;
   host?: string;
@@ -172,6 +173,7 @@ export async function createLocalRuntimeHostV2(options: LocalRuntimeHostV2Option
       allowLoopbackFetchForTests: options.allowLoopbackFetchForTests,
     });
     const extensionRegistry = new ExtensionRegistry({
+      mcpOAuthTokenProvider: options.mcpOAuthTokenProvider,
       hostStore,
       dataDir,
       workspaceRoot,

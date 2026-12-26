@@ -61,6 +61,17 @@ enum UIAuditFixture {
         store.workbench = fixtureWorkbench
         store.workingState = fixtureWorkingState
         store.artifacts = fixtureArtifacts
+        if !store.artifacts.isEmpty {
+            store.artifacts[0].version = "ac402cab1111eddf"
+            store.artifacts[0].revision = 1
+            store.artifacts[0].grantState = "active"
+            store.artifacts[0].grants = [SunnyArtifactGrant(id: "audit-grant", expiresAtMs: nowMs + 3_600_000)]
+        }
+        if store.artifacts.count > 1 {
+            store.artifacts[1].version = "34197c8613a436cb"
+            store.artifacts[1].superseded = true
+            store.artifacts[1].revoked = true
+        }
         store.messages = fixtureMessages
         store.hostFiles = [
             HostFileEntryDTO(name: "packages", kind: "dir"),

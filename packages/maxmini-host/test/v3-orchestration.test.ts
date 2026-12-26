@@ -229,3 +229,22 @@ test("11: exact idle boundary, tool errors, real work exemption, exceptional rel
   assert.equal(stale.asOfSeq, 10);
   assert.equal(stale.asOfMs, 1234);
 });
+
+test('08: four append reasons wait for the predecessor and never overlap or replay a receipt',async t=>{
+  const {orch}=fixture(t);
+  for(const reason of ['rework','supplement','decision','next_turn'] as const){
+    let release!:(v:AssignmentRunOutcome)=>void;
+    let signal!:AbortSignal;
+    const {sessionId}=orch.dispatchAsync(spec('case-'+reason,ctx=>new Promise(resolve=>{signal=ctx.signal;release=resolve})));
+    let count=0;
+    const input={reason,requestId:'edit-'+reason,text:'revised',runFn:async()=>{count++;return selfReport}};
+    assert.ok(orch.appendToAssignment(sessionId,input).ok);
+    assert.equal(signal.aborted,reason!=='next_turn');
+    assert.equal(count,0);
+    release({finalText:'prior'});await tick();
+    assert.equal(count,1);
+    assert.equal(orch.getAssignmentFacts(sessionId)?.generation,2);
+    assert.ok(orch.appendToAssignment(sessionId,input).deduplicated);
+    assert.equal(count,1);
+  }
+});

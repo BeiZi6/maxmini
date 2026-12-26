@@ -75,7 +75,7 @@ export interface BunnyToolFactoryDeps {
   orchestrator?: BunnyOrchestrator;
   worktreeService?: WorktreeExecutionService;
   subagentManager?: BackgroundSubagentManager;
-  onSpawnSubagent?: (input: { title: string; objective: string; model?: string; maxSteps?: number; maxTokens?: number; timeoutMs?: number }) => ReturnType<BackgroundSubagentManager["spawnSubagent"]>;
+  onSpawnSubagent?: (input: { title: string; objective: string; verifyPaths?: string[]; model?: string; maxSteps?: number; maxTokens?: number; timeoutMs?: number }) => ReturnType<BackgroundSubagentManager["spawnSubagent"]>;
   onAsyncDelegateSubtask?: (req: AsyncDelegateRequest) => Promise<AssignmentDispatchReceipt>;
   onSubmitVerdict?: (verdict: { passed: boolean; notes: string; evidencePaths?: string[] }) => void;
   onPtcInvokeTool?: (toolName: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<{ content: string; isError: boolean }>;
@@ -1070,7 +1070,7 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
     tools.push({
       name: "memory_store",
       label: "Persistent Memory Store",
-      description: "Save or search durable global/space/session memories.",
+      description: "Propose a memory for user review or search approved memories. Default scope is this session.",
       riskLevel: "low",
       parameters: {
         type: "object",
@@ -1085,11 +1085,12 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
         required: ["action"],
       },
       execute: async (_toolCallId, params) => {
+        if (!deps.hostStore!.memoryPolicy().enabled) throw new Error("memory_disabled");
         if (params.action === "save") {
           const nowMs = Date.now();
           const entry = {
-            id: `mem_${crypto.randomUUID().slice(0, 8)}`,
-            scope: (params.scope as "global" | "space" | "session") ?? "global",
+            id: `mem_${crypto.randomUUID()}`,
+            scope: (params.scope as "global" | "space" | "session") ?? "session",
             spaceId: deps.spaceId,
             sessionId: deps.sessionId,
             title: String(params.title ?? "记忆"),
@@ -1099,10 +1100,10 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
             createdAtMs: nowMs,
             updatedAtMs: nowMs,
           };
-          deps.hostStore!.upsertMemoryEntry(entry);
-          return { content: [{ type: "text", text: `Saved memory ${entry.id}` }], details: { entry } };
+          deps.hostStore!.proposeMemory(entry);
+          return { content: [{ type: "text", text: `Pending user review: ${entry.id}` }], details: { entry } };
         }
-        const hits = deps.hostStore!.searchMemoryEntries(String(params.query ?? ""), deps.spaceId);
+        const hits = deps.hostStore!.searchMemoryEntries(String(params.query ?? ""), deps.spaceId, deps.sessionId);
         return { content: [{ type: "text", text: JSON.stringify(hits, null, 2) }], details: { count: hits.length } };
       },
     });
@@ -1113,14 +1114,15 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
     tools.push({
       name: "task_manage",
       label: "Manage Background Tasks & Subagents",
-      description: "Spawn a bounded read-only subagent for an objective, list, query, read output (from_offset), append text with a stable request_id, or stop an owned sub_ / bg_ task. Use delegate_assignment for tracked work or edits.",
+      description: "Spawn a bounded read-only subagent for an objective or use verify_goal with evidence_paths for independent verification (only completed means verified); list, query, read output (from_offset), append text with a stable request_id, or stop an owned sub_ / bg_ task. Use delegate_assignment for tracked work or edits.",
       riskLevel: "low",
       parameters: {
         type: "object",
         properties: {
-          action: { type: "string", enum: [...(deps.onSpawnSubagent ? ["spawn"] : []), "list", "query", "output", "append", "stop"] },
+          action: { type: "string", enum: [...(deps.onSpawnSubagent ? ["spawn", "verify_goal"] : []), "list", "query", "output", "append", "stop"] },
           title: { type: "string" }, objective: { type: "string" }, model: { type: "string" },
           request_id: { type: "string" },
+          evidence_paths: { type: "array", items: { type: "string" }, maxItems: 16 },
           max_steps: { type: "integer", minimum: 1, maximum: 12 },
           max_tokens: { type: "integer", minimum: 1, maximum: 120000 },
           timeout_ms: { type: "integer", minimum: 1, maximum: 600000 },
@@ -1135,7 +1137,7 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
         const id = String(params.task_id ?? "");
         const requestId = typeof params.request_id === "string" && params.request_id.trim()
           ? params.request_id.trim() : `${deps.turnId}:${_toolCallId}`;
-        if (action === "spawn" && deps.onSpawnSubagent && !signal?.aborted) {
+        if ((action === "spawn" || action === "verify_goal") && deps.onSpawnSubagent && !signal?.aborted) {
           const objective = typeof params.objective === "string" ? params.objective.trim() : "";
           const title = typeof params.title === "string" ? params.title.trim() : "";
           const model = typeof params.model === "string" ? params.model.trim() : undefined;
@@ -1145,7 +1147,15 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
           if (!objective || !title || !maxSteps || !maxTokens || !timeoutMs || (params.model != null && !model)) {
             return { isError: true, content: [{ type: "text", text: "invalid_subagent_request" }] };
           }
-          const r = deps.onSpawnSubagent({ title, objective, model, maxSteps, maxTokens, timeoutMs });
+          let verifyPaths: string[] | undefined;
+          if (action === 'verify_goal') {
+            const paths = params.evidence_paths;
+            if (!Array.isArray(paths) || !paths.length || paths.length > 16 || paths.some(p => typeof p !== 'string' || !p.trim())) {
+              return { isError: true, content: [{ type: 'text', text: 'missing_goal_evidence' }] };
+            }
+            verifyPaths = [...new Set<string>(paths)];
+          }
+          const r = deps.onSpawnSubagent({ title, objective, model, maxSteps, maxTokens, timeoutMs, verifyPaths });
           return { content: [{ type: "text", text: JSON.stringify(r) }], isError: !r.ok };
         }
         if (action === "list") {
@@ -1199,6 +1209,10 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
       execute: async (_toolCallId, params, signal) => {
         const calls = Array.isArray(params.calls) ? (params.calls as Array<{ tool: string; args?: Record<string, unknown> }>) : [];
         const MAX_PTC_CALLS = 20;
+        if (!calls.length || calls.some(c=>!c || typeof c.tool !== 'string' || !c.tool.trim() ||
+            (c.args !== undefined && (!c.args || typeof c.args !== 'object' || Array.isArray(c.args))))) {
+          return {content:[{type:'text',text:'PTC_INVALID_BATCH'}],isError:true};
+        }
         if (calls.length > MAX_PTC_CALLS) {
           return {
             content: [{ type: "text", text: `PTC_TOOL_CALL_LIMIT_EXCEEDED: max ${MAX_PTC_CALLS} calls per batch (got ${calls.length}).` }],
@@ -1207,6 +1221,7 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
         }
         const results: Array<{ tool: string; ok: boolean; output: string }> = [];
         for (const call of calls) {
+          signal?.throwIfAborted();
           if (call.tool === "run_ptc_batch") {
             results.push({ tool: call.tool, ok: false, output: "PTC_NESTING_FORBIDDEN" });
             continue;

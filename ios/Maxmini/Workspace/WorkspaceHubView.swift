@@ -105,33 +105,7 @@ struct WorkspaceHubView: View {
                 .listRowBackground(Color.clear)
             } else {
                 Section("最近交付物") {
-                    ForEach(store.artifacts) { art in
-                        Button {
-                            SunnyHaptics.crystallineTick()
-                            Task { await store.openQuickLook(forArtifact: art) }
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: art.mimeType.hasPrefix("image/") ? "photo" : "doc.text")
-                                    .foregroundStyle(Theme.Palette.primary)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(art.name)
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(Theme.Text.primary)
-                                        .lineLimit(1)
-                                    Text("\(art.path) · \(max(1, art.size / 1024)) KB")
-                                        .font(.caption2)
-                                        .foregroundStyle(Theme.Text.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                Image(systemName: "eye")
-                                    .font(.caption)
-                                    .foregroundStyle(Theme.Text.secondary)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .listRowBackground(Theme.Surface.cell)
-                    }
+                    ForEach(store.artifacts) { file in SunnyArtifactRow(file: file) }
                 }
             }
         }

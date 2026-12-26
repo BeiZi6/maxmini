@@ -62,7 +62,15 @@ func (a *App) viewWorkbenchPane(c *ui.Context, p Palette) {
 
 		// Section heading: My items
 		ui.Column(c).FillWidth().Grow(1).PaddingX(12).PaddingY(6).Gap(10).Children(func() {
-			ui.Text(c, "我的事项").FontSize(16).Bold().TextColor(p.Foreground).PaddingStart(2)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "我的事项").FontSize(16).Bold().TextColor(p.Foreground).PaddingStart(2)
+				ui.Spacer(c)
+				if pillActionButton(c, "library", "交付物", false, p, nil).Clicked() && !a.audit {
+					a.CloseSettings()
+					a.detail = &workspaceDetail{library:true, space:hostclient.SpaceCard{Name:"交付物与证据"}}
+					a.refreshArtifacts(a.detail)
+				}
+			})
 
 			if a.showSearchBox || a.searchQuery != "" {
 				ui.Row(c).FillWidth().PaddingX(10).PaddingY(6).Radius(8).Background(p.RecessedWell).Border(1, p.Border).AlignItems(ui.Center).Gap(7).Children(func() {

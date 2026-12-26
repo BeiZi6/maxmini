@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum MaxminiRouteKind: String, Sendable {
@@ -642,10 +643,64 @@ actor MaxminiClient {
         return try await request(method: "POST", path: "/api/v1/bunny/questionnaires/\(Self.component(question.id))/reply", body: body, acceptConflict: true)
     }
 
+    func memoryReview(action: String? = nil, id: String? = nil, revision: Int = 0) async throws -> SunnyMemorySnapshot {
+        struct Update: Encodable { let action: String; let id: String?; let baseRevision: Int }
+        let path = "/api/v1/bunny/memory/review"
+        guard let action else { return try await request(method: "GET", path: path) }
+        let body = try encoder.encode(Update(action: action, id: id, baseRevision: revision))
+        return try await request(method: "POST", path: path, body: body, expectedStatus: 200)
+    }
+
     func listArtifacts() async throws -> [ArtifactRecordDTO] {
         struct Wrap: Decodable { let artifacts: [ArtifactRecordDTO] }
-        let r: Wrap = try await request(method: "GET", path: "/api/v1/bunny/artifacts")
+        let r: Wrap = try await request(method: "GET", path: "/api/v1/bunny/artifacts?includeRevoked=1")
         return r.artifacts
+    }
+
+    func changeArtifact(_ file: ArtifactRecordDTO, action: String, grantID: String?) async throws {
+        struct Body: Encodable { let sessionId: String; let version: String; let grantId: String? }
+        struct Receipt: Decodable, Sendable { let version: String?; let id: String?; let revoked: Bool? }
+        guard file.available, let version = file.version, ["grant", "revoke-link", "revoke"].contains(action) else {
+            throw MaxminiClientError.invalidResponse(410, "文件已失效")
+        }
+        let body = try encoder.encode(Body(sessionId: file.sessionId, version: version, grantId: grantID))
+        let receipt: Receipt = try await request(method: "POST", path: "/api/v1/bunny/artifacts/\(Self.component(file.id))/\(action)", body: body, expectedStatus: action == "grant" ? 201 : 200)
+        guard action == "grant" ? (receipt.version == version && receipt.id != nil) : receipt.revoked == true else {
+            throw MaxminiClientError.invalidResponse(409, "未收到当前版本的确认")
+        }
+    }
+
+    func artifactBytes(_ file: ArtifactRecordDTO, grantID: String?, download: Bool) async throws -> Data {
+        struct Part: Decodable, Sendable { let id: String; let version: String; let data: Data; let offset: Int; let total: Int }
+        guard file.available, let version = file.version, (0...134217728).contains(file.size) else {
+            throw MaxminiClientError.invalidResponse(410, "文件已失效或超过 128 MB")
+        }
+        let endpoint = grantID.map { "artifact-links/\(Self.component($0))" } ?? "artifacts/\(Self.component(file.id))/\(download ? "download" : "content")"
+        let path = "/api/v1/bunny/\(endpoint)?expectedVersion=\(Self.component(version))"
+        var bytes = Data()
+        if activeRoute == .lanDirect {
+            bytes = try await downloadDirectFileBytes(path: path)
+        } else {
+            repeat {
+                try Task.checkCancellation()
+                let part: Part = try await request(method: "GET", path: path + "&format=chunk&offset=\(bytes.count)", expectedStatus: 200)
+                guard part.id == file.id, part.version == version, part.offset == bytes.count, part.total == file.size,
+                      !part.data.isEmpty || part.total == 0, part.data.count <= file.size - bytes.count else {
+                    throw MaxminiClientError.invalidResponse(409, "取件中断，请重新下载")
+                }
+                bytes.append(part.data)
+            } while bytes.count < file.size
+        }
+        let digest = SHA256.hash(data: bytes).prefix(8).map { String(format: "%02x", $0) }.joined()
+        guard bytes.count == file.size, digest == version else { throw MaxminiClientError.invalidResponse(409, "文件版本不一致") }
+        if file.readVersion != version, let revision = file.revision {
+            struct Read: Encodable { let version: String; let baseRevision: Int }
+            struct Receipt: Decodable, Sendable { let readVersion: String?; let revoked: Bool }
+            let body = try encoder.encode(Read(version: version, baseRevision: revision))
+            let read: Receipt = try await request(method: "POST", path: "/api/v1/bunny/artifacts/\(Self.component(file.id))/read", body: body, expectedStatus: 200)
+            guard read.readVersion == version && !read.revoked else { throw MaxminiClientError.invalidResponse(409, "请刷新文件版本") }
+        }
+        return bytes
     }
 
     func listHostFiles(dir: String = "") async throws -> HostFilesResponseDTO {

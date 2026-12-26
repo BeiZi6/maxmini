@@ -495,7 +495,14 @@ export class MaxminiHostServer {
         if (card) this.publishEvent("bunny.workbench.space_updated", { space: card });
       }
     });
+    this.bridge.on("artifact.changed", (id: string) => {
+      const artifact = this.bridge.getArtifact(id);
+      if (artifact) this.bridge.emit('artifact.recorded', artifact);
+    });
     this.bridge.on("artifact.recorded", (artifact) => {
+      this.publishEvent('bunny.deliverables.attached', {
+        sessionId: artifact.sessionId, turnId: artifact.turnId, deliverables: [], refresh: true,
+      });
       const task = this.bridge.getAssignment(artifact.sessionId);
       if (task) {
         this.publishEvent("bunny.workbench.task_updated", {
@@ -1763,31 +1770,40 @@ export class MaxminiHostServer {
         return;
       }
 
-      if (pathname === "/api/v1/bunny/memory") {
-        if (method === "GET") {
-          const q = url.searchParams.get("q") ?? "";
-          const spaceId = url.searchParams.get("spaceId") ?? undefined;
-          this.sendJson(res, 200, { entries: this.hostStore.searchMemoryEntries(q, spaceId) });
-          return;
-        }
-        if (method === "POST") {
+      if (pathname === '/api/v1/bunny/memory/review') {
+        if (method === 'POST') {
           const body = await this.readJsonBody(req);
-          const nowMs = Date.now();
+          if (typeof body.action !== 'string' || typeof body.baseRevision !== 'number'
+            || !this.hostStore.reviewMemory(body.action, String(body.id ?? ''), body.baseRevision)) {
+            return this.sendJson(res,409,{error:'memory_review_stale'});
+          }
+        }
+        if (method === 'GET' || method === 'POST') return this.sendJson(res,200,this.hostStore.memoryReview());
+      }
+      if (pathname === '/api/v1/bunny/memory') {
+        if (method === 'GET') {
+          const entries = this.hostStore.searchMemoryEntries(url.searchParams.get('q') ?? '',
+            url.searchParams.get('spaceId'), url.searchParams.get('sessionId'));
+          return this.sendJson(res,200,{ ...this.hostStore.memoryPolicy(), entries });
+        }
+        if (method === 'POST') {
+          const body = await this.readJsonBody(req);
+          if (!this.hostStore.memoryPolicy().enabled) return this.sendJson(res,403,{error:'memory_disabled'});
+          const now = Date.now();
+          const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() || null : null;
           const entry = {
-            id: typeof body.id === "string" && body.id.trim() ? body.id.trim() : `mem_${crypto.randomUUID().slice(0, 8)}`,
-            scope: (body.scope as "global" | "space" | "session") ?? "global",
-            spaceId: typeof body.spaceId === "string" ? body.spaceId : null,
-            sessionId: typeof body.sessionId === "string" ? body.sessionId : null,
-            title: typeof body.title === "string" ? body.title : "记忆条目",
-            content: typeof body.content === "string" ? body.content : "",
-            sourceSessionId: typeof body.sourceSessionId === "string" ? body.sourceSessionId : null,
-            tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
-            createdAtMs: nowMs,
-            updatedAtMs: nowMs,
+            id: `mem_${crypto.randomUUID()}`, scope: (body.scope ?? (sessionId ? 'session' : 'global')) as 'global'|'space'|'session',
+            spaceId: typeof body.spaceId === 'string' ? body.spaceId.trim() || null : null, sessionId,
+            title: typeof body.title === 'string' ? body.title : '记忆条目',
+            content: typeof body.content === 'string' ? body.content : '', sourceSessionId: sessionId,
+            tags: Array.isArray(body.tags) ? body.tags.map(String) : [], createdAtMs: now, updatedAtMs: now,
           };
-          this.hostStore.upsertMemoryEntry(entry);
-          this.sendJson(res, 201, entry);
-          return;
+          try { this.hostStore.proposeMemory(entry); }
+          catch (err) {
+            if (err instanceof Error && err.message === 'invalid_memory') return this.sendJson(res,400,{error:err.message});
+            throw err;
+          }
+          return this.sendJson(res,201,{ ...entry, pending: true });
         }
       }
 
@@ -1923,6 +1939,9 @@ export class MaxminiHostServer {
         if (artDlMatch[2] === "revoke") {
           const body = await this.readJsonBody(req);
           if (body.sessionId !== art.sessionId) return this.sendJson(res, 403, { error: "wrong_artifact_owner" });
+          if (body.version !== undefined && body.version !== this.bridge.artifactAccess(art.id).version) {
+            return this.sendJson(res,409,{error:'stale_artifact_version'});
+          }
           this.bridge.revokeArtifact(art.id);
           return this.sendJson(res, 200, { revoked: true });
         }
@@ -1930,6 +1949,7 @@ export class MaxminiHostServer {
           const body = await this.readJsonBody(req);
           if (body.sessionId !== art.sessionId) return this.sendJson(res,403,{error:'wrong_artifact_owner'});
           if (artDlMatch[2] === 'revoke-link') {
+            if (body.version !== undefined && body.version !== this.bridge.artifactAccess(art.id).version) return this.sendJson(res,409,{error:'stale_artifact_version'});
             const revoked = typeof body.grantId === 'string' && this.bridge.revokeArtifactGrant(art.id,body.grantId);
             return this.sendJson(res,revoked?200:404,{revoked});
           }
@@ -1967,6 +1987,16 @@ export class MaxminiHostServer {
             currentVersion: versionHash,
           });
           return;
+        }
+        if (url.searchParams.get('format') === 'chunk') {
+          // JSON-only relay. Bind every bounded part to the same snapshot, never to a mutable source path.
+          const offset = Number(url.searchParams.get('offset') ?? 0);
+          if (!access.version || !expectedVer || !Number.isSafeInteger(offset) || offset < 0 || offset > bytes.length) {
+            return this.sendJson(res,400,{error:'invalid_artifact_range'});
+          }
+          res.setHeader('Cache-Control','no-store');
+          return this.sendJson(res,200,{id:art.id,version:versionHash,offset,total:bytes.length,
+            data:bytes.subarray(offset,offset+192*1024).toString('base64')});
         }
         res.writeHead(200, {
           "Content-Type": art.mimeType || "application/octet-stream",
@@ -2684,7 +2714,8 @@ export class MaxminiHostServer {
       if (method === "GET" && pathname === "/api/v1/bunny/artifacts") {
         const spaceId = url.searchParams.get("spaceId") ?? undefined;
         const sessionId = url.searchParams.get("sessionId") ?? undefined;
-        const artifacts = this.bridge.listArtifacts({ spaceId, sessionId });
+        const artifacts = this.bridge.listArtifacts({ spaceId, sessionId, includeRevoked:url.searchParams.get('includeRevoked') === '1' });
+        res.setHeader('Cache-Control','no-store');
         this.sendJson(res, 200, { artifacts, nextCursor: null });
         return;
       }

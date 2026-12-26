@@ -334,6 +334,13 @@ export class MaxminiHostStore {
         UNIQUE(job_id, scheduled_for_ms)
       );
 
+      CREATE TABLE IF NOT EXISTS sunny_memory_policy (
+        singleton INTEGER PRIMARY KEY CHECK (singleton=1), enabled INTEGER NOT NULL, revision INTEGER NOT NULL
+      );
+      INSERT OR IGNORE INTO sunny_memory_policy VALUES (1,1,0);
+      -- Keep proposals outside the searchable table, including on downgrade.
+      CREATE TABLE IF NOT EXISTS sunny_memory_proposals (id TEXT PRIMARY KEY, entry_json TEXT NOT NULL);
+
       CREATE TABLE IF NOT EXISTS maxmini_memory_entries (
         id TEXT PRIMARY KEY,
         scope TEXT NOT NULL,
@@ -1458,16 +1465,69 @@ export class MaxminiHostStore {
     }));
   }
 
+  memoryPolicy(): { enabled: boolean; revision: number } {
+    const row = this.db.prepare('SELECT enabled, revision FROM sunny_memory_policy WHERE singleton=1').get()!;
+    return { enabled: !!row.enabled, revision: Number(row.revision) };
+  }
+
+  memoryReview() {
+    const pending = this.db.prepare('SELECT entry_json FROM sunny_memory_proposals ORDER BY rowid DESC').all()
+      .map(row => JSON.parse(String(row.entry_json)) as MemoryEntryRecord);
+    // Explicit user management only. The agent always uses searchMemoryEntries.
+    const approved = this.db.prepare(`SELECT id, scope, space_id AS spaceId, session_id AS sessionId,
+      title, content, source_session_id AS sourceSessionId, created_at_ms AS createdAtMs,
+      updated_at_ms AS updatedAtMs FROM maxmini_memory_entries ORDER BY updated_at_ms DESC`).all();
+    return { ...this.memoryPolicy(), pending, approved };
+  }
+
+  proposeMemory(entry: MemoryEntryRecord): void {
+    if (!this.memoryPolicy().enabled) throw new Error('memory_disabled');
+    if (!['session','space','global'].includes(entry.scope) || !entry.content.trim() || entry.content.length > 16384
+      || entry.title.length > 256 || (entry.scope === 'session' && !entry.sessionId)
+      || (entry.scope === 'space' && !entry.spaceId)) throw new Error('invalid_memory');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('INSERT INTO sunny_memory_proposals VALUES (?,?)').run(entry.id, JSON.stringify(entry));
+      this.db.exec('UPDATE sunny_memory_policy SET revision=revision+1; COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  reviewMemory(action: string, id: string, revision: number): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const policy = this.memoryPolicy();
+      if (revision !== policy.revision || (action === 'approve' && !policy.enabled)) {
+        this.db.exec('ROLLBACK'); return false;
+      }
+      if (action === 'enable' || action === 'disable') {
+        this.db.prepare('UPDATE sunny_memory_policy SET enabled=?').run(Number(action === 'enable'));
+      } else if (action === 'revoke') {
+        if (!this.db.prepare('DELETE FROM maxmini_memory_entries WHERE id=?').run(id).changes) {
+          this.db.exec('ROLLBACK'); return false;
+        }
+      } else if (action === 'approve' || action === 'reject') {
+        const row = this.db.prepare('DELETE FROM sunny_memory_proposals WHERE id=? RETURNING entry_json').get(id);
+        if (!row) { this.db.exec('ROLLBACK'); return false; }
+        if (action === 'approve') this.upsertMemoryEntry(JSON.parse(String(row.entry_json)) as MemoryEntryRecord);
+      } else { this.db.exec('ROLLBACK'); return false; }
+      this.db.exec('UPDATE sunny_memory_policy SET revision=revision+1; COMMIT');
+      return true;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
   upsertMemoryEntry(entry: MemoryEntryRecord): void {
+    if (!this.memoryPolicy().enabled) throw new Error("memory_disabled");
     this.db.prepare(`INSERT OR REPLACE INTO maxmini_memory_entries (id, scope, space_id, session_id, title, content, source_session_id, tags_json, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(entry.id, entry.scope, entry.spaceId, entry.sessionId, entry.title, entry.content, entry.sourceSessionId, JSON.stringify(entry.tags), entry.createdAtMs, entry.updatedAtMs);
   }
 
-  searchMemoryEntries(query: string, spaceId?: string | null): MemoryEntryRecord[] {
+  searchMemoryEntries(query: string, spaceId?: string | null, sessionId?: string | null): MemoryEntryRecord[] {
+    if (!this.memoryPolicy().enabled) return [];
     const q = query.trim().toLowerCase();
-    const rows = (spaceId
-      ? this.db.prepare(`SELECT * FROM maxmini_memory_entries WHERE scope = 'global' OR space_id = ? ORDER BY updated_at_ms DESC LIMIT 100`).all(spaceId)
-      : this.db.prepare(`SELECT * FROM maxmini_memory_entries ORDER BY updated_at_ms DESC LIMIT 100`).all()) as Array<Record<string, unknown>>;
+    const rows = this.db.prepare(`SELECT * FROM maxmini_memory_entries
+      WHERE scope = 'global' OR (scope = 'space' AND space_id = ?)
+        OR (scope = 'session' AND session_id = ? AND space_id IS ?)
+      ORDER BY updated_at_ms DESC LIMIT 100`).all(spaceId || null, sessionId || null, spaceId || null) as Array<Record<string, unknown>>;
     const entries: MemoryEntryRecord[] = rows.map((r) => ({
       id: String(r.id), scope: String(r.scope) as MemoryEntryRecord["scope"], spaceId: r.space_id == null ? null : String(r.space_id),
       sessionId: r.session_id == null ? null : String(r.session_id), title: String(r.title), content: String(r.content),

@@ -721,6 +721,11 @@ struct QuestionnaireReplyAnswerDTO: Codable, Sendable {
     let freeText: String?
 }
 
+struct SunnyArtifactGrant: Codable, Sendable, Identifiable, Equatable {
+    let id: String
+    let expiresAtMs: Int64
+}
+
 struct ArtifactRecordDTO: Codable, Sendable, Identifiable, Equatable {
     let id: String
     let spaceId: String?
@@ -733,6 +738,13 @@ struct ArtifactRecordDTO: Codable, Sendable, Identifiable, Equatable {
     let size: Int
     let deliveredAtMs: Int64
     var version: String? = nil
+    var revision: Int? = nil
+    var readVersion: String? = nil
+    var revoked: Bool? = nil
+    var superseded: Bool? = nil
+    var grantState: String? = nil
+    var grants: [SunnyArtifactGrant]? = nil
+    var available: Bool { revoked != true && superseded != true && version?.count == 16 }
 }
 
 struct HostFileEntryDTO: Codable, Sendable, Identifiable, Equatable {

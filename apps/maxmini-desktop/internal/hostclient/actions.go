@@ -163,14 +163,16 @@ func (c *Client) TaskAction(ctx context.Context, t TaskNode, action, reason, tex
 }
 
 type Artifact struct {
-	ID, Name, Role, SessionID string
-	Size                      int64
+	ID, Name, Role, SessionID, Version, ReadVersion, MimeType, GrantState string
+	Size, Revision                                                        int64
+	Revoked, Superseded                                                   bool
+	Grants                                                                []ArtifactGrant
 }
 
 func (c *Client) Artifacts(ctx context.Context, id string) ([]Artifact, error) {
 	var out struct {
 		Artifacts []Artifact `json:"artifacts"`
 	}
-	err := c.doJSON(ctx, "GET", bunny+"artifacts?spaceId="+url.QueryEscape(id), nil, &out)
+	err := c.doJSON(ctx, "GET", bunny+"artifacts?includeRevoked=1&spaceId="+url.QueryEscape(id), nil, &out)
 	return out.Artifacts, err
 }

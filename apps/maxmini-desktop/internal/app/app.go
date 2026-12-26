@@ -57,6 +57,8 @@ type App struct {
 	shellUpd   *hotupdate.ShellUpdater
 	tray       *mygo.Tray
 
+	postUI func(func())
+	pickSavePath func(string) (string,error)
 	winMu sync.Mutex
 	win   *mygo.Window
 
@@ -174,6 +176,7 @@ type App struct {
 	showManualModelOverride bool
 
 	utilityCfg      hostclient.UtilityModelConfig
+	memory memoryPanel
 	dynamicModules  []hostclient.DynamicModuleSchema
 	dynamicStrVals  map[string]map[string]string
 	dynamicBoolVals map[string]map[string]bool
@@ -395,6 +398,7 @@ a.activeSessionID=targetSession
 			if len(boot.DynamicModules) > 0 {
 				a.setDynamicModules(boot.DynamicModules)
 			}
+			a.refreshArtifacts(a.detail)
 			a.approvals=nil;a.questionnaires=nil
  for _,v:=range boot.PendingPermissions {a.addApproval(v)}
  for _,v:=range boot.PendingQuestionnaires {a.addQuestion(v)}
@@ -491,6 +495,10 @@ func (a *App) loadSessionMessages(sessionID string, reconcile bool) {
 }
 
 func (a *App) runOnUI(fn func()) {
+	if a.postUI != nil {
+		a.postUI(fn)
+		return
+	}
 	a.winMu.Lock()
 	w := a.win
 	a.winMu.Unlock()
@@ -786,6 +794,7 @@ func (a *App) viewMainRightPane(c *ui.Context, p Palette) {
 			}{
 				{"rail-models", "模型与渠道", TabUtility},
 				{"rail-usage", "用量与额度", TabUsage},
+				{"rail-memory", "长期记忆", TabMemory},
 				{"rail-assist", "辅助能力", TabAssist},
 				{"rail-pairing", "设备配对", TabPairing},
 				{"rail-update", "软件更新", TabUpdate},
@@ -817,6 +826,8 @@ func (a *App) viewMainRightPane(c *ui.Context, p Palette) {
 			switch a.activeTab {
 			case TabUsage:
 				a.viewFullUsageDashboard(c, p)
+			case TabMemory:
+				a.viewMemory(c, p)
 			case TabAssist:
 				a.viewAssistCapabilities(c, p)
 			case TabPairing:
@@ -832,6 +843,8 @@ func (a *App) viewMainRightPane(c *ui.Context, p Palette) {
 
 func (a *App) applyEventFrame(frame hostclient.EventFrame) {
 	switch frame.Type {
+	case "bunny.deliverables.attached":
+		a.refreshArtifacts(a.detail)
 	case "bunny.workbench.space_updated", "bunny.workbench.task_updated":
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -987,6 +1000,7 @@ func (a *App) OpenSettings(sub Tab) {
 	a.provEditRawKey=""
 	a.settingsSubTab = sub
 	a.activeTab = sub
+	if sub == TabMemory && !a.audit { a.memory = memoryPanel{}; a.syncMemory("", "") }
 	a.usageOpen = false
 	if sub == TabPairing && !a.audit {
 		if a.pairingBundle.Code == "" {

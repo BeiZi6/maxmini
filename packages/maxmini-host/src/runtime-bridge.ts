@@ -323,6 +323,12 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
     const id = input.id ?? crypto.randomUUID();
     inTransaction(this.bunnyDb, () => {
       if (input.role === "deliverable") {
+        this.bunnyDb.prepare(`INSERT INTO sunny_artifact_access(artifact_id,revoked_at_ms,superseded)
+          SELECT id,?,1 FROM local_runtime_artifact_library
+          WHERE session_id=? AND space_id IS ? AND name=? AND role='deliverable'
+          ON CONFLICT(artifact_id) DO UPDATE SET superseded=1,
+            revoked_at_ms=COALESCE(revoked_at_ms,excluded.revoked_at_ms),revision=revision+1`)
+          .run(Date.now(), input.sessionId, input.spaceId, input.name);
         this.bunnyDb.prepare(`UPDATE local_runtime_artifact_library SET role='evidence'
           WHERE session_id=? AND space_id IS ? AND name=? AND role='deliverable'`)
           .run(input.sessionId, input.spaceId, input.name);
@@ -347,7 +353,7 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
       );
       this.bunnyDb.prepare("INSERT INTO sunny_artifact_access(artifact_id,version) VALUES (?,?)").run(id, version ?? null);
     });
-    const artifact: ArtifactRecord = { ...input, id };
+    const artifact: ArtifactRecord = { ...input, id, ...this.artifactAccess(id) };
     this.emit("artifact.recorded", artifact);
     return artifact;
   }
@@ -359,12 +365,15 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
       SELECT ?,artifact_id,version,? FROM sunny_artifact_access WHERE artifact_id=? AND version=? AND revoked_at_ms IS NULL`)
       .run(id,expiresAtMs,artifactId,version);
     if (!inserted.changes) return null;
+    this.emit("artifact.changed", artifactId);
     return {id,expiresAtMs,version,path:`/api/v1/bunny/artifact-links/${id}`};
   }
 
   revokeArtifactGrant(artifactId: string, id: string) {
-    return this.bunnyDb.prepare(`UPDATE sunny_artifact_grants SET revoked_at_ms=COALESCE(revoked_at_ms,?) WHERE artifact_id=? AND grant_id=?`)
+    const changed = this.bunnyDb.prepare(`UPDATE sunny_artifact_grants SET revoked_at_ms=COALESCE(revoked_at_ms,?) WHERE artifact_id=? AND grant_id=?`)
       .run(Date.now(),artifactId,id).changes > 0;
+    if (changed) this.emit("artifact.changed", artifactId);
+    return changed;
   }
 
   resolveArtifactGrant(id: string) {
@@ -376,7 +385,15 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
 
   artifactAccess(id: string) {
     const row = this.bunnyDb.prepare("SELECT * FROM sunny_artifact_access WHERE artifact_id=?").get(id);
-    return { revision: Number(row?.revision ?? 0), revoked: row?.revoked_at_ms != null,
+    const revoked = row?.revoked_at_ms != null;
+    const links = this.bunnyDb.prepare(`SELECT grant_id, expires_at_ms, revoked_at_ms FROM sunny_artifact_grants
+      WHERE artifact_id=? AND snapshot_version=? ORDER BY rowid DESC`).all(id,row?.version ?? null);
+    const now = Date.now();
+    const grants = revoked ? [] : links.filter(g => g.revoked_at_ms == null && Number(g.expires_at_ms)>now)
+      .map(g=>({id:String(g.grant_id),expiresAtMs:Number(g.expires_at_ms)}));
+    const grantState: ArtifactRecord['grantState'] = revoked ? 'revoked' : grants.length ? 'active'
+      : !links.length ? 'none' : links[0]?.revoked_at_ms != null ? 'revoked' : 'expired';
+    return { revision: Number(row?.revision ?? 0), revoked, superseded: Boolean(row?.superseded), grants, grantState,
       version: row?.version == null ? null : String(row.version), readVersion: row?.read_version == null ? null : String(row.read_version) };
   }
 
@@ -403,16 +420,19 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
   revokeArtifact(id: string) {
     this.bunnyDb.prepare(`INSERT INTO sunny_artifact_access(artifact_id,revoked_at_ms) VALUES (?,?)
       ON CONFLICT(artifact_id) DO UPDATE SET revoked_at_ms=excluded.revoked_at_ms, revision=revision+1 WHERE revoked_at_ms IS NULL`).run(id, Date.now());
+    this.emit("artifact.changed", id);
   }
 
   markArtifactRead(id: string, version: string, revision: number) {
     this.bunnyDb.prepare("INSERT OR IGNORE INTO sunny_artifact_access(artifact_id) VALUES (?)").run(id);
-    return this.bunnyDb.prepare(`UPDATE sunny_artifact_access SET read_version=?,revision=revision+1
+    const changed = this.bunnyDb.prepare(`UPDATE sunny_artifact_access SET read_version=?,revision=revision+1
       WHERE artifact_id=? AND revoked_at_ms IS NULL AND revision=?`).run(version, id, revision).changes === 1;
+    if (changed) this.emit("artifact.changed", id);
+    return changed;
   }
 
-  listArtifacts(filter?: { spaceId?: string; sessionId?: string; role?: "deliverable" | "evidence"; limit?: number }): ArtifactRecord[] {
-    const conditions: string[] = ["NOT EXISTS (SELECT 1 FROM sunny_artifact_access a WHERE a.artifact_id=local_runtime_artifact_library.id AND a.revoked_at_ms IS NOT NULL)"];
+  listArtifacts(filter?: { includeRevoked?: boolean; spaceId?: string; sessionId?: string; role?: "deliverable" | "evidence"; limit?: number }): ArtifactRecord[] {
+    const conditions: string[] = filter?.includeRevoked ? [] : ["NOT EXISTS (SELECT 1 FROM sunny_artifact_access a WHERE a.artifact_id=local_runtime_artifact_library.id AND a.revoked_at_ms IS NOT NULL)"];
     const params: Array<string | number> = [];
     if (filter?.spaceId) {
       conditions.push("space_id = ?");
@@ -431,10 +451,11 @@ export class LocalBunnyRuntimeBridge extends EventEmitter {
     const rows = this.bunnyDb
       .prepare(
         `SELECT id, space_id, session_id, turn_id, name, path, role, mime_type, size, delivered_at_ms
-         FROM local_runtime_artifact_library ${where} ORDER BY delivered_at_ms DESC ${limitClause}`
+         FROM local_runtime_artifact_library ${where} ORDER BY delivered_at_ms DESC,rowid DESC ${limitClause}`
       )
       .all(...params) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
+      ...this.artifactAccess(String(r.id)),
       id: String(r.id),
       spaceId: r.space_id == null ? null : String(r.space_id),
       sessionId: String(r.session_id),

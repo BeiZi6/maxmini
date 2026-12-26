@@ -12,8 +12,8 @@ interface Wire {
   messages: { role: string; content: unknown }[];
   tools?: { function: { name: string } }[];
 }
-function reply(res: http.ServerResponse, text: string, tool?: Record<string, unknown>) {
-  const delta = tool ? { tool_calls: [{ index: 0, id: `call_${text}`, function: { name: "task_manage", arguments: JSON.stringify(tool) } }] } : { content: text };
+function reply(res: http.ServerResponse, text: string, tool?: Record<string, unknown>, toolName = 'task_manage') {
+  const delta = tool ? { tool_calls: [{ index: 0, id: `call_${text}`, function: { name: toolName, arguments: JSON.stringify(tool) } }] } : { content: text };
   res.writeHead(200, { "Content-Type": "text/event-stream" });
   res.end(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: tool ? "tool_calls" : "stop" }], usage: { prompt_tokens: 6, completion_tokens: 3, total_tokens: 9 } })}\n\ndata: [DONE]\n\n`);
 }
@@ -462,4 +462,28 @@ test('09: wrong original channel receipt cannot settle a report; same delivery k
   assert.equal(f.host.orchestrator.getAssignmentFacts(sessionId)?.report?.delivered,true);
   await f.host.stop();await f.start();
   assert.equal(calls,2);assert.equal(keys.size,1);
+});
+
+for (const mode of ['pass','fail','unread','malformed'] as const) test(`13: verify_goal read-only evidence gate (${mode})`, async t => {
+  let spawned=false, inspected=false, woke=false;
+  const f=await fixture(t,(body,res)=>{
+    if (JSON.stringify(body.messages[0]).includes('Independently verify the goal')) {
+      assert.deepEqual(body.tools?.map(t=>t.function.name),['read_file']);
+      if (!inspected && mode!=='unread') { inspected=true; return reply(res,'evidence',{path:'check.txt'},'read_file'); }
+      if (inspected) assert.match(JSON.stringify(body.messages.at(-1)),/actual evidence/);
+      return reply(res,mode==='malformed'?'done':JSON.stringify({verdict:mode==='fail'?'fail':'pass',evidence:['checked'],unchecked:[]}));
+    }
+    if (!spawned) {spawned=true;return reply(res,'verify',{action:'verify_goal',title:'gate',objective:'verify check',evidence_paths:['check.txt']});}
+    if (JSON.stringify(body.messages.at(-1)).includes('Background task sub_')) woke=true;
+    reply(res,'ack');
+  });
+  const origin=await f.start();f.configure();const owner=f.host.bridge.mainSessionId;
+  fs.writeFileSync(path.join(f.root,'work','check.txt'),'actual evidence');
+  const r=await fetch(`${origin}/api/v1/bunny/sessions/${owner}/messages`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({clientMsgId:'verify',text:'check goal',autoGenerateTitle:false})});
+  assert.equal(r.status,202);
+  await until(()=>woke && !f.host.harness.isSessionBusy(owner),'no verifier receipt');
+  const task=f.host.subagentManager.listTasks(owner)[0]!;
+  assert.equal(task.status,mode==='pass'?'completed':'failed',task.error??'unexpected result');
+  assert.equal(task.error,({pass:null,fail:'goal_not_verified',unread:'goal_evidence_unread',malformed:'invalid_goal_verdict'})[mode]);
+  assert.equal(f.host.subagentManager.appendToTask(task.taskId,owner,'change criteria').error,'goal_verification_immutable');
 });
