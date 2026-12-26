@@ -80,7 +80,7 @@ const CODE_BRAND_EXEMPT = new Set([
   "LICENSE",
   "README.md",
   "scripts/compliance-check.mjs",
-  ".github/workflows/build-sidestore-ipa.yml",
+  ".github/workflows/sunny-sidestore-artifact.yml",
 ]);
 
 const violations = [];
