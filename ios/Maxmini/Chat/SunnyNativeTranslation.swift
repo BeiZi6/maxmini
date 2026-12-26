@@ -188,20 +188,16 @@ final class SunnyNativeTranslator {
             }
 
             guard activeJob?.id == job.id, !Task.isCancelled else { return }
-            let responses = try await session.translations(from: missing.map { idx, seg in
-                TranslationSession.Request(sourceText: seg.maskedText, clientIdentifier: "\(idx)")
-            })
-            guard activeJob?.id == job.id, !Task.isCancelled else { return }
-            var remaining = Set(missing.map { $0.offset })
-            for resp in responses {
-                guard let key = resp.clientIdentifier, let idx = Int(key), remaining.remove(idx) != nil else { continue }
-                let segment = segments[idx]
-                let text = Self.restorePlaceholders(resp.targetText, map: segment.placeholders)
+            for (idx, segment) in missing {
+                try Task.checkCancellation()
+                guard activeJob?.id == job.id else { return }
+                let response = try await session.translate(segment.maskedText)
+                guard activeJob?.id == job.id, !Task.isCancelled else { return }
+                let text = Self.restorePlaceholders(response.targetText, map: segment.placeholders)
                 outSegments[idx] = text
                 if translatedParagraphs.count >= 256 { translatedParagraphs.removeAll(keepingCapacity: true) }
                 translatedParagraphs[language + ":" + segment.rawText] = text
             }
-            guard remaining.isEmpty else { statusBanner = "部分段落未翻译，请重试"; return }
             let joined = outSegments.joined(separator: "\n\n")
             statusBanner = nil
             pendingCompletion?(joined)
