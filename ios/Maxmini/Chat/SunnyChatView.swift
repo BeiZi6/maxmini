@@ -1392,9 +1392,12 @@ struct SunnyChatView: View {
             if req.canAllowAlways, let scope = req.canonicalScope {
                 Text("本会话授权范围：\(scope)").font(.footnote).textSelection(.enabled)
             }
-            Text(req.summary)
-                .font(.footnote)
-                .foregroundStyle(Theme.Palette.foreground2)
+            if req.summary.count > 180 || req.summary.filter({ $0 == "\n" }).count > 2 {
+                ScrollView { Text(req.summary).font(.footnote).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    .frame(maxHeight: 150)
+            } else {
+                Text(req.summary).font(.footnote).foregroundStyle(Theme.Palette.foreground2)
+            }
             if let cmd = req.commandLine, !cmd.isEmpty {
                 Text(cmd)
                     .font(.caption.monospaced())

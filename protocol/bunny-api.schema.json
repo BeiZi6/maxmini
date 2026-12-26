@@ -11,6 +11,8 @@
         "GET /api/v1/bunny/bootstrap",
         "GET /api/v1/bunny/workbench",
         "POST /api/v1/bunny/sessions/:sessionId/goal/resources",
+        "GET /api/v1/bunny/sessions/:sessionId/controls",
+        "POST /api/v1/bunny/sessions/:sessionId/controls",
         "GET /api/v1/bunny/sessions/:sessionId/goal",
         "POST /api/v1/bunny/sessions/:sessionId/goal",
         "GET /api/v1/bunny/sessions/:sessionId/messages",
@@ -164,6 +166,22 @@
     }
   },
   "$defs": {
+    "SessionControlChange": {
+      "type":"object", "required":["revision","action"],
+      "properties": {
+        "revision":{"type":"integer","minimum":0},
+        "action":{"enum":["flag","shell","prompt","reset","react","grant","takeover","revoke","create","open","pin","save","toggle","remove"]},
+        "key":{"type":"string"},"id":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},
+        "text":{"type":"string"},"value":{"type":"boolean"},"confirm":{"type":"boolean"},"index":{"type":"integer","minimum":0}
+      },
+      "allOf":[{"if":{"properties":{"action":{"const":"shell"}}},"then":{"required":["text"],"properties":{"text":{"enum":["auto","powershell","git-bash"]}}}}]
+    },
+    "SessionControlSnapshot": {
+      "type":"object", "required":["sessionId","revision","flags","objects","devices","channels","unavailable","capacity","used"],
+      "properties":{"sessionId":{"type":"string"},"revision":{"type":"integer"},"flags":{"type":"object","additionalProperties":{"type":"boolean"}},
+        "report":{"type":"object","required":["calls","tokens","unattributed"]},"shellPreference":{"enum":["auto","powershell","git-bash"]},
+        "shellFamily":{"enum":["pwsh","windows-powershell","git-bash","sh"]},"shellSelectable":{"type":"boolean"}}
+    },
     "goalMutation": {"type":"object","required":["action"],"properties":{
       "action":{"enum":["set","edit","verify","pause","resume","limits","stop"]},
       "objective":{"type":"string","maxLength":8000},"goalId":{"type":"string"},"revision":{"type":"integer"},

@@ -46,6 +46,7 @@ import { DecisionConfigError } from "./agent/decision-model-service.js";
 import { LiveBunnyHarnessRuntime } from "./agent/live-harness-runtime.js";
 import { AgentRuntimeConfigError } from "./agent/runtime-config.js";
 import { BunnyOrchestrator } from "./bunny/bunny-orchestrator.js";
+import { ControlError } from './runtime/session-controls.js';
 import { governanceInput, ids, permissionVersions, replyOwner, reviewIdentity } from "./governance/http-input.js";
 import { ArtifactCatalogError } from "./governance/space-context.js";
 import type { BackgroundSubagentManager } from "./runtime/background-subagent.js";
@@ -1379,6 +1380,7 @@ export class MaxminiHostServer {
         this.agentRuntime.goals.retire(targetId);
         this.agentRuntime.abortSession(targetId);
         const deleted = this.hostStore.deleteChatSession(targetId);
+        if(deleted)this.agentRuntime.controls.forget(targetId);
         this.publishEvent("bunny.sessions.updated", { sessions: this.listSessionSummaries() });
         this.sendJson(res, deleted ? 200 : 404, { deleted, sessionId: targetId });
         return;
@@ -1765,6 +1767,7 @@ export class MaxminiHostServer {
             createdAtMs: nowMs,
             updatedAtMs: nowMs,
           };
+          if(job.jobId.startsWith('gcron_'))return this.sendJson(res,409,{error:'goal_schedule_owned'});
           try {
             const scheduled = this.cronScheduler?.upsertJob(job) ?? prepareCronJob(job, nowMs);
             if (!this.cronScheduler) this.hostStore.upsertCronJob(scheduled);
@@ -1789,6 +1792,20 @@ export class MaxminiHostServer {
         return;
       }
 
+      const controlsRoute=/^\/api\/v1\/bunny\/sessions\/([^/]+)\/controls$/.exec(pathname);
+      if(controlsRoute && (method==='GET'||method==='POST')){
+        const sid=decodeURIComponent(controlsRoute[1]!);
+        const body=method==='POST'?await this.readJsonBody(req):undefined;
+        if(sid!==this.bridge.mainSessionId&&!this.hostStore.listChatSessions().some(s=>s.sessionId===sid))return this.sendJson(res,404,{error:'session_not_found'});
+        const controls=this.agentRuntime.controls;
+        try{
+          if(body){
+            controls.change(sid,body,this.agentRuntime.isSessionBusy(sid)||this.agentRuntime.goals.read(sid)?.status==='active');
+            if(['reset','flag','shell'].includes(String(body.action)))this.agentRuntime.getPermissionGate().revokeSessionGrants(sid);
+          }
+          return this.sendJson(res,200,controls.snapshot(sid,this.outlet.listChannels()));
+        }catch(error){if(error instanceof ControlError)return this.sendJson(res,error.status,{error:error.message});throw error;}
+      }
       const goalRoute = /^\/api\/v1\/bunny\/sessions\/([^/]+)\/goal$/.exec(pathname);
       if (goalRoute && (method === 'GET' || method === 'POST')) {
         const sid = decodeURIComponent(goalRoute[1]!);
@@ -2506,6 +2523,7 @@ export class MaxminiHostServer {
         if (method === "PUT") {
           const body = await this.readJsonBody(req);
           const { expectedRevision, sections, tidy } = body;
+          if(tidy===true&&!this.agentRuntime.controls.enabled('tidy'))return this.sendJson(res,403,{error:'tidy_disabled'});
           const summary = body.summary ?? body.content;
           const actor = body.actorSessionId ?? body.sessionId;
           if ((body.actorSessionId !== undefined && body.actorSessionId !== this.bridge.mainSessionId)
@@ -2635,6 +2653,7 @@ export class MaxminiHostServer {
               });
             }
           }
+          if(this.agentRuntime.controls.prohibited(text))return this.sendJson(res,403,{error:'content_blocked'});
           const existingCount = this.bridge.listMessages(sessionId).length;
           const result = this.bridge.enqueueUserMessage({
             sessionId,

@@ -117,6 +117,31 @@ export class WorktreeExecutionService {
     return this.getClaim(taskId)?.allocation ?? null;
   }
 
+  // Only the orchestrator can establish a predecessor relationship. Keep the same
+  // claim, checkout, branch and base; never replace dirty work with a fresh clone.
+  async resumeIsolated(taskId: string, workspace: string, predecessor?: string): Promise<WorktreeAllocation> {
+    const current = this.getClaim(taskId);
+    const claim = current ?? (predecessor ? this.getClaim(predecessor) : null);
+    if (!claim) {
+      if (predecessor) throw new WorktreeError('WORKTREE_MISSING', 'Predecessor checkout is unavailable');
+      return this.allocate({ taskId, workspacePath: workspace, worktree: true });
+    }
+    const a = claim.allocation;
+    checkPath(a.isWorktree && claim.exclusive && a.requestedPath === fs.realpathSync(workspace)
+      && a.taskId === (current ? taskId : predecessor) && fs.realpathSync(a.effectiveCwd) === a.effectiveCwd);
+    await this.verifyTree(a);
+    if (current) {
+      checkPath(this.getClaim(taskId)?.allocation.allocationId === a.allocationId);
+      return a;
+    }
+    const prior = a.taskId;
+    a.taskId = taskId;
+    const moved = this.withDb(db => db.prepare('UPDATE claims SET task=?,payload=? WHERE task=? AND id=?')
+      .run(taskId, JSON.stringify(claim), prior, a.allocationId));
+    checkPath(moved.changes === 1);
+    return a;
+  }
+
   listAllocations(): WorktreeAllocation[] {
     return this.withDb(db => this.claims(db).map(c => c.allocation));
   }

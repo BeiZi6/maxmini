@@ -412,6 +412,53 @@
         "packages/maxmini-host/test/v3-background-host.test.ts",
         "apps/maxmini-desktop/internal/app/native_flow_test.go"
       ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/agent-shell/contracts.ts",
+      "upstreamPath": "packages/local-runtime-v2/src/service/agent-shell/contracts.ts",
+      "classification": "direct-port",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "sourceSha256": "d83ffb7636bbcbc85ee0b1c54489433dfb4c0decce72cb22210ad4996a503a13",
+      "changes": "Unmodified public shell contract and preference selection.",
+      "dependencies": [],
+      "productionCallsite": "packages/maxmini-host/src/runtime/session-controls.ts",
+      "tests": [
+        "packages/maxmini-host/test/v3-background-host.test.ts"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/agent-shell/windows-shell-detector.ts",
+      "upstreamPath": "packages/local-runtime-v2/src/service/agent-shell/windows-shell-detector.ts",
+      "classification": "adapted-port",
+      "license": "MIT (Copyright (c) 2026 MiniMax Code)",
+      "sourceSha256": "afcf09eb9afa8eb3f96a73f1d2ea1be8af788b12e10765843097c8311da68f21",
+      "changes": "Limit where.exe to PATH, excluding the working directory from automatic probes.",
+      "dependencies": [
+        "./contracts.js",
+        "node:child_process",
+        "node:fs/promises",
+        "node:path"
+      ],
+      "productionCallsite": "packages/maxmini-host/src/runtime/session-controls.ts",
+      "tests": [
+        "packages/maxmini-host/test/v3-background-host.test.ts"
+      ]
+    },
+    {
+      "localPath": "packages/maxmini-host/src/runtime/session-controls.ts",
+      "upstreamPath": "Sunny V2 independent session policy and device ports; public service contracts listed in acceptance matrix",
+      "classification": "independent-implementation",
+      "license": "Sunny; third-party shell dependencies retain their own MIT attribution",
+      "changes": "SQLite per-session policies, user-owned objects, reports, grants and command binding. No external account entitlements.",
+      "dependencies": [
+        "node:crypto",
+        "../vendor-upstream/minimax-code/agent-shell/contracts.js",
+        "../vendor-upstream/minimax-code/agent-shell/windows-shell-detector.js"
+      ],
+      "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts",
+      "tests": [
+        "packages/maxmini-host/test/v3-background-host.test.ts"
+      ]
     }
   ]
 }

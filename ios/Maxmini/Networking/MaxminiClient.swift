@@ -643,6 +643,12 @@ actor MaxminiClient {
         return try await request(method: "POST", path: "/api/v1/bunny/questionnaires/\(Self.component(question.id))/reply", body: body, acceptConflict: true)
     }
 
+    func sessionControls(sessionId: String, change: ControlChange?) async throws -> SessionControlViewData {
+        let path = "/api/v1/bunny/sessions/\(Self.component(sessionId))/controls"
+        guard let change else { return try await request(method: "GET", path: path) }
+        return try await request(method: "POST", path: path, body: try encoder.encode(change), expectedStatus: 200)
+    }
+
     func threadGoal(sessionId: String, change: SunnyGoalChange?) async throws -> SunnyGoalEnvelope {
         let path = "/api/v1/bunny/sessions/\(Self.component(sessionId))/goal"
         guard let change else { return try await request(method: "GET", path: path) }

@@ -396,7 +396,13 @@ func (a *App) viewApprovalCard(c *ui.Context, p Palette, req hostclient.Permissi
 				}
 				ui.Spacer(c)
 			})
-			ui.Text(c, req.Summary).FontSize(12.5).LineHeight(1.42).TextColor(p.SecondaryFg)
+			if len(req.Summary)>180 || strings.Count(req.Summary, "\n")>2 {
+				ui.Scroll(c.Key("summary-"+req.RequestID)).FillWidth().Height(122).Children(func(){
+					ui.Text(c, req.Summary).FillWidth().FontSize(12.5).LineHeight(1.42).TextColor(p.SecondaryFg)
+				})
+			} else {
+				ui.Text(c, req.Summary).FillWidth().FontSize(12.5).LineHeight(1.42).TextColor(p.SecondaryFg)
+			}
 ui.Text(c,a.requestSource(req.SessionID,req.SpaceID)+"  ·  "+req.CanonicalScope).FontSize(11).TextColor(p.MutedFg)
 			if req.CommandLine != "" {
 				ui.Box(c).FillWidth().PaddingX(10).PaddingY(6).Radius(8).Background(p.CodeBlockBg).Border(1, p.CodeBlockEdge).Children(func() {

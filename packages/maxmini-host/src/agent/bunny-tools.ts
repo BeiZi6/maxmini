@@ -9,6 +9,7 @@
 
 import { prepareCronJob } from "../runtime/cron-scheduler.js";
 import { spawn } from "node:child_process";
+import { commandLine, type CommandShell } from '../runtime/command-shell.js';
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -76,6 +77,9 @@ export interface BunnyToolFactoryDeps {
   worktreeService?: WorktreeExecutionService;
   subagentManager?: BackgroundSubagentManager;
   goalOwner?:string;
+  goalScheduleKey?:string;
+  onReminder?:()=>void;
+  approvedShell?:(params:object)=>Promise<CommandShell>;
   goalAssetDir?:string;
   onGoalCommand?:(id:string)=>void;
   onSpawnSubagent?: (input: { title: string; objective: string; verifyPaths?: string[]; model?: string; maxSteps?: number; maxTokens?: number; timeoutMs?: number }) => ReturnType<BackgroundSubagentManager["spawnSubagent"]>;
@@ -106,6 +110,22 @@ function resolveWorkspacePath(workspaceRoot: string, rawPath: string, allowedExt
     }
   }
   throw new Error(`Path '${rawPath}' escapes workspace root '${root}'.`);
+}
+
+// Never serialize the approval snapshot in model-visible arguments or persisted events.
+const writeChecks = new WeakMap<object, () => boolean>();
+export function reviewWrite(root:string,args:Record<string,unknown>){
+  const raw=String(args.path??''), file=resolveWorkspacePath(root,raw);
+  const snapshot=()=>{
+    const stat=fs.lstatSync(file,{throwIfNoEntry:false});
+    if(!stat)return 'new';
+    if(!stat.isFile()||stat.nlink!==1||stat.size>16*1024*1024)throw Error('write_review_unavailable');
+    return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  };
+  const before=snapshot(),data=String(args.content??'');
+  const description=`${before==='new'?'新建':'覆盖'} ${raw} · ${Buffer.byteLength(data)} 字节\n${data.slice(0,1200)}${data.length>1200?'\n…仅显示前 1200 字符':''}`;
+  const current=()=>String(args.content??'')===data && args.path===raw && resolveWorkspacePath(root,raw)===file && snapshot()===before;
+  return {description,current,bind:()=>writeChecks.set(args,current)};
 }
 
 const SKIP_SEARCH_DIRS = new Set(["node_modules", ".git", "dist", "build", ".worktrees", ".venv"]);
@@ -330,7 +350,10 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
     execute: async (_toolCallId, params) => {
       const resolved = safePath(String(params.path ?? ""));
       const content = String(params.content ?? "");
+      const check=writeChecks.get(params);
+      if(check && !check())throw Error('review_outdated');
       fs.mkdirSync(path.dirname(resolved), { recursive: true });
+      if(check && !check())throw Error('review_outdated');
       fs.writeFileSync(resolved, content, "utf8");
       return {
         content: [{ type: "text", text: `Wrote ${Buffer.byteLength(content, "utf8")} bytes to ${String(params.path)}.` }],
@@ -347,7 +370,7 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
     parameters: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Substring or regex to search for in file contents or names." },
+        query: { type: "string", description: "Case-insensitive substring in file contents or names (400 files, 512 KiB each, 40 content hits)." },
         dir: { type: "string", description: "Optional workspace-relative subdirectory." },
         mode: { type: "string", enum: ["content", "filename"], description: "Search mode (default content)." },
       },
@@ -414,17 +437,15 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
         return { content: [{ type: "text", text: "Command must not be empty." }], isError: true };
       }
       const timeoutMs = Math.min(120_000, Math.max(1000, Number(params.timeout_ms ?? 30_000)));
+      const binding = await deps.approvedShell?.(params);
+      signal?.throwIfAborted();
       if (params.background === true) {
         if (!deps.subagentManager || deps.isSubtask || signal?.aborted) return { isError: true, content: [{ type: "text", text: "Background execution unavailable" }] };
-        const result = deps.subagentManager.spawnBackgroundCommand({ ownerSessionId: deps.sessionId, goalOwner:deps.goalOwner, command, cwd: deps.workspaceRoot, timeoutMs });
+        const result = deps.subagentManager.spawnBackgroundCommand({ ownerSessionId: deps.sessionId, goalOwner:deps.goalOwner, command, binding, cwd: deps.workspaceRoot, timeoutMs });
         if(result.ok)deps.onGoalCommand?.(result.task.taskId);
         return { isError: !result.ok, content: [{ type: "text", text: JSON.stringify(result) }] };
       }
-      const shellCmd = process.platform === "win32" ? "powershell.exe" : "/bin/sh";
-      const shellArgs =
-        process.platform === "win32"
-          ? ["-NoProfile", "-NonInteractive", "-Command", command]
-          : ["-lc", command];
+      const [shellCmd, shellArgs] = commandLine(command, binding);
 
       return new Promise((resolve) => {
         const child = spawn(shellCmd, shellArgs, {
@@ -989,6 +1010,7 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
         if (action === "takeover") {
           const prev = deps.bridge.getAssignment(id);
           const out = deps.orchestrator!.takeoverAssignment(id, {
+            operationId: `${deps.turnId}:${_toolCallId}`,
             assignerSessionId: deps.sessionId,
             spaceId: prev?.spaceId ?? deps.spaceId,
             title: String(params.title ?? prev?.title ?? "Takeover Task"),
@@ -1035,7 +1057,7 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
 
   // B7 & B6: Formal Cron scheduling & Memory search/save tools
   if (deps.hostStore) {
-    tools.push({
+    if(!deps.isSubtask) tools.push({
       name: "schedule_cron",
       label: "Schedule Cron / Reminder",
       description: "Create, list, or delete persistent cron jobs and one-shot self-reminders bound to the origin channel.",
@@ -1054,16 +1076,19 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
       },
       execute: async (_toolCallId, params) => {
         const action = String(params.action ?? "list");
+        const prefix=deps.goalScheduleKey?`gcron_${deps.goalScheduleKey}_`:'cron_';
+        const owned=deps.hostStore!.listCronJobs().filter(j=>j.sessionId===deps.sessionId && (deps.goalScheduleKey?j.jobId.startsWith(prefix):!j.jobId.startsWith('gcron_')));
         if (action === "list") {
-          return { content: [{ type: "text", text: JSON.stringify(deps.hostStore!.listCronJobs().filter(j => j.sessionId === deps.sessionId), null, 2) }] };
+          return { content: [{ type: "text", text: JSON.stringify(owned, null, 2) }] };
         }
         if (action === "delete") {
-          const ok = deps.hostStore!.listCronJobs().some(j => j.sessionId === deps.sessionId && j.jobId === params.job_id) && deps.hostStore!.deleteCronJob(String(params.job_id ?? ""));
+          const ok = owned.some(j => j.jobId === params.job_id) && deps.hostStore!.deleteCronJob(String(params.job_id ?? ""));
           return { content: [{ type: "text", text: ok ? "Deleted cron job." : "Job not found." }], isError: !ok };
         }
+        if(action!=='create'||typeof params.prompt!=='string'||!params.prompt.trim()||params.prompt.length>4000)return {isError:true,content:[{type:'text',text:'invalid_schedule'}]};
         const nowMs = Date.now();
         const job = {
-          jobId: `cron_${crypto.randomUUID().slice(0, 8)}`,
+          jobId: prefix+crypto.randomUUID(),
           name: String(params.name ?? "定时任务"),
           cronExpression: typeof params.cron_expression === "string" ? params.cron_expression : null,
           runAtMs: typeof params.run_at_ms === "number" ? params.run_at_ms : null,
@@ -1080,6 +1105,7 @@ export function createBunnyAgentTools(deps: BunnyToolFactoryDeps): AgentTool[] {
         };
         const scheduled = prepareCronJob(job, nowMs);
         deps.hostStore!.upsertCronJob(scheduled);
+        deps.onReminder?.();
         return { content: [{ type: "text", text: `Scheduled job ${job.jobId}` }], details: { job: scheduled } };
       },
     });

@@ -68,7 +68,8 @@ function sandbox(t: TestContext) {
   const base = path.resolve(root, ".tmp", "bg-check");
   fs.mkdirSync(base, { recursive: true });
   const dir = fs.mkdtempSync(path.join(base, "tasks-"));
-  t.after(() => fs.promises.rm(dir, { recursive: true, maxRetries: 5 }));
+  // Budget settlement precedes process close; Windows retains the cwd until then.
+  t.after(() => fs.promises.rm(dir, { recursive: true, maxRetries: 12, retryDelay: 100 }));
   return dir;
 }
 

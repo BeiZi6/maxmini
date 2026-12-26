@@ -13,6 +13,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { commandLine, type CommandShell } from './command-shell.js';
 
 export type ManagedTaskNamespace = "sub" | "bg";
 export type ManagedTaskStatus = "running" | "completed" | "failed" | "stopped" | "budget_exceeded";
@@ -299,6 +300,7 @@ export class BackgroundSubagentManager {
   }
 
   spawnBackgroundCommand(input: {
+    binding?: CommandShell;
     goalOwner?:string;
     ownerSessionId: string;
     command: string;
@@ -311,8 +313,7 @@ export class BackgroundSubagentManager {
     const { entry } = result;
     try {
       const windows = process.platform === "win32";
-      const shell = windows ? "powershell.exe" : "/bin/sh";
-      const args = windows ? ["-NoProfile", "-NonInteractive", "-Command", input.command] : ["-c", input.command];
+      const [shell, args] = commandLine(input.command, input.binding);
       const child = spawn(shell, args, {
         cwd: input.cwd, windowsHide: true, detached: !windows, stdio: ["ignore", "pipe", "pipe"],
       });

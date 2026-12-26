@@ -352,6 +352,10 @@ export interface DecisionModelServiceOptions {
     provider: string;
     inputTokens: number;
     outputTokens: number;
+    totalTokens: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    reasoningTokens?: number;
     latencyMs: number;
   }) => void;
 }
@@ -635,7 +639,7 @@ export class DecisionModelService {
           attachmentCount,
           historyTurns,
           lastTurnUsedTools,
-        },input.meter);
+        },input.meter, input.sessionId, started);
         if (remote) {
           const latencyMs = Math.max(1, Date.now() - started);
           const resolved = clampEffort(remote.wanted, capability);
@@ -646,16 +650,6 @@ export class DecisionModelService {
             decisionModel: cfg.model,
             expiresAtMs: Date.now() + CACHE_TTL_MS,
           });
-          if (remote.usage && this.onDecisionUsage) {
-            this.onDecisionUsage({
-              sessionId: input.sessionId,
-              model: cfg.model,
-              provider: this.catalog?.resolveExecutionCandidates("", "decision")[0]?.providerId ?? cfg.provider,
-              inputTokens: remote.usage.inputTokens,
-              outputTokens: remote.usage.outputTokens,
-              latencyMs,
-            });
-          }
           return {
             mode: "auto",
             wantedEffort: remote.wanted,
@@ -705,7 +699,9 @@ export class DecisionModelService {
     cfg: DecisionModelConfig,
     apiKey: string | null,
     featurePack: Record<string, unknown>,
-    meter?: DecideTurnEffortInput['meter']
+    meter: DecideTurnEffortInput['meter'],
+    sessionId: string,
+    started: number
   ): Promise<{
     wanted: ResolvedModelEffort;
     reason: string;
@@ -716,9 +712,18 @@ export class DecisionModelService {
     const fetchImpl: typeof fetch = meter ? (url,opts)=>{meter.request();return this.fetchImpl(url,opts);} : this.fetchImpl;
     const prompt = redactMetadata(JSON.stringify(featurePack));
     const response = this.catalog?.hasRoleBinding("decision")
-      ? await this.catalog.runAuxiliary("decision", c => requestModelText(fetchImpl, c, DECISION_SYSTEM_PROMPT, prompt, 48, signal))
-      : await requestModelText(fetchImpl, { ...cfg, apiKey }, DECISION_SYSTEM_PROMPT, prompt, 48, signal);
+      ? await this.catalog.runAuxiliary("decision", async c => ({
+          ...await requestModelText(fetchImpl, c, DECISION_SYSTEM_PROMPT, prompt, 48, signal),
+          provider: c.providerId, model: c.model,
+        }))
+      : { ...await requestModelText(fetchImpl, { ...cfg, apiKey }, DECISION_SYSTEM_PROMPT, prompt, 48, signal),
+          provider: cfg.provider, model: cfg.model };
     meter?.account(response.usage?.totalTokens ?? 0,response.usage ?? undefined);
+    // A billed response still counts when its decision cannot be parsed.
+    if (response.usage) this.onDecisionUsage?.({
+      ...response.usage, sessionId, provider: response.provider, model: response.model,
+      latencyMs: Math.max(1, Date.now() - started),
+    });
     const rawContent = response.text;
     if (!rawContent) return null;
 

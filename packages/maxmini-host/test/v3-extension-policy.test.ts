@@ -26,12 +26,13 @@ function fixture(t: TestContext) {
     registries.push(reg);
     return reg;
   };
-  t.after(() => {
+  t.after(async () => {
     gate.dispose();
     for (const reg of registries) reg.dispose();
     bridge.close();
     hostStore.close();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    // Allow the stdio child to close its Windows cwd handle after disposal.
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 });
   });
   const ctx = { sessionId: "one", spaceId: null, turnId: "turn", workspaceRoot, permissionMode: "default" as const };
   return { bridge, gate, ctx, registry, hostStore, dataDir, workspaceRoot, minimaxHomeDir };

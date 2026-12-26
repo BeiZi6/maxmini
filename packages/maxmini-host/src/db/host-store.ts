@@ -184,6 +184,7 @@ export class MaxminiHostStore {
         output_tokens INTEGER NOT NULL DEFAULT 0,
         cache_read_tokens INTEGER NOT NULL DEFAULT 0,
         cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        unattributed_tokens INTEGER NOT NULL DEFAULT 0,
         estimated_cost_usd REAL NOT NULL DEFAULT 0,
         context_fill_tokens INTEGER NOT NULL DEFAULT 0,
         context_window_limit INTEGER NOT NULL DEFAULT 0,
@@ -392,6 +393,9 @@ export class MaxminiHostStore {
     const queueCols = this.db.prepare("PRAGMA table_info(maxmini_turn_queue)").all();
     if (!queueCols.some(c => c.name === "turn_id")) this.db.exec("ALTER TABLE maxmini_turn_queue ADD COLUMN turn_id TEXT");
     const usageCols = this.db.prepare("PRAGMA table_info(usage_events)").all() as Array<{ name: string }>;
+    if (!usageCols.some(c => c.name === 'unattributed_tokens')) {
+      this.db.exec('ALTER TABLE usage_events ADD COLUMN unattributed_tokens INTEGER NOT NULL DEFAULT 0');
+    }
     if (!usageCols.some((c) => c.name === "reasoning_tokens")) {
       this.db.exec("ALTER TABLE usage_events ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;");
     }
@@ -804,9 +808,9 @@ export class MaxminiHostStore {
       .prepare(
         `INSERT OR REPLACE INTO usage_events (
            event_id, ts_ms, day_key, session_id, space_id, turn_id, source_kind,
-           provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+           provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, unattributed_tokens,
            estimated_cost_usd, context_fill_tokens, context_window_limit, reasoning_tokens, latency_ms, estimated
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         event.eventId,
@@ -822,6 +826,7 @@ export class MaxminiHostStore {
         Math.max(0, Math.round(event.outputTokens)),
         Math.max(0, Math.round(event.cacheReadTokens)),
         Math.max(0, Math.round(event.cacheWriteTokens)),
+        Math.max(0, Math.round(event.unattributedTokens ?? 0)),
         Number.isFinite(event.estimatedCostUsd) ? Math.max(0, event.estimatedCostUsd) : 0,
         Math.max(0, Math.round(event.contextFillTokens)),
         Math.max(0, Math.round(event.contextWindowLimit)),
@@ -855,6 +860,7 @@ export class MaxminiHostStore {
            COALESCE(SUM(output_tokens), 0) AS output_tokens,
            COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+           COALESCE(SUM(unattributed_tokens), 0) AS unattributed_tokens,
            COALESCE(SUM(estimated_cost_usd), 0) AS estimated_cost_usd,
            COUNT(*) AS turns
          FROM usage_events
@@ -865,12 +871,14 @@ export class MaxminiHostStore {
     const outputTokens = Number(row?.output_tokens ?? 0);
     const cacheReadTokens = Number(row?.cache_read_tokens ?? 0);
     const cacheWriteTokens = Number(row?.cache_write_tokens ?? 0);
+    const unattributedTokens = Number(row?.unattributed_tokens ?? 0);
     return {
       inputTokens,
       outputTokens,
       cacheReadTokens,
       cacheWriteTokens,
-      totalTokens: inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens,
+      ...(unattributedTokens ? { unattributedTokens } : {}),
+      totalTokens: inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens + unattributedTokens,
       estimatedCostUsd: Number(Number(row?.estimated_cost_usd ?? 0).toFixed(4)),
       turns: Number(row?.turns ?? 0),
     };
@@ -897,7 +905,7 @@ export class MaxminiHostStore {
         `SELECT
            model,
            provider,
-           COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS total_tokens,
+           COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + unattributed_tokens), 0) AS total_tokens,
            COALESCE(SUM(estimated_cost_usd), 0) AS estimated_cost_usd
          FROM usage_events
          WHERE ts_ms >= ?
@@ -1074,7 +1082,7 @@ export class MaxminiHostStore {
       .prepare(
         `SELECT
            COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
-           COALESCE(SUM(CASE WHEN source_kind = 'decision' THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens ELSE 0 END), 0) AS decision_tokens
+           COALESCE(SUM(CASE WHEN source_kind = 'decision' THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + unattributed_tokens ELSE 0 END), 0) AS decision_tokens
          FROM usage_events
          WHERE ts_ms >= ?`
       )
@@ -1108,7 +1116,7 @@ export class MaxminiHostStore {
       .prepare(
         `SELECT day_key, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens,
            COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens, COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
-           COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS total_tokens
+           COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + unattributed_tokens), 0) AS total_tokens
          FROM usage_events WHERE ts_ms >= ? GROUP BY day_key ORDER BY day_key ASC`
       )
       .all(sinceSeries) as Array<Record<string, unknown>>;
@@ -1133,7 +1141,7 @@ export class MaxminiHostStore {
     const provRows = this.db
       .prepare(
         `SELECT provider, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
-           COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS total_tokens
+           COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + unattributed_tokens), 0) AS total_tokens
          FROM usage_events WHERE ts_ms >= ? GROUP BY provider ORDER BY total_tokens DESC`
       )
       .all(startOf30d) as Array<Record<string, unknown>>;
@@ -1153,7 +1161,7 @@ export class MaxminiHostStore {
     });
     const srcRows = this.db
       .prepare(
-        `SELECT source_kind, COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS total_tokens, COUNT(*) AS turns
+        `SELECT source_kind, COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + unattributed_tokens), 0) AS total_tokens, COUNT(*) AS turns
          FROM usage_events WHERE ts_ms >= ? GROUP BY source_kind ORDER BY total_tokens DESC`
       )
       .all(startOf30d) as Array<Record<string, unknown>>;

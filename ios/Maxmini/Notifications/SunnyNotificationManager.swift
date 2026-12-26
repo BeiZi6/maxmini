@@ -80,7 +80,7 @@ final class SunnyNotificationManager: NSObject, UNUserNotificationCenterDelegate
         guard !ProcessInfo.processInfo.arguments.contains("--ui-audit-fixture") else { return }
         let content = UNMutableNotificationContent()
         content.title = "Sunny 请求审批 · \(req.toolName)"
-        content.body = req.summary.isEmpty ? "电脑端操作需要你确认放行" : req.summary
+        content.body = "请打开 Sunny 查看操作详情"
         content.sound = .default
         content.categoryIdentifier = Self.approvalCategoryId
         content.threadIdentifier = req.spaceId ?? req.sessionId

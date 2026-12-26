@@ -8,6 +8,7 @@
  */
 
 import crypto from "node:crypto";
+import { SessionControls, repetitionGuard, type SessionDevice } from '../runtime/session-controls.js';
 import { ThreadGoals, type GoalRun } from './thread-goal.js';
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
@@ -55,6 +56,7 @@ import {
   type AfterToolCallResult,
   type StreamFn,
 } from "../vendor-upstream/minimax-code/index.js";
+import { reviewWrite } from './bunny-tools.js';
 import type { DelegateSubtaskRequest, DelegateSubtaskResult, BunnyToolFactoryDeps } from "./bunny-tools.js";
 import { createMultiProviderStreamFn, probeRuntimeConnection } from "./llm-stream-adapter.js";
 import { AgentPermissionGate } from "./permission-gate.js";
@@ -63,6 +65,7 @@ import { AgentRuntimeConfigService } from "./runtime-config.js";
 type ManagedRun = Parameters<Parameters<BackgroundSubagentManager["spawnSubagent"]>[0]["runFn"]>[0];
 
 export interface LiveHarnessRuntimeOptions {
+  sessionDevices?:readonly SessionDevice[];
   bridge: LocalBunnyRuntimeBridge;
   hostStore: MaxminiHostStore;
   outlet: MaxminiRealtimeOutlet;
@@ -280,6 +283,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
   private readonly onMessageDelta?: (sessionId: string, turnId: string, delta: string) => void;
   private readonly onRuntimeEvent?: (type: string, payload: Record<string, unknown>) => void;
   private readonly calls = new InFlightCalls();
+  readonly controls:SessionControls;
   private closing = false;
   // Delay only the failed notification. Owner input must still be allowed through.
   private readonly deferredWakes = new Map<string, NodeJS.Timeout>();
@@ -293,6 +297,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
   constructor(options: LiveHarnessRuntimeOptions) {
     super();
     this.hostStore = options.hostStore;
+    this.controls=new SessionControls(this.hostStore,options.env??{},options.sessionDevices);
     this.bridge = options.bridge;
     this.bridge.bindMessageSource(this.hostStore);
     this.outlet = options.outlet;
@@ -328,8 +333,10 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
             model: u.model,
             inputTokens: u.inputTokens,
             outputTokens: u.outputTokens,
-            cacheReadTokens: 0,
-            cacheWriteTokens: 0,
+            cacheReadTokens: u.cacheReadTokens ?? 0,
+            cacheWriteTokens: u.cacheWriteTokens ?? 0,
+            totalTokens: u.totalTokens,
+            reasoningTokens: u.reasoningTokens,
             latencyMs: u.latencyMs,
             estimated: false,
           });
@@ -342,6 +349,15 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     this.goalVerifierOptIn=options.env?.SUNNY_GOAL_VERIFICATION==='subagent';
     this.goals = new ThreadGoals(this.hostStore.db, {
       assetDir:path.resolve(path.dirname(this.attachmentsDir??this.hostStore.dbPath),'goal-assets'),
+      executable: sid => !this.controls.flags(sid).plan,
+      hold: run => {
+        const sid=run.g.sessionId;
+        this.activeControllers.set(sid,run.controller);
+        return ()=>{
+          if(this.activeControllers.get(sid)===run.controller)this.activeControllers.delete(sid);
+          this.drainNextQueuedTurn(sid);
+        };
+      },
       concluded: (sid,id) => {
         const task=this.orchestrator?.getAssignmentFacts(id);
         return task?.spec.assignerSessionId===sid && task.completion?.reason==='review_passed';
@@ -384,6 +400,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     outputTokens: number;
     cacheReadTokens: number;
     cacheWriteTokens: number;
+    totalTokens?: number;
     reasoningTokens?: number;
     latencyMs: number;
     estimated?: boolean;
@@ -391,9 +408,11 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     const nowMs = Date.now();
     const meta = this.magpieBridge?.getModelMetadata(params.model) ?? null;
     const contextWindowLimit = meta?.contextWindow ?? 0;
+    const classified = params.inputTokens + params.outputTokens + params.cacheReadTokens + params.cacheWriteTokens;
+    const unattributedTokens = Number.isSafeInteger(params.totalTokens) ? Math.max(0, params.totalTokens! - classified) : 0;
     const contextFillTokens =
       params.sourceKind === "chat" || params.sourceKind === "subtask"
-        ? params.inputTokens + params.cacheReadTokens + params.cacheWriteTokens + params.outputTokens
+        ? classified + unattributedTokens
         : 0;
     let estimatedCostUsd = 0;
     if (meta?.pricing) {
@@ -417,7 +436,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         inputTokens: params.inputTokens,
         outputTokens: params.outputTokens,
         cacheReadTokens: params.cacheReadTokens,
-        cacheWriteTokens: params.cacheWriteTokens,
+        cacheWriteTokens: params.cacheWriteTokens, unattributedTokens,
         estimatedCostUsd,
         contextFillTokens,
         contextWindowLimit,
@@ -429,7 +448,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         sessionId: params.sessionId,
         sourceKind: params.sourceKind,
         model: params.model,
-        totalTokens: params.inputTokens + params.outputTokens + params.cacheReadTokens + params.cacheWriteTokens,
+        totalTokens: classified + unattributedTokens, unattributedTokens,
         contextFillTokens,
         contextWindowLimit,
       });
@@ -454,7 +473,8 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       onAsyncDelegateSubtask: req => this.dispatchAsyncAssignment(this.bridge.mainSessionId, req),
     }).map((t) => t.name);
     const mcpNames = this.extensionRegistry?.listCachedMcpToolNames() ?? [];
-    return Array.from(new Set([...base, ...mcpNames]));
+    const sid=this.bridge.mainSessionId;
+    return Array.from(new Set([...base,...mcpNames,...this.controls.deviceTools(sid).map(t=>t.name)])).filter(this.controls.policy(sid));
   }
 
   getConfigView(): AgentRuntimeConfigView {
@@ -608,6 +628,15 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     this.modelCatalog = catalog;
     this.orchestrator = orchestrator;
     catalog?.attachRuntimeServices(this.configService, this.decisionService);
+    orchestrator.setGoalReentry((task)=>{
+      const run=this.goals.reclaim(task.spec.assignerSessionId,task.spec.goalOwner!,task.sessionId);
+      if(!run)return;
+      return {binding:run.binding,track:(id:string)=>{
+        this.goals.activateChild(run);
+        if(id!==task.sessionId)run.replaceChild(task.sessionId,'taken_over');
+        this.trackAssignment(run,id);
+      }};
+    });
     orchestrator.setRunnerFactory(spec => ctx => this.calls.admit("run", () => this.runAssignment(spec, ctx)));
     orchestrator.setReviewer((task, signal) => this.calls.admit("run", () => this.reviewAssignment(task, signal)));
   }
@@ -678,8 +707,12 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       ...(run?{goalOwner:run.binding,reportBack:false,requestId:`${run.g.goalId}:${req.requestId}`}:{ }),
       model: modelRef || this.configService.getConfig().model,
       title: plugin?.summary.displayName ? `${plugin.summary.displayName}: ${req.title}` : req.title });
-    if(run){
-      const id=receipt.sessionId;
+    if(run)this.trackAssignment(run,receipt.sessionId);
+    this.controls.observe(assignerSessionId,'task');
+    return receipt;
+  }
+  private trackAssignment(run:GoalRun,id:string) {
+    const assignerSessionId=run.g.sessionId;
       run.child(id,'assignment',()=>{
         const t=this.orchestrator!.getAssignmentFacts(id);
         if(!t||t.spec.goalOwner!==run.binding)return {status:'failed',result:'assignment_unavailable'};
@@ -692,8 +725,6 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         if(task?.pendingStart&&!task.started)this.orchestrator!.cancelAssignment(id,assignerSessionId);
         else this.orchestrator!.stopAssignment(id,assignerSessionId);
       });
-    }
-    return receipt;
   }
 
   private spawnFor(ownerSessionId: string, spaceId: string | null,goal?:GoalRun): BunnyToolFactoryDeps["onSpawnSubagent"] {
@@ -745,7 +776,14 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     let preAllocatedCwd = req.workspaceDir || this.workspaceRoot;
     if (req.worktree) {
       if (!this.worktreeService) throw new Error("worktree_unavailable");
-      const allocation = this.worktreeService.getAllocation(taskId) ?? await this.worktreeService.allocate({ taskId, workspacePath: preAllocatedCwd, worktree: true });
+      const task = this.orchestrator?.getAssignmentFacts(subSessionId);
+      if (!task || task.taskId !== taskId || task.generation !== ctx.generation || task.completion) throw Error('assignment_outdated');
+      const previous = task.predecessorSessionId ? this.orchestrator?.getAssignmentFacts(task.predecessorSessionId) : undefined;
+      if (task.predecessorSessionId && (!previous || previous.successorSessionId !== subSessionId ||
+          previous.completion?.reason !== 'taken_over' || !previous.spec.worktree ||
+          previous.spec.assignerSessionId !== req.assignerSessionId || previous.spec.spaceId !== req.spaceId ||
+          previous.spec.workspaceDir !== req.workspaceDir)) throw Error('worktree_predecessor_mismatch');
+      const allocation = await this.worktreeService.resumeIsolated(taskId, preAllocatedCwd, previous?.taskId);
       preAllocatedCwd = allocation.effectiveCwd;
     }
     signal.throwIfAborted();
@@ -775,6 +813,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
 
     try {
       const builtinSubTools = buildLocalToolRegistry({
+        approvedShell: params=>this.controls.approvedShell(req.assignerSessionId,params),
         goalAssetDir:path.resolve(path.dirname(this.attachmentsDir??this.hostStore.dbPath),'goal-assets'),
         bridge: this.bridge,
         searchRegistry: this.searchRegistry,
@@ -790,8 +829,9 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         onDeliverableRecorded: artifact => { if (artifact.path) {recorded.push(artifact.path);owner?.recordFile(path.relative(this.workspaceRoot,artifact.path));} },
         onSubmitVerdict: (v) => { structuredVerdict = v; },
       });
-      const mcpTools = !managed && this.extensionRegistry ? await this.extensionRegistry.getMcpAgentTools({ signal, allowServers: pluginSubagent?.summary.mcpServers, disallowedTools: pluginSubagent?.summary.disallowedTools }) : [];
-      const subTools = verifyPaths ? builtinSubTools.filter(t => t.name === 'read_file').map(t => ({ ...t,
+      const flags=this.controls.flags(req.assignerSessionId);
+      const mcpTools = !managed && flags.mcp && !flags.plan && this.extensionRegistry ? await this.extensionRegistry.getMcpAgentTools({ signal, allowServers: pluginSubagent?.summary.mcpServers, disallowedTools: pluginSubagent?.summary.disallowedTools }) : [];
+      const subTools = (verifyPaths ? builtinSubTools.filter(t => t.name === 'read_file').map(t => ({ ...t,
         execute: (async (id,args,sig) => {
           const result = await t.execute(id,args,sig);
           if (!result.isError && result.content.some(c=>c.text.replace(/^\d+: /gm,'').trim()) && typeof args.path === 'string') inspectedGoalPaths.add(path.resolve(preAllocatedCwd,args.path));
@@ -799,7 +839,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         }) as AgentTool['execute'],
       })) : managed ? builtinSubTools.filter(t => t.name === "read_file" || t.name === "search_files")
         : pluginSubagent ? filterToolsForSubagent(builtinSubTools, mcpTools, pluginSubagent)
-        : [...builtinSubTools, ...mcpTools];
+        : [...builtinSubTools, ...mcpTools]).filter(t=>this.controls.allowed(req.assignerSessionId,t.name,flags));
 
       const { beforeToolCall, afterToolCall } = this.createToolHookCallbacks({
         sessionId: subSessionId,
@@ -807,11 +847,11 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         spaceId: req.spaceId,
         cwd: preAllocatedCwd,
         cfg: { ...parentCfg, model: effectiveModel },
-        assignmentSessionId: subSessionId,
+        assignmentSessionId: subSessionId,ownerId:req.assignerSessionId,
       });
 
       const preloadedSkills: string[] = [];
-      if (pluginSubagent?.summary.skills && this.extensionRegistry) {
+      if (pluginSubagent?.summary.skills && this.extensionRegistry && this.controls.flags(req.assignerSessionId).skills) {
         for (const skName of pluginSubagent.summary.skills) {
           const samePlugin = this.extensionRegistry.loadEnabledSkillForAgent(`${pluginSubagent.summary.pluginName}:${skName}`);
           const resolved = samePlugin.ok ? samePlugin : this.extensionRegistry.loadEnabledSkillForAgent(skName);
@@ -885,12 +925,12 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
           }
           if (ev.type === "message_end" && ev.message.role === "assistant") {
             const u = ev.message.usage;
-          meter?.account(u?.totalTokens??0,u);
+            meter?.account(u?.totalTokens??0,u);
             if (u) {
               managed?.consumeBudget(0, u.totalTokens);
               this.recordTurnUsage({ sessionId: subSessionId, spaceId: req.spaceId, turnId: subTurnId, sourceKind: "subtask",
                 provider: target.providerId, model: effectiveModel, inputTokens: u.inputTokens, outputTokens: u.outputTokens,
-                cacheReadTokens: u.cacheReadTokens ?? 0, cacheWriteTokens: u.cacheWriteTokens ?? 0,
+                cacheReadTokens: u.cacheReadTokens ?? 0, cacheWriteTokens: u.cacheWriteTokens ?? 0, totalTokens: u.totalTokens,
                 reasoningTokens: u.reasoningTokens ?? 0, estimated: u.estimated, latencyMs: Date.now() - started });
             }
             const text = ev.message.content.filter(b => b.type === "text").map(b => b.text).join("").trim();
@@ -951,8 +991,15 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     const { config, apiKey, ready } = this.configService.resolveCredentials(task.spec.assignerSessionId);
     if (!ready || !task.outcome) throw new Error("reviewer_unavailable");
     const reviewerSessionId = `review_${task.taskId}_${task.generation}`;
-    const meter=owner?.meter(reviewerSessionId,`${reviewerSessionId}_${task.reviewAttempts}`);
-    const cwd = this.worktreeService?.getAllocation(task.taskId)?.effectiveCwd ?? task.spec.workspaceDir ?? this.workspaceRoot;
+    const reviewerTurnId = `${reviewerSessionId}_${task.reviewAttempts}`;
+    const meter = owner?.meter(reviewerSessionId, reviewerTurnId);
+    const started = Date.now();
+    let cwd = task.spec.workspaceDir ?? this.workspaceRoot;
+    if (task.spec.worktree) {
+      const diff = await this.worktreeService?.getDiff(task.taskId);
+      if (!diff || fs.realpathSync(diff.effectiveCwd) !== diff.effectiveCwd) throw Error('worktree_unavailable');
+      cwd = diff.effectiveCwd;
+    }
     const readTools = buildLocalToolRegistry({
         goalAssetDir:path.resolve(path.dirname(this.attachmentsDir??this.hostStore.dbPath),'goal-assets'), bridge: this.bridge, searchRegistry: this.searchRegistry,
       hostStore:this.hostStore, workspaceRoot: cwd, sessionId: reviewerSessionId, turnId: `${reviewerSessionId}_${task.reviewAttempts}`,
@@ -974,7 +1021,14 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     }, ev => {
       if(ev.type==='turn_start')meter?.request('review');
       if (ev.type === "message_end" && ev.message.role === "assistant") {
-        meter?.account(ev.message.usage?.totalTokens??0,ev.message.usage);
+        const usage = ev.message.usage;
+        meter?.account(usage?.totalTokens ?? 0, usage);
+        if (usage) this.recordTurnUsage({
+          sessionId: reviewerSessionId, spaceId: task.spec.spaceId, turnId: reviewerTurnId,
+          sourceKind: "subtask", provider: config.provider, model: config.model,
+          ...usage, cacheReadTokens: usage.cacheReadTokens ?? 0, cacheWriteTokens: usage.cacheWriteTokens ?? 0,
+          latencyMs: Date.now() - started,
+        });
         text = ev.message.stopReason === "error" ? "" : ev.message.content.filter(b => b.type === "text").map(b => b.text).join("").trim();
       }
     }, this.streamFn, signal);
@@ -1116,7 +1170,8 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
   private buildCoordinatorSystemPrompt(sessionId: string, spaceId: string | null, hookContextLines: string[] = []): string {
     const spaces = this.bridge.listSpaces();
     const activeSpace = spaceId ? spaces.find((s) => s.id === spaceId) : spaces[0];
-    const workingState = sessionId === this.bridge.mainSessionId
+    const flags=this.controls.flags(sessionId);
+    const workingState = !flags.working?'':sessionId === this.bridge.mainSessionId
       ? buildBoundedWorkingStateContext(this.bridge).text : this.bridge.renderGlobalConstraintExcerpt().join("\n");
     const assignments = this.bridge.listAssignments(activeSpace ? { spaceId: activeSpace.id } : undefined).slice(0, 8);
     const searchStatus = this.searchRegistry.getConfigView();
@@ -1130,7 +1185,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       `Available search plugins: ${searchStatus.availablePlugins.join(", ") || "none configured yet"}`,
     ];
 
-    if (this.extensionRegistry) {
+    if (this.extensionRegistry && flags.skills && !flags.plan) {
       const skillsCatalog = this.extensionRegistry.buildEnabledSkillsCatalogSummary();
       if (skillsCatalog) parts.push(skillsCatalog);
       const subagentsCatalog = this.extensionRegistry.buildEnabledSubagentsCatalogSummary();
@@ -1158,6 +1213,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       parts.push(`Plugin Hook Context:\n${hookContextLines.join("\n\n")}`);
     }
 
+    parts.push(...this.controls.prompt(sessionId));
     return parts.join("\n\n");
   }
 
@@ -1169,6 +1225,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       cwd: string;
       cfg: ReturnType<AgentRuntimeConfigService["getConfig"]>;
       assignmentSessionId?: string;
+      ownerId?: string;
       goal?: GoalRun;
     }
   ): {
@@ -1177,10 +1234,16 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
   } {
     const preHookContextByCallId = new Map<string, string[]>();
 
+    const observe=repetitionGuard();
+    const ownerId=meta.ownerId??meta.sessionId;
     const beforeToolCall = async (
       hookCtx: BeforeToolCallContext,
       signal?: AbortSignal
     ): Promise<BeforeToolCallResult | undefined> => {
+      const disabled=()=>!this.controls.allowed(ownerId,hookCtx.toolCall.name)
+        ? {block:true,reason:hookCtx.toolCall.name==='memory_store'&&!this.hostStore.memoryPolicy().enabled?'memory_disabled':'session_tool_disabled'}
+        : undefined;
+      const denied=disabled();if(denied)return denied;
       const refusal=meta.goal?.refusal();
       if(refusal)return {block:true,reason:refusal};
       let effectiveArgs = hookCtx.args;
@@ -1217,10 +1280,15 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       if(meta.goal){
         meta.goal.controller.signal.throwIfAborted();
         const name=hookCtx.toolCall.name;
-        if(name==='manage_assignment' && (!meta.goal.owns(effectiveArgs.assignment_id)||effectiveArgs.action==='takeover'))return {block:true,reason:'Only current goal assignments may be managed.'};
+        if(name==='manage_assignment' && !meta.goal.owns(effectiveArgs.assignment_id))return {block:true,reason:'Only current goal assignments may be managed.'};
         if(name==='task_manage' && ['stop','append'].includes(String(effectiveArgs.action))&&!meta.goal.owns(effectiveArgs.task_id))return {block:true,reason:'Only current goal tasks may be changed.'};
         if(name==='delegate_assignment' && effectiveArgs.space_id && effectiveArgs.space_id!==meta.spaceId)return {block:true,reason:'Assignment must stay in the goal space.'};
       }
+      if(!meta.goal && hookCtx.toolCall.name==='manage_assignment' && this.orchestrator?.getAssignmentFacts(String(effectiveArgs.assignment_id).trim())?.spec.goalOwner)
+        return {block:true,reason:'Use the original goal or workbench.'};
+      if(this.controls.prohibited(JSON.stringify(effectiveArgs)))return {block:true,reason:'content_blocked'};
+      const preview=hookCtx.toolCall.name==='write_file' && this.controls.flags(ownerId).review ? reviewWrite(meta.cwd,effectiveArgs):undefined;
+      const shell=hookCtx.toolCall.name==='run_command' ? await this.controls.prepareShell(ownerId,effectiveArgs) : undefined;
       // Hook advice can narrow access, but cannot grant a mandatory approval.
       {
         const gate = await this.permissionGate.checkToolCall(
@@ -1232,7 +1300,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
             turnId: meta.turnId,
             toolCallId: hookCtx.toolCall.id,
             workspaceRoot: meta.cwd,
-            assignmentSessionId: meta.assignmentSessionId,
+            assignmentSessionId: meta.assignmentSessionId, writePreview:preview?.description, commandShell:shell?.identity,
           },
           signal
         );
@@ -1242,6 +1310,9 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       }
 
       meta.goal?.controller.signal.throwIfAborted();
+      const changed=disabled();if(changed)return changed;
+      if(preview&&!preview.current())return {block:true,reason:'review_outdated'};
+      preview?.bind();shell?.bind();
       return effectiveArgs !== hookCtx.args ? { updatedArgs: effectiveArgs } : undefined;
     };
 
@@ -1254,6 +1325,10 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       }
       const extraContexts: string[] = [...(preHookContextByCallId.get(hookCtx.toolCall.id) ?? [])];
       preHookContextByCallId.delete(hookCtx.toolCall.id);
+      if(this.controls.flags(ownerId).guard){
+        const reminder=observe(hookCtx.toolCall.name,hookCtx.args,hookCtx.result.content);
+        if(reminder)extraContexts.push(reminder);
+      }
 
       if (this.extensionRegistry) {
         const postOutcome = await this.extensionRegistry.runHooks(
@@ -1414,6 +1489,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       mode: "live-harness",
     });
 
+      if(this.controls.prohibited(input.text))throw Error('content_blocked');
       const hookContextLines: string[] = [];
       if (this.extensionRegistry) {
         if (!this.startedHookSessions.has(input.sessionId)) {
@@ -1468,8 +1544,10 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         return att && !this.goals.resourceOwner(att.attachmentId) ? [att] : [];
       });
       const builtinTools = buildLocalToolRegistry({
+        approvedShell: params=>this.controls.approvedShell(input.sessionId,params),
         goalAssetDir:path.resolve(path.dirname(this.attachmentsDir??this.hostStore.dbPath),'goal-assets'),
-        goalOwner:goal?.binding,
+        goalOwner:goal?.binding,goalScheduleKey:goal?.scheduleKey,
+        onReminder:goal?()=>goal.waitForReminder():undefined,
         onGoalCommand:goal?id=>this.trackManaged(goal,id):undefined,
         bridge: this.bridge,
         searchRegistry: this.searchRegistry,
@@ -1526,16 +1604,19 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
           const post = await afterToolCall({ ...call, args: effectiveArgs, result: res, isError: !!res.isError }, ptcSignal);
           return { content: (post?.content ?? res.content).map(c => c.text).join("\n"), isError: post?.isError ?? Boolean(res.isError) };
         },
-        onDelegateSubtask: async (req, signal) => this.executeDelegatedSubtask(req, cfg, apiKey, signal),
+        onDelegateSubtask: async (req, signal) => this.executeDelegatedSubtask(req, cfg, apiKey, input.sessionId, signal),
       });
 
-      const mcpTools = this.extensionRegistry
+      const flags=this.controls.flags(input.sessionId);
+      const mcpTools = this.extensionRegistry && flags.mcp && !flags.plan
         ? await this.extensionRegistry.getMcpAgentTools({ signal: controller.signal })
         : [];
       if (goal) builtinTools.push(...goal.tools());
+      builtinTools.push(...this.controls.deviceTools(input.sessionId));
       const builtinNames = new Set(builtinTools.map((t) => t.name));
       const tools = [...builtinTools, ...mcpTools.filter((t) => !builtinNames.has(t.name))]
-        .filter(t=>!goal || !['schedule_cron',...(this.orchestrator?[]:['delegate_assignment'])].includes(t.name));
+        .filter(t=>!goal || !!this.orchestrator || t.name!=='delegate_assignment')
+        .filter(t=>this.controls.allowed(input.sessionId,t.name,flags));
 
       const { beforeToolCall, afterToolCall } = this.createToolHookCallbacks({
         sessionId: input.sessionId,
@@ -1577,7 +1658,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
           const hook = await this.extensionRegistry?.runHooks('UserPromptSubmit', {session_id:input.sessionId, cwd:this.workspaceRoot, turn_id:input.turnId, model:cfg.model, permission_mode:cfg.permissionMode, prompt:row.text}, controller.signal);
           if (controller.signal.aborted) break;
           steering.pending.shift();
-          if (hook?.blocked) {
+          if (hook?.blocked||this.controls.prohibited(row.text)) {
             this.hostStore.markTurnQueueConsumed(row.messageId);
             this.onRuntimeEvent?.('bunny.turn.steer_blocked', {sessionId:input.sessionId,messageId:row.messageId});
             continue;
@@ -1628,6 +1709,10 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
 
       const turnStartedAt = Date.now();
       const systemPrompt = this.buildCoordinatorSystemPrompt(input.sessionId, spaceId, [...hookContextLines, `Wake reason: ${reasons().join(' ')}`]);
+      const inspectedStream:StreamFn=(model,context,opts)=>{
+        if(flags.inspector)this.controls.inspect(input.sessionId,context.messages.length,JSON.stringify(context.messages).length+(context.systemPrompt?.length??0),context.tools?.length??0);
+        return this.streamFn(model,context,opts);
+      };
       const loopConfig = {
         model: {
           provider: cfg.provider,
@@ -1654,6 +1739,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
           streamed = true;
         }
         if (event.type === "tool_execution_start") {
+          this.controls.observe(input.sessionId,'tool');
           goal?.toolStarted(event.toolCallId,event.args);
           if(event.toolName==='ask_user' && !event.args.async)goal?.waitingForUser(true);
           // Never replay a wake across a crash once the owner has started an action.
@@ -1680,7 +1766,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
               inputTokens: msg.usage.inputTokens,
               outputTokens: msg.usage.outputTokens,
               cacheReadTokens: msg.usage.cacheReadTokens ?? 0,
-              cacheWriteTokens: msg.usage.cacheWriteTokens ?? 0,
+              cacheWriteTokens: msg.usage.cacheWriteTokens ?? 0, totalTokens: msg.usage.totalTokens,
               reasoningTokens: msg.usage.reasoningTokens ?? 0,
               latencyMs: Math.max(0, Date.now() - turnStartedAt),
               estimated: msg.usage.estimated,
@@ -1759,7 +1845,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
           { systemPrompt, messages: priorHistory, tools },
           attemptConfig,
           onEvent,
-          steering.wrap(this.streamFn, reasons),
+          steering.wrap(inspectedStream, reasons),
           controller.signal
         );
         const isRetryableFailover =
@@ -1791,7 +1877,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
           terminalError=null;
           const extra=await runAgentLoop([{role:'user',content:retry,timestamp:Date.now()}],
             {systemPrompt,messages:[...priorHistory,...newMessages],tools:[]},{...activeConfig,maxTurns:1},onEvent,
-            steering.wrap(this.streamFn,reasons),controller.signal);
+            steering.wrap(inspectedStream,reasons),controller.signal);
           newMessages.push(...extra);
           if(String(terminalError)==='模型响应为空')terminalError=null;
         }
@@ -1823,7 +1909,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
             { systemPrompt, messages: [...priorHistory, ...newMessages], tools },
             { ...activeConfig, maxTurns: Math.min(cfg.maxTurns, 4) },
             onEvent,
-            steering.wrap(this.streamFn, reasons),
+            steering.wrap(inspectedStream, reasons),
             controller.signal
           );
           newMessages = [...newMessages, ...extraMessages];
@@ -1848,6 +1934,10 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
           turn: { rows: newMessages, queueIds: members.map(m=>m.messageId), answer: answer.trim() ? { id: answerId, markdown: answer } : undefined } },
       });
       this.sessionHistory.set(input.sessionId, compactRes.messages);
+      if(!terminalError&&!controller.signal.aborted){
+        this.controls.observe(input.sessionId,'first');
+        if(reasons().includes('task_report'))this.controls.observe(input.sessionId,'report');
+      }
       if(goal)await goal.settle(answer,terminalError,this.goalVerifier(goal,spaceId));
       if (!terminalError && !controller.signal.aborted) acknowledge();
       this.onRuntimeEvent?.("bunny.turn.committed", { sessionId: input.sessionId, turnId: input.turnId,
@@ -1859,6 +1949,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       terminalError = err instanceof Error ? err.message : String(err);
       lastAssistantText = "";
     } finally {
+      if(terminalError)this.controls.observe(input.sessionId,'failed');
       this.cancellableTurns.delete(input.sessionId);
       this.activeToolSessions.delete(input.sessionId);
       steering.sealed = true;
@@ -1917,7 +2008,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
     req: DelegateSubtaskRequest,
     cfg: ReturnType<AgentRuntimeConfigService["getConfig"]>,
     apiKey: string | null,
-    parentSignal?: AbortSignal
+    ownerId:string, parentSignal?: AbortSignal
   ): Promise<DelegateSubtaskResult> {
     const subSessionId = `mvs_sub_${crypto.randomUUID().slice(0, 8)}`;
     const subTurnId = `turn_${crypto.randomUUID().slice(0, 8)}`;
@@ -1982,6 +2073,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       }
 
       const nativeSubTools = buildLocalToolRegistry({
+        approvedShell: params=>this.controls.approvedShell(ownerId,params),
         goalAssetDir:path.resolve(path.dirname(this.attachmentsDir??this.hostStore.dbPath),'goal-assets'),
         bridge: this.bridge,
         searchRegistry: this.searchRegistry,
@@ -1997,7 +2089,8 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
       });
 
       let mcpSubTools: AgentTool[] = [];
-      if (this.extensionRegistry) {
+      const flags=this.controls.flags(ownerId);
+      if (this.extensionRegistry && flags.mcp && !flags.plan) {
         const allowServers = pluginSubagent?.summary.mcpServers;
         if (allowServers === undefined || allowServers.length > 0) {
           mcpSubTools = await this.extensionRegistry.getMcpAgentTools({
@@ -2008,12 +2101,12 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         }
       }
 
-      const subTools = pluginSubagent
+      const subTools = (pluginSubagent
         ? filterToolsForSubagent(nativeSubTools, mcpSubTools, pluginSubagent)
-        : [...nativeSubTools, ...mcpSubTools.filter((t) => !nativeSubTools.some((n) => n.name === t.name))];
+        : [...nativeSubTools, ...mcpSubTools.filter((t) => !nativeSubTools.some((n) => n.name === t.name))]).filter(t=>this.controls.allowed(ownerId,t.name,flags));
 
       const preloadedSkills: string[] = [];
-      if (pluginSubagent?.summary.skills && this.extensionRegistry) {
+      if (pluginSubagent?.summary.skills && this.extensionRegistry && this.controls.flags(ownerId).skills) {
         for (const skName of pluginSubagent.summary.skills) {
           const samePlugin = this.extensionRegistry.loadEnabledSkillForAgent(`${pluginSubagent.summary.pluginName}:${skName}`);
           const resolved = samePlugin.ok ? samePlugin : this.extensionRegistry.loadEnabledSkillForAgent(skName);
@@ -2045,7 +2138,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
         spaceId: req.spaceId,
         cwd: subWorkspace,
         cfg,
-        assignmentSessionId: subSessionId,
+        assignmentSessionId: subSessionId,ownerId,
       });
 
       await runAgentLoop(
@@ -2200,6 +2293,7 @@ export class LiveBunnyHarnessRuntime extends EventEmitter {
 
   close(): Promise<void> {
     this.closing = true;
+    this.controls.close();
     this.goals.close();
     for (const timer of this.deferredWakes.values()) clearTimeout(timer);
     this.deferredWakes.clear();

@@ -91,6 +91,8 @@ export class BunnyOrchestrator {
   getRunningCount(): number { return this.store.count("running"); }
   getQueuedCount(): number { return this.store.count("queued"); }
   getAssignmentFacts(sessionId: string): AssignmentFacts | undefined { return this.store.get(sessionId); }
+  private goalReentry?: (task:AssignmentFacts)=>{binding:string;track(id:string):void}|undefined;
+  setGoalReentry(port:NonNullable<BunnyOrchestrator['goalReentry']>){this.goalReentry=port;}
   setRunnerFactory(factory: AssignmentRunnerFactory): void { this.factory = factory; }
   setReviewer(reviewer: AssignmentReviewer): void { this.reviewer = reviewer; }
 
@@ -129,7 +131,7 @@ export class BunnyOrchestrator {
     return this.admit(spec);
   }
 
-  private admit(input: AssignmentSpec & { runFn?: AssignmentRunner }, previous?: AssignmentFacts): AssignmentDispatchReceipt {
+  private admit(input: AssignmentSpec & { runFn?: AssignmentRunner }, previous?: AssignmentFacts, onSaved?:(id:string)=>void): AssignmentDispatchReceipt {
     if (this.disposed) throw new Error("orchestrator_disposed");
     if (input.assignerSessionId !== this.bridge.mainSessionId || this.bridge.getAssignment(input.assignerSessionId)
         || (input.depth ?? 1) !== 1) throw new Error("nested_assignment");
@@ -170,6 +172,7 @@ export class BunnyOrchestrator {
     }
     this.store.save(task, "open", previous);
     if (previous) this.release(previous.sessionId);
+    onSaved?.(sessionId);
     if (input.runFn) this.runners.set(sessionId, input.runFn);
     this.pump();
     return receipt;
@@ -459,12 +462,16 @@ export class BunnyOrchestrator {
   retryReview(id: string, expected: ReviewIdentity, userRequested = false): CommandResult {
     const t = this.reviewTarget(id, expected);
     if (!this.reviewer || !t?.outcome || !["stopped", "failed"].includes(t.review) || !userRequested) return refused("review_not_requested");
+    const lease=t.spec.goalOwner?this.goalReentry?.(t):undefined;
+    if(t.spec.goalOwner&&!lease)return refused('goal_owner_inactive');
+    if(lease)t.spec.goalOwner=lease.binding;
     t.review = t.spec.verdictGate ? "verdictReviewing" : "reviewing";
     t.state = "completed";
     t.reviewError = t.verdict = t.verdictClaim = t.verdictGateReleased = undefined;
     t.reReviewed = true;
     t.reviewAttempts = 0;
     this.store.save(t, "resume_review");
+    lease?.track(id);
     this.runReview(t);
     return { ok: true };
   }
@@ -724,16 +731,21 @@ export class BunnyOrchestrator {
       const known = new Set(this.hostStore.listPersistedMessages(t.spec.assignerSessionId).flatMap(m => m.attachments?.map(a => a.attachmentId) ?? []));
       if (input.attachments.some(id => !known.has(id) || !this.hostStore.getAttachment(id))) return refused("assignment_attachment_unavailable");
     }
+    const lease=t.spec.goalOwner?this.goalReentry?.(t):undefined;
+    if(t.spec.goalOwner&&!lease)return refused('goal_owner_inactive');
+    if(lease)t.spec.goalOwner=lease.binding;
     const { runFn, assignerSessionId, ...append } = input;
     const generation = t.generation + 1;
     if (input.requestId) t.appendReceipts.push({ requestId: input.requestId, generation });
     if (t.started) {
       t.pendingAppend = append;
       this.store.save(t, "append");
+      lease?.track(id);
       if (runFn) this.runners.set(id, runFn);
       if (input.reason !== "next_turn" && input.mode !== "next_turn") this.abort(id);
     } else {
       this.startAppend(t, append);
+      lease?.track(id);
       if (runFn) this.runners.set(id, runFn);
       this.pump();
     }
@@ -773,8 +785,13 @@ export class BunnyOrchestrator {
       this.abort(id);
       return refused("execution_not_stopped");
     }
+    if(!spec.title.trim()||!spec.objective.trim())return refused('invalid_assignment');
+    const lease=old.spec.goalOwner?this.goalReentry?.(old):undefined;
+    if(old.spec.goalOwner&&!lease)return refused('goal_owner_inactive');
+    if(lease)old.spec.goalOwner=lease.binding;
     try {
-      const successor = this.admit({ ...spec, requestId }, old);
+      const successor = this.admit({ ...spec, requestId, worktree:old.spec.worktree,workspaceDir:old.spec.workspaceDir,
+        agentType:old.spec.agentType,modelRef:old.spec.modelRef,attachments:old.spec.attachments }, old,lease?.track);
       return { ok: true, predecessorSessionId: id, successor };
     } catch (error) { return refused(errorText(error)); }
   }

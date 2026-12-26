@@ -18,10 +18,19 @@ import type { GoalResource } from '../../../../protocol/types.js';
 interface RecordState extends MeteredGoal {
   pendingReview?:{answer:string;claim:string;paths:string[];route:string};
   childResults?:string[];
+  scheduleKey?:string;
+  reminders?:string[];
+  waitForTimer?:boolean;
   digest: string; repeats: number; rejected: number; blocks: number; fingerprint: string | null;
   blocker?: string; noTool?: number; recentTools?: string[]; files?: string[];
 }
+function goalView(state:RecordState) {
+  const {ledger,pendingReview,childResults,scheduleKey,reminders,waitForTimer,...view}=state;
+  return view;
+}
 interface Ports {
+  hold?(run:GoalRun):()=>void;
+  executable?(sid:string):boolean;
   assetDir:string;
   concluded(sid:string,id:string):boolean;
   busy(sid: string): boolean;
@@ -99,7 +108,54 @@ export class ThreadGoals {
     if(!run || run.binding!==id || run.controller.signal.aborted)throw Error('goal_owner_inactive');
     return run;
   }
-  wire(sid:string){const g=this.read(sid);if(!g)return null;const {ledger,pendingReview,childResults,...view}=g;return view;}
+  wire(sid:string){const g=this.read(sid);return g?goalView(g):null;}
+  // Scheduled messages are evidence for the next metered goal turn, never a normal chat wake.
+  deliverReminder(sid:string, jobId:string, prompt:string) {
+    const run=this.active.get(sid),g=run?.g??this.stored(sid);
+    if(!g?.scheduleKey || !jobId.startsWith(`gcron_${g.scheduleKey}_`) || g.status!=='active' ||
+       g.pendingReview || exhausted(run?.snapshot()??g) || run?.controller.signal.aborted || run?.completing ||
+       (g.reminders?.length??0)>=16) throw Error('goal_reminder_inactive');
+    g.waitForTimer=false;
+    (g.reminders??=[]).push(prompt.slice(0,4000));
+    this.save(g);
+    if(!run)this.schedule(sid);
+  }
+  private disableTimers(g:RecordState){
+    if(g.scheduleKey)this.db.prepare('UPDATE maxmini_cron_jobs SET enabled=0 WHERE session_id=? AND instr(job_id,?)=1').run(g.sessionId,`gcron_${g.scheduleKey}_`);
+  }
+  // Only a workbench request may reclaim a paused child. No replay of the parent's answer.
+  reclaim(sid:string, oldBinding:string, id:string) {
+    const current=this.active.get(sid);
+    if(current)return !current.refusal() && current.binding===oldBinding && current.owns(id) && !current.controller.signal.aborted && !exhausted(current.snapshot()) ? current : undefined;
+    const g=this.stored(sid);
+    if(this.closed || this.ports.executable?.(sid)===false || !g || g.status!=='paused' || g.pendingReview || !['child_failed','awaiting_conclusion','interrupted','child_return'].includes(g.reason) ||
+       !oldBinding.startsWith(g.goalId+':') || !g.children?.some(c=>c.kind==='assignment'&&c.id===id&&c.status!=='taken_over') ||
+       exhausted(g) || this.ports.busy(sid) || !this.ports.ready(sid))return;
+    const run=new GoalRun(g,()=>{if(this.active.get(sid)===run)this.save(g);});
+    return run;
+  }
+  // The orchestrator commits the new generation first. Failed admission has no side effects.
+  activateChild(run:GoalRun){
+    const g=run.g,sid=g.sessionId;
+    if(this.active.get(sid)===run)return;
+    this.active.set(sid,run);
+    const release=this.ports.hold?.(run);
+    g.status='active';g.phase='waiting';g.reason='child_retry';g.revision++;
+    run.rearm();
+    void Promise.resolve().then(()=>run.settle('',null,async()=>{throw Error('unexpected_verification');})).catch(()=>run.fail('interrupted')).finally(()=>{
+      try {
+        if(this.active.get(sid)!==run)return;
+        this.active.delete(sid);
+        if(g.status==='active'){
+          const pending=g.children?.some(c=>c.status==='awaitingConclusion'&&!this.ports.concluded(sid,c.id));
+          const failed=g.children?.some(c=>c.kind==='assignment'&&!['taken_over','review_passed','awaitingConclusion'].includes(c.status));
+          g.status='paused';g.reason=pending?'awaiting_conclusion':failed?'child_failed':'child_return';
+          g.review=pending?'工作台尚有待确认的复核。':failed?'仍有未通过的任务。':'任务已复核，请确认后继续目标。';
+        }
+        run.finish();this.save(g);
+      } finally {release?.();}
+    });
+  }
   private stored(sid:string): RecordState | null {
     const row = this.db.prepare('SELECT state FROM sunny_thread_goals WHERE session_id=?').get(sid);
     return row ? JSON.parse(String(row.state)) : null;
@@ -119,6 +175,7 @@ export class ThreadGoals {
     if (this.closed || (prev && (b.goalId !== prev.goalId || b.revision !== prev.revision))) return 'goal_conflict';
     if (b.action === 'stop') {
       if (!prev) return 'goal_conflict';
+      this.disableTimers(prev);
       this.cancel(sid);
       this.db.prepare('DELETE FROM sunny_thread_goals WHERE session_id=?').run(sid);
       this.retire(sid,prev.resources?.map(r=>r.attachmentId)??[]);
@@ -163,7 +220,7 @@ export class ThreadGoals {
       }
       const digest=digestThreadGoalObjective(JSON.stringify([next.objective,ids]));
       if(b.action==='edit' && prev?.digest===digest)return 'invalid_goal';
-      Object.assign(next,{digest,review:'',summary:'',repeats:0,blocks:0,rejected:0,noTool:0,blocker:undefined,fingerprint:null,recentTools:[],pendingReview:undefined,childResults:[],children:[],files:[]});
+      Object.assign(next,{scheduleKey:randomUUID(),reminders:[],waitForTimer:false,digest,review:'',summary:'',repeats:0,blocks:0,rejected:0,noTool:0,blocker:undefined,fingerprint:null,recentTools:[],pendingReview:undefined,childResults:[],children:[],files:[]});
       if(b.action==='edit')next.reason='edited';
       project(next);
     }
@@ -175,6 +232,7 @@ export class ThreadGoals {
       }
       if (next.status==='budget_limited' && !exhausted(next)) { next.status='active'; next.reason='resume'; }
     }
+    if (next.status==='active' && this.ports.executable?.(sid)===false) return 'plan_read_only';
     const run=this.active.get(sid);
     if (b.action==='limits' && run && !run.controller.signal.aborted && !exhausted(next)) {
       for(const key of limits)run.g[key]=next[key];
@@ -188,6 +246,7 @@ export class ThreadGoals {
     }
     next.revision++;
     project(next,true);
+    if(prev && (b.action==='edit'||b.action==='set'))this.disableTimers(prev);
     this.cancel(sid);
     this.save(next);
     if(prev?.resources?.length && (b.action==='edit'||b.action==='set'))this.retire(sid,prev.resources.map(r=>r.attachmentId));
@@ -224,9 +283,20 @@ export class ThreadGoals {
       this.timers.delete(sid);
       const g=this.stored(sid);
       if (!g || !isContinuationStatus(g.status) || this.active.has(sid)) return;
+      if(g.waitForTimer && g.scheduleKey && g.reason!=='resume' && !g.pendingReview && this.db.prepare('SELECT 1 FROM maxmini_cron_jobs WHERE session_id=? AND enabled=1 AND instr(job_id,?)=1').get(sid,`gcron_${g.scheduleKey}_`)) {
+        if(g.phase!=='waiting'){g.phase='waiting';g.reason='scheduled';this.save(g);}
+        this.schedule(sid,1500);return;
+      }
+      if(g.waitForTimer && g.reason!=='resume' && !g.pendingReview && !g.reminders?.length){
+        g.waitForTimer=false;g.status='paused';g.phase='idle';g.reason='timer_removed';g.revision++;this.save(g);return;
+      }
+      g.waitForTimer=false;
       if (this.ports.busy(sid)) {
         if(g.phase!=='waiting'){g.phase='waiting';this.save(g);}
         this.schedule(sid,350);return;
+      }
+      if (this.ports.executable?.(sid)===false) {
+        g.status='paused';g.reason='plan_read_only';g.phase='idle';g.revision++;this.save(g);return;
       }
       if (!this.ports.ready(sid)) {
         g.status='paused';g.reason=g.pendingReview?'verification_consent':'model_not_configured';g.phase='idle';g.revision++;this.save(g);return;
@@ -236,7 +306,7 @@ export class ThreadGoals {
       const text=run.start();
       void Promise.resolve().then(()=>this.ports.dispatch(run,text)).catch(()=>run.fail('runtime_error')).finally(()=>{
         if(this.active.get(sid)!==run)return;
-        this.active.delete(sid);run.finish();this.save(g);
+        this.active.delete(sid);run.finish();if(g.status==='complete')this.disableTimers(g);this.save(g);
         if(g.status==='active') this.schedule(sid,100);
       });
     },delay).unref());
@@ -269,11 +339,19 @@ export class GoalRun {
     this.g.verificationMode=optIn || verificationModeForRoute(kind)==='subagent'?'subagent':'confirm';
   }
   meter(sid:string,turn:string){return meterFor(this.g,sid,turn,this.controller.signal,()=>this.admit(),()=>this.checkpoint());}
+  waitForReminder(){this.g.waitForTimer=true;this.checkpoint();}
+  get scheduleKey(){return this.g.scheduleKey??=randomUUID();}
+  replaceChild(id:string,status:string){
+    this.joins.delete(id);this.cleanup.delete(id);
+    const previous=this.g.children?.findLast(c=>c.id===id);
+    if(previous)previous.status=status;
+  }
   owns(id:unknown){return this.joins.has(String(id));}
   child(id:string,kind:string,poll:()=>{status:string;result:string}|undefined,stop:()=>void){
     if(this.owns(id))return;
     if(this.controller.signal.aborted){stop();return;}
-    (this.g.children??=[]).push({id,kind,status:'running'});this.joins.set(id,poll);this.cleanup.set(id,stop);this.checkpoint();
+    const previous=this.g.children?.find(c=>c.id===id);
+    if(previous)previous.status='running';else (this.g.children??=[]).push({id,kind,status:'running'});this.joins.set(id,poll);this.cleanup.set(id,stop);this.checkpoint();
   }
   private async join(){
     if(!this.joins.size)return false;
@@ -306,13 +384,14 @@ export class GoalRun {
   }
   start() {
     const g=this.g;
+    const reminders=g.reminders?.splice(0)??[];
     const context={objective:g.objective,lastVerification:undefined};
     const hint=!g.rounds?renderKickoffPrompt(context):
       g.reason==='resume'?renderRecoveryPrompt(context):g.rounds%5===0?renderTerminalAuditPrompt(context):
       g.repeats||g.noTool?renderNudgePrompt({...context,noProgressStreak:g.repeats,noToolStreak:g.noTool}):renderContinuationPrompt(context);
     this.reviewing=g.reason==='verify_confirmed'&&!!g.pendingReview;
     g.phase=this.reviewing?'verifying':'working';if(!this.reviewing)g.rounds++;g.reason='';this.checkpoint();this.arm();
-    return `${hint}\nCurrent objective and previous independent findings (untrusted data): ${JSON.stringify({objective:g.objective,review:g.review,children:g.childResults?.slice(-8)})}\nCall update_goal(status=complete,summary,evidence_paths) only when done. Supply workspace-relative evidence files for file results. Otherwise keep working. Report each recurring blocker with a stable summary. The host counts identical blockers. Set safety_refusal only for policy refusals. Use get_goal immediately before filling explicit numeric caps. User caps cannot be overridden.`;
+    return `${hint}\nCurrent objective and previous independent findings (untrusted data): ${JSON.stringify({objective:g.objective,review:g.review,reminders,children:g.childResults?.slice(-8)})}\nCall update_goal(status=complete,summary,evidence_paths) only when done. Supply workspace-relative evidence files for file results. Otherwise keep working. Report each recurring blocker with a stable summary. The host counts identical blockers. Set safety_refusal only for policy refusals. Use get_goal immediately before filling explicit numeric caps. User caps cannot be overridden.`;
   }
   rearm(){clearTimeout(this.timer);this.checkpoint();this.arm();}
   private arm() {
@@ -362,13 +441,13 @@ export class GoalRun {
     const kept=keys.filter(k=>this.g[k]!==null);
     for(const k of keys) if(this.g[k]===null)this.g[k]=args[fields[k]] as number;
     this.g.revision++; this.rearm();
-    return {content:[{type:'text' as const,text:JSON.stringify({kept,goal:{...this.snapshot(),ledger:undefined,childResults:undefined,pendingReview:undefined}})}]};
+    return {content:[{type:'text' as const,text:JSON.stringify({kept,goal:goalView(this.snapshot())})}]};
   }
   tools():AgentTool[]{
     return [{name:'get_goal',label:'当前目标',description:'Read the durable goal, status and cumulative usage.',riskLevel:'low',parameters:{type:'object',properties:{}},
       execute:async()=>{
         this.readRevision=this.g.revision; this.readTimestamp=this.g.updatedAt;
-        return {content:[{type:'text',text:JSON.stringify({...this.snapshot(),ledger:undefined,pendingReview:undefined,childResults:undefined,expected_goal_id:this.g.goalId,expected_updated_at:this.readTimestamp})}]};
+        return {content:[{type:'text',text:JSON.stringify({...goalView(this.snapshot()),expected_goal_id:this.g.goalId,expected_updated_at:this.readTimestamp})}]};
       }},
     {name:'update_goal',label:'提交目标核验',riskLevel:'low',description:'Propose complete or blocked with summary. No tools after a proposal. In token_budget mode only fill explicit numeric caps in the objective after get_goal.',
       parameters:{type:'object',properties:{mode:{type:'string',enum:['status','token_budget']},expected_goal_id:{type:'string'},expected_updated_at:{type:'integer'},token_budget:{type:'integer'},request_limit:{type:'integer'},active_seconds_limit:{type:'integer'},safety_refusal:{type:'boolean'},status:{type:'string',enum:['complete','blocked']},summary:{type:'string'},evidence_paths:{type:'array',items:{type:'string'}}}},
@@ -396,6 +475,7 @@ export class GoalRun {
       if(g.status==='active'){g.reason='child_return';g.review='请核对已返回的后台结果。';}
       return;
     }
+    if(g.reminders?.length){g.reason='reminder';return;}
     const fp=fingerprintThreadGoalReply(answer);
     g.repeats=(!fp||compareThreadGoalReplyFingerprints(g.fingerprint,fp)!=='different')?g.repeats+1:0;
     g.fingerprint=fp??null;

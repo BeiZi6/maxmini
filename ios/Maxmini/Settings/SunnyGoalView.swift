@@ -14,6 +14,7 @@ struct GoalAccounting: Decodable, Sendable {
 struct GoalTokens: Decodable, Sendable {
     let input, output, cacheRead, cacheWrite: Int
     let cacheWriteUnreported: Bool?
+    let unattributed: Int?
 }
 struct GoalChild: Decodable, Sendable, Identifiable { let id, kind, status: String }
 
@@ -95,11 +96,12 @@ struct SunnyGoalView: View {
                         }
                         if let u = g.tokenUsage {
                             Text("输入 \(u.input) · 输出 \(u.output) · 缓存读取 \(u.cacheRead)").font(.caption)
+                            if let count = u.unattributed, count > 0 { Text("未归类 \(count) Token · 已计入总量").font(.caption) }
                             if u.cacheWriteUnreported != true { Text("缓存写入 \(u.cacheWrite)").font(.caption) }
                         }
                         if let children = g.children, !children.isEmpty { Text("已关联 \(children.count) 项后台工作").font(.footnote) }
                         if !editing { ForEach(g.resources ?? []) { item in Label(item.name, systemImage: "paperclip") } }
-                        if let hint = ["model_not_configured":"请先配置模型", "empty_reply":"未收到最终答复", "interrupted":"上次运行中断", "no_progress":"连续多轮没有进展", "review_stalled":"连续核验未通过", "runtime_error":"执行中断，请检查模型后继续"][g.reason] { Text(hint) }
+                        if let hint = ["plan_read_only":"请先在会话控制允许执行", "provider_limit":"渠道限流，恢复后可继续", "timer_removed":"定时已删除，确认后可继续", "scheduled":"正在等待目标定时提醒", "model_not_configured":"请先配置模型", "empty_reply":"未收到最终答复", "interrupted":"上次运行中断", "no_progress":"连续多轮没有进展", "review_stalled":"连续核验未通过", "runtime_error":"执行中断，请检查模型后继续"][g.reason] { Text(hint) }
                         if !g.summary.isEmpty { Text(g.summary) }
                         if !g.review.isEmpty { Text(g.review).font(.footnote).textSelection(.enabled) }
                         if g.status == "active" { Button("暂停目标") { Task { await sync("pause") } } }
@@ -172,7 +174,7 @@ struct SunnyGoalView: View {
     private func sync(_ action: String? = nil) async {
         guard !busy else { return }
         if store.isUIAuditFixtureMode {
-            snapshot = SunnyGoalEnvelope(goal: SunnyGoal(goalId: "audit", objective: "核对交付文件和版本号", status: "active", phase: "verifying", reason: "", summary: "已更新清单", review: "复核第二个文件的版本号", revision: 2, rounds: 2, requestsUsed: 7, tokensUsed: 3218, activeMs: 48200, tokenBudget: 12000, requestLimit: 24, activeSecondsLimit: 600, resources: [GoalAsset(attachmentId: "audit", name: "发布清单.md")], accounting: GoalAccounting(byKind: ["work": .init(requests: 5, tokens: 2430), "verifier": .init(requests: 2, tokens: 788)], unknownRequests: 0, reservedRequests: 0, legacyRequests: 0, usageIncomplete: false)))
+            snapshot = SunnyGoalEnvelope(goal: SunnyGoal(goalId: "audit", objective: "核对交付文件和版本号", status: "active", phase: "verifying", reason: "", summary: "已更新清单", review: "复核第二个文件的版本号", revision: 2, rounds: 2, requestsUsed: 7, tokensUsed: 3218, activeMs: 48200, tokenBudget: 12000, requestLimit: 24, activeSecondsLimit: 600, resources: [GoalAsset(attachmentId: "audit", name: "发布清单.md")], accounting: GoalAccounting(byKind: ["work": .init(requests: 5, tokens: 2430), "verifier": .init(requests: 2, tokens: 788)], unknownRequests: 0, reservedRequests: 0, legacyRequests: 0, usageIncomplete: true), tokenUsage: GoalTokens(input: 2100, output: 566, cacheRead: 512, cacheWrite: 0, cacheWriteUnreported: true, unattributed: 40)))
             caps = ["12000", "24", "600"]; return
         }
         let sid = store.mainSessionId, generation = store.connectionGeneration, op = UUID()

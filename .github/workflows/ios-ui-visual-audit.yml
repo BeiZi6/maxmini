@@ -177,6 +177,7 @@ jobs:
             "16-artifact-revoke-confirmation.png"
             "17-memory-review.png"
             "18-thread-goal.png"
+            "19-session-controls.png"
           )
           MISSING=0
           for f in "${REQUIRED[@]}"; do

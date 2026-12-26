@@ -21,7 +21,7 @@ async function until(predicate: () => boolean, why: string) {
   for (let i = 0; i < 300; ++i) { if (predicate()) return; await delay(15); }
   assert.fail(why);
 }
-async function fixture(t: TestContext, serve: (body: Wire, res: http.ServerResponse) => void, originReceipts?: import("../src/runtime/local-runtime-host-v2.js").LocalRuntimeHostV2Options["originReceipts"], autoVerify=true, verdictGate=false) {
+async function fixture(t: TestContext, serve: (body: Wire, res: http.ServerResponse) => void, originReceipts?: import("../src/runtime/local-runtime-host-v2.js").LocalRuntimeHostV2Options["originReceipts"], autoVerify=true, verdictGate=false, extras:Pick<import('../src/runtime/local-runtime-host-v2.js').LocalRuntimeHostV2Options,'env'|'sessionDevices'>={}) {
   const base = path.resolve(".tmp");
   fs.mkdirSync(base, { recursive: true });
   const root = fs.mkdtempSync(path.join(base, "sub-host-"));
@@ -34,7 +34,7 @@ async function fixture(t: TestContext, serve: (body: Wire, res: http.ServerRespo
   const addr = llm.address();
   assert.ok(addr && typeof addr !== "string");
   const baseUrl = `http://127.0.0.1:${addr.port}/v1`;
-  const config = { originReceipts, dataDir: root, workspaceRoot: path.join(root, "work"), host: "127.0.0.1", port: 0, env: {...(autoVerify?{SUNNY_GOAL_VERIFICATION:'subagent'}:{}),...(verdictGate?{SUNNY_ASSIGNMENT_VERDICT_GATE:'1'}:{})},
+  const config = { originReceipts, dataDir: root, workspaceRoot: path.join(root, "work"), host: "127.0.0.1", port: 0, sessionDevices:extras.sessionDevices,env: {...extras.env,...(autoVerify?{SUNNY_GOAL_VERIFICATION:'subagent'}:{}),...(verdictGate?{SUNNY_ASSIGNMENT_VERDICT_GATE:'1'}:{})},
     minimaxHomeDir: path.join(root, "empty"), compatSkillDirs: [], enableCronLoop: false, enableReportSweepLoop: false };
   fs.mkdirSync(config.workspaceRoot);
   let host: LocalRuntimeHostV2;
@@ -751,6 +751,10 @@ test('13: session goal → assignment → independent review → goal continuati
   await until(()=>f.host.harness.goals.read(sid)?.status==='complete','assignment completion');
   const g=await api();assert.equal(g.accounting?.byKind.assignment?.tokens,9);assert.equal(g.accounting?.byKind.review?.tokens,9);
   assert.equal(g.children?.[0]?.status,'review_passed');assert.equal(g.requestsUsed,7);
+  const usage=f.host.hostStore.getFullUsageDashboard({sessionId:sid});
+  assert.equal(usage.windows.days30.turns,7);
+  assert.equal(usage.windows.days30.totalTokens,g.tokensUsed);
+  assert.equal(usage.bySource.find(x=>x.sourceKind==='subtask')?.turns,3);
 });
 
 test('13: session goal batches 13 evidence files and reads every batch',async t=>{
@@ -989,4 +993,393 @@ test('13: session goal handoff: route changes invalidate pending consent',async 
   f.host.harness.updateConfig({mode:'live',provider:'local-proxy',apiFormat:'openai-chat',model:'changed',baseUrl:f.baseUrl,allowKeylessLocalBaseUrl:true});
   await api('verify',await api());await until(()=>f.host.harness.goals.read(sid)?.reason==='route_changed','route changed');
   assert.equal(calls,2);assert.equal((await api()).status,'paused');
+});
+
+async function permitOne(f: Awaited<ReturnType<typeof fixture>>,url:string,decision='allowOnce') {
+  await until(()=>!!f.host.bridge.listPendingPermissions().length,'pending one-time permission');
+  const req=f.host.bridge.listPendingPermissions()[0]!;
+  assert.equal(req.allowAlwaysSupported,false);
+  const response=await fetch(url+'/api/v1/bunny/permissions/reply',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestIds:[req.requestId],decision})});
+  assert.equal(response.status,200);
+}
+for(const grant of [false,true])test(`18: goal timer approval=${grant}, same ledger, no ordinary chat wake`,async t=>{
+  let n=0,received=false;
+  const f=await fixture(t,(wire,res)=>{
+    if(++n===1)return reply(res,'timer',{action:'create',run_at_ms:Date.now()+60000,prompt:'metered-signal'},'schedule_cron');
+    if(n===3)received=JSON.stringify(wire.messages.at(-1)).includes('metered-signal');
+    reply(res,'waiting');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'remind me',requestLimit:grant?3:2});
+  await permitOne(f,url,grant?'allowOnce':'deny');
+  await until(()=>f.host.harness.goals.read(sid)?.reason===(grant?'scheduled':'requests'),'timer status');
+  assert.equal(f.host.hostStore.listCronJobs().length,grant?1:0);
+  if(!grant)return;
+  const before=await api();assert.equal(before.requestsUsed,2);
+  await f.host.stop();const url2=await f.start();f.configure();
+  const tick=await f.host.cronScheduler.tick(Date.now()+120000);assert.equal(tick.triggered.length,1);
+  await until(()=>f.host.harness.goals.read(sid)?.status==='budget_limited','metered return');
+  const after=await goalAPI(url2,sid)();assert.equal(after.goalId,before.goalId);assert.equal(after.requestsUsed,3);
+  assert.ok(received);assert.equal(n,3);assert.equal(f.host.hostStore.listPendingTurnQueue(sid).length,0);
+});
+for(const action of ['retry-review','takeover','append'])test(`08: paused goal ${action} after restart retains owner, cap and review`,async t=>{
+  let n=0,review=0,worker=0;
+  const f=await fixture(t,(wire,res)=>{
+    const sys=JSON.stringify(wire.messages[0]);
+    if(sys.includes('independent Sunny verifier'))return reply(res,JSON.stringify({verdict:++review===1?'fail':'pass',evidence:['ok'],unchecked:[]}));
+    if(sys.includes('autonomous Sunny sub-agent')){worker++;assert.ok(!wire.tools?.some(t=>t.function.name==='schedule_cron'));return reply(res,'result');}
+    if(++n===1)return reply(res,'assign',{title:'inspect',objective:'work'},'delegate_assignment');
+    reply(res,'wait');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'delegate',requestLimit:8});
+  await until(()=>f.host.harness.goals.read(sid)?.reason==='child_failed','review failed');
+  const g=await api(),id=g.children![0]!.id;assert.equal(g.requestsUsed,4);
+  const task=f.host.orchestrator.getAssignmentFacts(id)!;
+  await f.host.stop();const next=await f.start();f.configure();
+  const post=(owner:string)=>fetch(`${next}/api/v1/bunny/assignments/${id}/${action}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({assignerSessionId:owner,assignedAt:task.assignedAt,generation:task.generation,taskId:task.taskId,reportKey:task.reportKey,objective:'try again',text:'try again',requestId:'retry-1',operationId:'retry-1'})});
+  assert.ok(!(await post('wrong')).ok);
+  if(action==='takeover'){
+    const bad=f.host.orchestrator.takeoverAssignment(id,{assignerSessionId:sid,spaceId:task.spec.spaceId,objective:'retry',title:'retry',model:' '});
+    assert.equal(bad.ok,false);assert.equal(f.host.harness.goals.running(sid),false);
+    assert.equal(f.host.orchestrator.getAssignmentFacts(id)?.completion,undefined);
+    assert.equal((await goalAPI(next,sid)()).reason,'child_failed');
+  }
+  const controls=controlClient(next,sid);
+  await controls.flag('plan',true);assert.equal((await post(sid)).ok,false);
+  assert.equal((await goalAPI(next,sid)()).requestsUsed,4);assert.equal(review,1);
+  await controls.flag('plan',false);
+  const res=await post(sid);assert.equal(res.status,200,await res.text());
+  await until(()=>f.host.harness.goals.read(sid)?.reason==='child_return','return');
+  const end=await goalAPI(next,sid)();assert.equal(end.goalId,g.goalId);assert.equal(end.requestsUsed,action==='retry-review'?5:6);
+  assert.equal(review,2);assert.equal(worker,action==='retry-review'?1:2);assert.equal(n,2);assert.equal(end.children?.at(-1)?.status,'review_passed');
+  if(action==='takeover')assert.equal(end.children?.[0]?.status,'taken_over');
+});
+
+for(const grant of [false,true])test(`08: model goal takeover approval=${grant} and successor reentry`,async t=>{
+  let n=0,review=0,worker=0;
+  const f=await fixture(t,async (wire,res)=>{
+    const sys=JSON.stringify(wire.messages[0]);
+    if(sys.includes('independent Sunny verifier'))return reply(res,JSON.stringify({verdict:++review===3?'pass':'fail',evidence:['ok'],unchecked:[]}));
+    if(sys.includes('autonomous Sunny sub-agent')){worker++;return reply(res,'result');}
+    if(++n===1)return reply(res,'assign',{title:'inspect',objective:'work'},'delegate_assignment');
+    if(n===2){
+      const id=f.host.harness.goals.read(f.host.bridge.mainSessionId)!.children![0]!.id;
+      await until(()=>f.host.orchestrator.getAssignmentFacts(id)?.review==='failed','review failed');
+      return reply(res,'take',{action:'takeover',assignment_id:id,text:'repair on same ledger'},'manage_assignment');
+    }
+    reply(res,'wait');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'delegate',requestLimit:9});
+  await until(()=>!!f.host.bridge.listPendingPermissions().length,'model permission');
+  assert.match(f.host.bridge.listPendingPermissions()[0]!.summary,/repair on same ledger/);
+  await permitOne(f,url,grant?'allowOnce':'deny');
+  await until(()=>f.host.harness.goals.read(sid)?.reason==='child_failed','model paused');
+  const g=await api();assert.equal(worker,grant?2:1);assert.equal(g.requestsUsed,grant?7:5);
+  const first=g.children![0]!.id, last=g.children!.at(-1)!.id;
+  const take=(id:string,operationId:string)=>f.host.orchestrator.takeoverAssignment(id,{operationId,assignerSessionId:sid,spaceId:null,objective:'retry',title:'retry'});
+  if(grant){
+    assert.equal(take(first,'stale').ok,false);assert.equal(take(last,'replacement').ok,true);
+    assert.equal(take(last,'replacement').successor?.deduplicated,true);assert.equal(f.host.harness.isSessionBusy(sid),true);
+    await until(()=>!f.host.harness.goals.running(sid),'released');
+    const end=await api();assert.equal(end.requestsUsed,9);assert.equal(worker,3);assert.equal(end.children?.at(-1)?.status,'review_passed');
+  }else{
+    await api('edit',{goalId:g.goalId,revision:g.revision,objective:'new objective'});
+    assert.equal(take(first,'after-edit').ok,false);assert.equal(worker,1);
+  }
+});
+for(const action of ['pause','stop','delete'])test(`18: goal timer ${action} cannot wake ordinary turns`,async t=>{
+  let n=0;
+  const f=await fixture(t,(_,res)=>++n===1?reply(res,'timer',{action:'create',run_at_ms:Date.now()+60000,prompt:'signal'},'schedule_cron'):reply(res,'waiting'));
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'remind',requestLimit:3});await permitOne(f,url);
+  await until(()=>f.host.harness.goals.read(sid)?.reason==='scheduled','scheduled');
+  const g=await api(),job=f.host.hostStore.listCronJobs()[0]!;
+  assert.ok(!('scheduleKey' in g)&&!('reminders' in g));
+  if(action==='delete'){
+    assert.ok((await fetch(url+'/api/v1/bunny/cron/jobs/'+job.jobId,{method:'DELETE'})).ok);
+    await until(()=>f.host.harness.goals.read(sid)?.reason==='timer_removed','removed');
+  }else await api(action,{goalId:g.goalId,revision:g.revision});
+  await f.host.cronScheduler.tick(Date.now()+120000);
+  assert.equal(n,2);assert.equal(f.host.hostStore.listPendingTurnQueue(sid).length,0);
+});
+
+type ControlsView=ReturnType<LocalRuntimeHostV2['harness']['controls']['snapshot']>;
+function controlClient(url:string,sid:string){
+  const route=`${url}/api/v1/bunny/sessions/${sid}`;
+  let rev=0;
+  const api=async(action?:string,data:object={},status=200)=>{
+    const r=await fetch(route+'/controls',action?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({revision:rev,action,...data})}:{});
+    const result=await r.json() as ControlsView;
+    assert.equal(r.status,status,JSON.stringify(result).slice(0,140));if(r.ok)rev=result.revision;return result;
+  };
+  const send=async(text:string,status?:number)=>{
+    const r=await fetch(route+'/messages',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({clientMsgId:crypto.randomUUID(),text})});
+    if(status)assert.equal(r.status,status);else assert.ok(r.ok);
+  };
+  return {api,send,flag:(key:string,value:boolean)=>api('flag',{key,value})};
+}
+test('20: controls objects, checklist, pin, CAS, reset, capacity and restart isolation',async t=>{
+  const f=await fixture(t,(_,res)=>reply(res,'hello'),undefined,true,false,{env:{SUNNY_OBJECT_LIMIT:'2',SUNNY_DISABLE_SERVICES:'tidy'}});
+  const url=await f.start(),sid=f.host.bridge.mainSessionId,{api,flag}=controlClient(url,sid);
+  const base=await api();assert.equal(base.guide,'发送第一条消息');assert.ok(base.channels.includes('ios_stream'));
+  assert.deepEqual(base.unavailable,['browser','computer','connector']);await api('grant',{kind:'browser',id:'missing',confirm:true},503);
+  const doc=(await api('create',{kind:'canvas',title:'Draft',text:'private draft'})).opened!;
+  await api('save',{id:doc.id,text:'new draft'});await api('save',{id:doc.id,text:'stale',revision:0},409);
+  const list=(await api('create',{kind:'checklist',title:'Steps',text:'A\nB'})).opened!;
+  await api('toggle',{id:list.id,index:1});await api('pin',{id:list.id});
+  await api('create',{kind:'canvas',title:'full',text:'full'},409);
+  assert.equal((await flag('objects',false)).objects.length,0);await api('open',{id:list.id},403);
+  await flag('objects',true);await flag('pins',false);await api('pin',{id:list.id},400);await flag('pins',true);
+  const tidied=await fetch(url+'/api/v1/bunny/spaces/other/context',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({tidy:true})});assert.equal(tidied.status,403);
+  await f.host.stop();const url2=await f.start(),next=controlClient(url2,sid).api;
+  const state=await next();assert.equal(state.objects[0]?.id,list.id);assert.deepEqual(state.opened?.done,[1]);
+  f.host.hostStore.upsertChatSession({sessionId:'other',isPrimary:false,title:'other',spaceId:null});
+  await controlClient(url2,'other').api('open',{id:list.id},404);
+  assert.equal((await next('open',{id:doc.id})).opened?.text,'new draft');
+  await next('remove',{id:list.id,confirm:true});await next('create',{kind:'checklist',title:'restored',text:'ok'});
+  await next('reset',{},400);assert.equal((await next('reset',{confirm:true})).objects.length,2);
+});
+for(const enabled of [true,false])test(`20: controls V2 plan, guard, policy, prompts, observation, report and feedback enabled=${enabled}`,async t=>{
+  const wires:Wire[]=[];
+  const f=await fixture(t,(wire,res)=>{wires.push(wire);if(wires.length<=3)return reply(res,'read'+wires.length,{path:'a.txt'},'read_file');reply(res,'visible response');},undefined,true,false,{env:enabled?{SUNNY_BLOCK_TERMS:'blockedword'}:{}});
+  fs.writeFileSync(path.join(f.root,'work','a.txt'),'local input');
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,{api,flag,send}=controlClient(url,sid);
+  for(const key of ['inspector','plan','guard','reports','observe','reminders','guide','feedback'])await flag(key,enabled);
+  if(enabled){await api('prompt',{text:'speak clearly'});await send('blockedword',403);assert.equal(wires.length,0);}
+  await send(enabled?'private question':'blockedword');
+  await until(()=>wires.length===4&&!f.host.harness.isSessionBusy(sid),'initial turn');
+  const sys=JSON.stringify(wires[0]!.messages[0]);assert.equal(sys.includes('First message:'),enabled);
+  assert.equal(sys.includes('speak clearly'),enabled);assert.equal(sys.includes('Read-only planning'),enabled);
+  const tools=wires[0]!.tools!.map(t=>t.function.name);
+  for(const name of ['write_file','run_command','delegate_assignment','schedule_cron','run_ptc_batch'])assert.equal(tools.includes(name),!enabled,name);
+  assert.equal(JSON.stringify(wires[3]!.messages.at(-1)).includes('No progress:'),enabled);
+  const state=await api();assert.equal(!!state.report,enabled);assert.equal(!!state.inspection,enabled);
+  if(enabled){
+    assert.equal(state.telemetry?.tools,3);assert.equal(state.report?.calls,4);assert.equal(state.guide,'尝试派发一项任务');
+    assert.doesNotMatch(JSON.stringify(state.inspection),/private question|local input|speak clearly/);
+    await api('react',{id:'unknown',text:'up'},404);assert.equal((await api('react',{id:state.messageId,text:'up'})).reaction,'up');
+    await flag('plan',false);await flag('inspector',false);await send('execute');
+    await until(()=>wires.length===5&&!f.host.harness.isSessionBusy(sid),'execute');assert.ok(wires[4]!.tools?.some(t=>t.function.name==='write_file'));
+    assert.equal((await api()).inspection,undefined);assert.equal((await api('reset',{confirm:true})).guide,'发送第一条消息');
+  }else{assert.equal(state.telemetry,undefined);assert.equal(state.messageId,undefined);}
+});
+test('20: controls write review refuses a changed file and accepts a fresh preview once',async t=>{
+  let n=0;const f=await fixture(t,(_,res)=>++n%2?reply(res,'save'+n,{path:'x.txt',content:'proposed'},'write_file'):reply(res,'done'));
+  const file=path.join(f.root,'work','x.txt');fs.writeFileSync(file,'initial');
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,{flag,send}=controlClient(url,sid);
+  await flag('review',true);
+  for(const i of [1,2]){
+    await send('change '+i);await until(()=>!!f.host.bridge.listPendingPermissions().length,'preview');
+    assert.match(f.host.bridge.listPendingPermissions()[0]!.summary,/覆盖 x.txt[\s\S]*proposed/);
+    if(i===1)fs.writeFileSync(file,'external');await permitOne(f,url);
+    await until(()=>!f.host.harness.isSessionBusy(sid),'write finished');assert.equal(fs.readFileSync(file,'utf8'),i===1?'external':'proposed');
+  }
+});
+for(const kind of ['browser','computer','connector'] as const)test(`20: controls ${kind} grant, one approved operation, user takeover, revoke and no fallback`,async t=>{
+  const calls:string[]=[],released:string[]=[];let n=0;
+  const f=await fixture(t,(wire,res)=>{
+    const target=wire.tools?.find(x=>x.function.name.startsWith(kind+'_use_'));
+    if(++n===1&&target)return reply(res,'use',{operation:'read',input:'title'},target.function.name);
+    reply(res,'ok');
+  },undefined,true,false,{sessionDevices:[{id:'A',kind,capabilities:['read'],async invoke(op,data){calls.push(op+':'+data);return 'title response';},release(reason){released.push(reason);}}]});
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,{api,send}=controlClient(url,sid);
+  const target={id:'A',kind,confirm:true};await api('grant',{...target,id:'B'},503);await api('grant',target);
+  const stale=f.host.harness.controls.deviceTools(sid)[0]!;await send('read');await permitOne(f,url);
+  await until(()=>!f.host.harness.isSessionBusy(sid),'device finished');await api();await api('takeover',target);
+  await api('grant',target);await assert.rejects(async()=>stale.execute('stale',{operation:'read',input:'stale'}),/device_unavailable/);
+  await api('revoke',target);assert.deepEqual(calls,['read:title']);assert.deepEqual(released,['takeover','revoke']);assert.deepEqual(f.host.harness.controls.deviceTools(sid),[]);
+});
+
+test('20: device revocation during observed turn aborts only the granted generation',async t=>{
+  let calls=0,aborted=false;
+  const f=await fixture(t,(wire,res)=>{
+    const target=wire.tools?.find(x=>x.function.name.startsWith('browser_use_'));
+    if(++calls===1&&target)return reply(res,'use',{operation:'read',input:'title'},target.function.name);
+    reply(res,'finished');
+  },undefined,true,false,{sessionDevices:[{kind:'browser',id:'owned',capabilities:['read'],
+    async invoke(_op,_data,signal){return new Promise<string>(resolve=>{
+      started=true;signal.addEventListener('abort',()=>{aborted=true;resolve('late data');},{once:true});
+    });},release(){}}]});
+  let started=false;
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,{api,flag,send}=controlClient(url,sid);
+  await flag('observe',true);await flag('inspector',true);
+  const device={kind:'browser',id:'owned',confirm:true};const first=await api('grant',device);
+  await send('read');await permitOne(f,url);await until(()=>started,'device operation');
+  try{await api('revoke',device);}finally{if(!aborted)f.host.harness.controls.close(sid);}
+  assert.equal(aborted,true);await until(()=>!f.host.harness.isSessionBusy(sid),'aborted');
+  await api('grant',device);await api('takeover',{...device,revision:first.revision},409);
+  assert.equal((await api()).devices[0]?.granted,true);await api('takeover',device);
+});
+
+test('18: goal timer removed before the turn settles cannot silently restart',async t=>{
+  let n=0,held:http.ServerResponse|undefined;
+  const f=await fixture(t,(_,res)=>{
+    if(++n===1)return reply(res,'timer',{action:'create',run_at_ms:Date.now()+60000,prompt:'signal'},'schedule_cron');
+    if(n===2){held=res;return;}
+    reply(res,'unexpected');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'wait for a signal',requestLimit:3});await permitOne(f,url);
+  await until(()=>!!held,'turn in progress');const job=f.host.hostStore.listCronJobs()[0]!;
+  assert.ok((await fetch(url+'/api/v1/bunny/cron/jobs/'+job.jobId,{method:'DELETE'})).ok);
+  reply(held!,'waiting');await until(()=>f.host.harness.goals.read(sid)?.status!=='active','settled');
+  assert.equal((await api()).reason,'timer_removed');assert.equal(n,2);
+});
+
+test('13: provider 429 pauses the goal until explicit recovery without resetting counters',async t=>{
+  let n=0;const f=await fixture(t,(_,res)=>{
+    if(++n===1){res.writeHead(429);res.end('rate limit');return;}
+    reply(res,'resumed');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'preserve budget',requestLimit:2});
+  await until(()=>f.host.harness.goals.read(sid)?.status!=='active','rate limit');
+  const g=await api();assert.equal(g.status,'usage_limited');assert.equal(g.reason,'provider_limit');assert.equal(g.requestsUsed,1);
+  await api('resume',{goalId:g.goalId,revision:g.revision});
+  await until(()=>f.host.harness.goals.read(sid)?.status!=='active','cap');
+  const end=await api();assert.equal(end.status,'budget_limited');assert.equal(end.requestsUsed,2);assert.equal(n,2);
+});
+
+test('08/14: goal takeover after restart keeps the exact dirty isolated checkout across successors',async t=>{
+  let parent=0,worker=0,review=0,read=0;
+  const f=await fixture(t,(wire,res)=>{
+    const sys=JSON.stringify(wire.messages[0]);
+    if(sys.includes('independent Sunny verifier')){
+      const job=JSON.parse(String(wire.messages[1]!.content));
+      if(job.paths?.length&&!wire.messages.some(m=>m.role==='tool'))return reply(res,'inspect',{path:job.paths[0]},'read_file');
+      return reply(res,JSON.stringify({verdict:++review===3?'pass':'fail',evidence:['checked'],unchecked:[]}));
+    }
+    if(sys.includes('autonomous Sunny sub-agent')){
+      if(++worker===1)return reply(res,'write',{path:'draft.txt',content:'kept local edits'},'write_file');
+      if(worker%2===1)return reply(res,'read'+worker,{path:'draft.txt'},'read_file');
+      if(worker>2&&JSON.stringify(wire.messages.at(-1)).includes('kept local edits'))read++;
+      return reply(res,'draft');
+    }
+    if(++parent===1)return reply(res,'assign',{worktree:true,title:'isolated',objective:'keep draft'},'delegate_assignment');
+    reply(res,'await');
+  });
+  const cwd=path.join(f.root,'work');const git=(...args:string[])=>execFileSync('git',args,{cwd,stdio:'pipe'});
+  git('init','-q');git('-c','user.name=fixture','-c','user.email=fixture.invalid','-c','commit.gpgSign=false','commit','--allow-empty','-qm','test');
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId;
+  await goalAPI(url,sid)('set',{objective:'preserve draft',requestLimit:20});
+  await until(()=>!!f.host.bridge.listPendingPermissions().length,'write approval');
+  const request=f.host.bridge.listPendingPermissions()[0]!;assert.equal(request.toolName,'write_file');
+  const approval=await fetch(url+'/api/v1/bunny/permissions/reply',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestIds:[request.requestId],decision:'allowOnce'})});
+  assert.equal(approval.status,200);
+  await until(()=>f.host.harness.goals.read(sid)?.reason==='child_failed','first review');
+  await f.host.stop();const next=await f.start();f.configure();
+  for(let i=1;i<=2;i++){
+    const id=(await goalAPI(next,sid)()).children!.at(-1)!.id;
+    const result=f.host.orchestrator.takeoverAssignment(id,{operationId:'handoff'+i,assignerSessionId:sid,spaceId:null,title:'continue',objective:'read draft'});
+    assert.ok(result.ok,result.error);await until(()=>!f.host.harness.goals.running(sid),'handoff review');
+    assert.equal(read,i);
+  }
+  assert.equal(parent,2);assert.equal(review,3);assert.equal(fs.existsSync(path.join(cwd,'draft.txt')),false);
+});
+
+test('20: read-only plan refuses automatic goal execution before charging usage',async t=>{
+  let n=0;const f=await fixture(t,(_,res)=>{n++;reply(res,'ok');});
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid),{flag}=controlClient(url,sid);
+  await flag('plan',true);await api('set',{objective:'do not execute',requestLimit:1},409);
+  assert.equal(await api(),null);assert.equal(n,0);await flag('plan',false);
+  await api('set',{objective:'execute now',requestLimit:1});await until(()=>f.host.harness.goals.read(sid)?.status==='budget_limited','cap');assert.equal(n,1);
+});
+
+test('20: session usage preserves missing categories in aggregate and survives restart',async t=>{
+  const f=await fixture(t,(_,res)=>{
+    res.writeHead(200,{'Content-Type':'text/event-stream'});
+    const chunk={choices:[{delta:{content:'answer'},finish_reason:'stop'}],usage:{prompt_tokens:6,completion_tokens:3,total_tokens:49}};
+    res.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,{api,send}=controlClient(url,sid);
+  await send('count');await until(()=>!!f.host.hostStore.listPersistedMessages(sid).some(m=>m.role==='assistant')&&!f.host.harness.isSessionBusy(sid),'done');
+  const data=await api();assert.equal(data.report?.tokens,49);assert.equal(data.report?.unattributed,40);
+  await f.host.stop();const next=await f.start();assert.deepEqual((await controlClient(next,sid).api()).report,data.report);
+});
+
+test('20: session shell preference is validated, bound before approval and inherited by background commands',async t=>{
+  if(process.platform!=='win32'){t.skip('Windows native shells only');return;}
+  let n=0;const output:string[]=[];
+  const f=await fixture(t,(wire,res)=>{
+    if(++n%2===1)return reply(res,'cmd'+n,{command:'Write-Output sunny-shell-proof',background:n===3},'run_command');
+    output.push(JSON.stringify(wire.messages.at(-1)));reply(res,'ok');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,{api,send,flag}=controlClient(url,sid);
+  await api('shell',{text:'unknown'},400);await api('shell',{text:'powershell'});
+  for(let i=0;i<2;i++){
+    await send('test shell');await until(()=>f.host.bridge.listPendingPermissions().length===1,'command');
+    const req=f.host.bridge.listPendingPermissions()[0]!;assert.match(req.summary,/pwsh|windows-powershell/);
+    assert.equal((await fetch(url+'/api/v1/bunny/permissions/reply',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestIds:[req.requestId],decision:'allowOnce'})})).status,200);
+    await until(()=>!f.host.harness.isSessionBusy(sid),'finished');
+  }
+  assert.match(output[0]!,/sunny-shell-proof/);assert.match(output[1]!,/bg_/);
+  await until(()=>f.host.subagentManager.listTasks().some(x=>x.outputChunks.join('').includes('sunny-shell-proof')),'background proof');
+  const bound=await api();assert.equal(bound.shellPreference,'powershell');assert.match(bound.shellFamily!,/pwsh|windows-powershell/);
+  await flag('shell',false);assert.ok(!f.host.harness.listRegisteredToolNames().includes('run_command'));
+  await flag('shell',true);await f.host.stop();const next=await f.start();assert.equal((await controlClient(next,sid).api()).shellFamily,bound.shellFamily);
+});
+
+test('18: repeated goal cron slot is consumed once; edit retires the old generation',async t=>{
+  let calls=0;
+  const f=await fixture(t,(_,res)=>++calls===1?reply(res,'timer',{action:'create',cron_expression:'* * * * *',prompt:'scheduled'},'schedule_cron'):reply(res,'wait'));
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,api=goalAPI(url,sid);
+  await api('set',{objective:'repeat',requestLimit:3});await permitOne(f,url);
+  await until(()=>f.host.harness.goals.read(sid)?.reason==='scheduled','schedule');
+  const job=f.host.hostStore.listCronJobs()[0]!;
+  const run=()=>f.host.cronScheduler.triggerManualRun(job.jobId,'repeat-1');
+  assert.equal((await run())?.status,'succeeded');assert.equal(await run(),null);
+  await until(()=>f.host.harness.goals.read(sid)?.status==='budget_limited','spent');
+  const g=await api();assert.equal(g.requestsUsed,3);
+  await api('edit',{objective:'other',goalId:g.goalId,revision:g.revision});
+  assert.equal(f.host.hostStore.listCronJobs()[0]?.enabled,false);
+  assert.equal((await f.host.cronScheduler.tick(Date.now()+120000)).triggered.length,0);
+  assert.equal(calls,3);assert.equal(f.host.hostStore.listPendingTurnQueue(sid).length,0);
+});
+
+test('14: missing predecessor or changed checkout never allocates replacement work',async t=>{
+  const f=await fixture(t,(_,res)=>reply(res,'unused'));await f.start();
+  const service=f.host.worktreeService,cwd=path.join(f.root,'work');
+  const git=(dir:string,...args:string[])=>execFileSync('git',args,{cwd:dir,stdio:'pipe'});
+  git(cwd,'init','-q');git(cwd,'-c','user.name=fixture','-c','user.email=fixture.invalid','-c','commit.gpgSign=false','commit','--allow-empty','-qm','test');
+  await assert.rejects(service.resumeIsolated('next',cwd,'unknown'),{code:'WORKTREE_MISSING'});
+  const a=await service.resumeIsolated('prev',cwd);
+  git(a.effectiveCwd,'switch','--detach');
+  await assert.rejects(service.resumeIsolated('next',cwd,'prev'),{code:'WORKSPACE_OUT_OF_BOUNDS'});
+  assert.equal(service.getAllocation('next'),null);assert.equal(service.getAllocation('prev')?.allocationId,a.allocationId);
+});
+
+test('20: Git Bash receives the approved foreground command and stale shell grants fail closed',async t=>{
+  if(process.platform!=='win32'){t.skip('Windows shells only');return;}
+  const {createWindowsShellDetector}=await import('../src/vendor-upstream/minimax-code/agent-shell/windows-shell-detector.js');
+  if(!(await createWindowsShellDetector().detect()).some(s=>s.family==='git-bash'&&s.available)){t.skip('Git Bash unavailable');return;}
+  let output='',calls=0;
+  const f=await fixture(t,(wire,res)=>{
+    if(++calls===1)return reply(res,'git-shell',{command:'printf "sunny-bash-%s" "$BASH_VERSION"'},'run_command');
+    output=JSON.stringify(wire.messages.at(-1));reply(res,'done');
+  });
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,{api,send}=controlClient(url,sid);
+  await api('shell',{text:'git-bash'});await send('run');await until(()=>!!f.host.bridge.listPendingPermissions().length,'git bash permission');
+  const req=f.host.bridge.listPendingPermissions()[0]!;assert.match(req.summary,/git-bash/);
+  await api('shell',{text:'auto'},409);
+  const response=await fetch(url+'/api/v1/bunny/permissions/reply',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestIds:[req.requestId],decision:'allowOnce'})});
+  assert.equal(response.status,200);await until(()=>!f.host.harness.isSessionBusy(sid),'git bash result');
+  assert.match(output,/sunny-bash-\d+\./);
+  const controls=f.host.harness.controls,args={command:'unused'};
+  (await controls.prepareShell(sid,args)).bind();await api('shell',{text:'powershell'});
+  await assert.rejects(controls.approvedShell(sid,args),/shell_changed/);
+  await assert.rejects(controls.approvedShell(sid,args),/shell_not_approved/);
+});
+
+test('20: session tool switches remove and restore the actual V2 registry',async t=>{
+  const f=await fixture(t,(_,res)=>reply(res,'done'));
+  const url=await f.start();f.configure();const sid=f.host.bridge.mainSessionId,{flag}=controlClient(url,sid);
+  const gates={tasks:['task_manage','manage_assignment','delegate_assignment'],schedules:['schedule_cron'],working:['working_state'],shell:['run_command'],skills:['load_skill']};
+  for(const [key,names] of Object.entries(gates)){
+    for(const enabled of [false,true]){
+      await flag(key,enabled);const registry=f.host.harness.listRegisteredToolNames();
+      for(const name of names)assert.equal(registry.includes(name),enabled,name);
+    }
+  }
 });

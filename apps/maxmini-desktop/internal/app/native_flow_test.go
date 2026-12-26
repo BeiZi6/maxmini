@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+func TestNativeV2SessionControls(t *testing.T) { runNativeV2(t, "controls") }
+
 func TestNativeV2GoalControls(t *testing.T) { runNativeV2(t, "goal") }
 
 func TestNativeV2MemoryAndArtifactControls(t *testing.T) {
@@ -59,6 +61,8 @@ func runNativeV2(t *testing.T, scenario string) {
  res.writeHead(200,{'Content-Type':'text/event-stream'});res.end('data: '+JSON.stringify({choices:[{delta,finish_reason:delta.tool_calls?'tool_calls':'stop'}],usage:{prompt_tokens:6,completion_tokens:3,total_tokens:9}})+'\n\ndata: [DONE]\n\n');
  });await new Promise(r=>llm.listen(0,'127.0.0.1',r));
  runtime.harness.updateConfig({mode:'live',provider:'local-proxy',apiFormat:'openai-chat',model:'fixture',baseUrl:'http://127.0.0.1:'+llm.address().port+'/v1',allowKeylessLocalBaseUrl:true});
+ }else if(process.argv[2]==='controls'){
+ const r=await fetch(origin+'/api/v1/bunny/sessions/'+sessionId+'/controls',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'create',kind:'checklist',title:'真实清单',text:'复核文件',revision:0})});if(!r.ok)throw Error('failed to create checklist');
  }else if(library){
  runtime.bridge.captureArtifact({sessionId,spaceId:null,name:'native.txt',path:file,role:'deliverable',size:3,mimeType:'text/plain',deliveredAtMs:1});
  const proposed=await fetch(origin+'/api/v1/bunny/memory',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId,content:'only after review'})});
@@ -147,6 +151,37 @@ func runNativeV2(t *testing.T, scenario string) {
 			t.Fatal("missing", label)
 		}
 	}
+	if scenario == "controls" {
+		click("设置")
+		click("会话控制")
+		wait(1)
+		click("PowerShell")
+		wait(1)
+		click("刷新状态")
+		wait(1)
+		if a.controls.data.ShellPreference != "powershell" {
+			t.Fatal("shell not committed")
+		}
+		click("只读计划")
+		wait(1)
+		show("允许执行")
+		click("逐次审阅写入")
+		wait(1)
+		show("恢复常规审批")
+		click("固定")
+		wait(1)
+		show("取消固定")
+		click("完成")
+		wait(1)
+		show("撤销完成")
+		click("允许执行")
+		wait(1)
+		show("只读计划")
+		if a.controls.data == nil || len(a.controls.data.Opened.Done) != 1 || !a.controls.data.Objects[0].Pinned || a.controls.data.Flags["plan"] {
+			t.Fatal("controls not committed")
+		}
+		return
+	}
 	if scenario == "goal" {
 		click("设置")
 		click("会话目标")
@@ -188,7 +223,9 @@ func runNativeV2(t *testing.T, scenario string) {
 		click("编辑目标")
 		show("修改目标")
 		file := filepath.Join(t.TempDir(), "criteria.txt")
-		if err := os.WriteFile(file, []byte("inspect native.txt"), 0600); err != nil { t.Fatal(err) }
+		if err := os.WriteFile(file, []byte("inspect native.txt"), 0600); err != nil {
+			t.Fatal(err)
+		}
 		a.addGoalFile(file)
 		wait(1)
 		show("criteria.txt")
@@ -199,7 +236,9 @@ func runNativeV2(t *testing.T, scenario string) {
 		click("移除")
 		click("保存目标")
 		wait(1)
-		if len(a.goal.data.Resources) != 0 || a.goal.data.RequestsUsed != 1 { t.Fatal("asset edit changed accounting") }
+		if len(a.goal.data.Resources) != 0 || a.goal.data.RequestsUsed != 1 {
+			t.Fatal("asset edit changed accounting")
+		}
 		click("继续目标")
 		wait(1)
 		awaitCount(2)

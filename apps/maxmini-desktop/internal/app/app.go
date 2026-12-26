@@ -180,6 +180,7 @@ type App struct {
 	utilityCfg      hostclient.UtilityModelConfig
 	memory memoryPanel
 	goal goalPanel
+	controls controlsPanel
 	dynamicModules  []hostclient.DynamicModuleSchema
 	dynamicStrVals  map[string]map[string]string
 	dynamicBoolVals map[string]map[string]bool
@@ -804,6 +805,7 @@ func (a *App) viewMainRightPane(c *ui.Context, p Palette) {
 				{"rail-models", "模型与渠道", TabUtility},
 				{"rail-usage", "用量与额度", TabUsage},
 				{"rail-goal", "会话目标", TabGoal},
+				{"rail-controls", "会话控制", TabControls},
 				{"rail-memory", "长期记忆", TabMemory},
 				{"rail-assist", "辅助能力", TabAssist},
 				{"rail-pairing", "设备配对", TabPairing},
@@ -836,6 +838,8 @@ func (a *App) viewMainRightPane(c *ui.Context, p Palette) {
 			switch a.activeTab {
 			case TabUsage:
 				a.viewFullUsageDashboard(c, p)
+			case TabControls:
+				a.viewControls(c, p)
 			case TabGoal:
 				a.viewGoal(c, p)
 			case TabMemory:
@@ -891,7 +895,7 @@ func (a *App) applyEventFrame(frame hostclient.EventFrame) {
 	case "bunny.permission.ask":
 		var req hostclient.PermissionRequest
 		if json.Unmarshal(frame.Payload, &req) == nil && a.addApproval(req) {
- a.notifyUser("Sunny 需要授权", req.ToolName+": "+req.Summary)
+ a.notifyUser("Sunny 需要授权", "请打开 Sunny 查看操作详情")
 		}
 	case "bunny.permission.resolved":
 		var res struct {
@@ -1028,6 +1032,7 @@ func (a *App) OpenSettings(sub Tab) {
 	a.provEditRawKey=""
 	a.settingsSubTab = sub
 	a.activeTab = sub
+	if sub == TabControls && !a.audit { a.controls = controlsPanel{}; a.syncControls(nil) }
 	if sub == TabGoal && !a.audit { a.goal = goalPanel{}; a.syncGoal("") }
 	if sub == TabMemory && !a.audit { a.memory = memoryPanel{}; a.syncMemory("", "") }
 	a.usageOpen = false

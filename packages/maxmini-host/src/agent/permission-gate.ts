@@ -24,6 +24,8 @@ export interface PermissionGateContext {
   turnId?: string;
   toolCallId?: string;
   assignmentSessionId?: string;
+  writePreview?:string;
+  commandShell?:string;
 }
 
 interface PendingWaiter {
@@ -99,7 +101,8 @@ export class AgentPermissionGate {
   }
 
   isHighRiskAction(toolName: string, args: Record<string, unknown>, toolRiskLevel?: string): boolean {
-    if (toolRiskLevel === "high") return true;
+    if (toolRiskLevel === "high" || (toolName==='manage_assignment' && args.action==='takeover') ||
+        (toolName==='schedule_cron' && args.action!=='list')) return true;
     if (toolName === "run_command") {
       const cmd = String(args.command ?? "").trim();
       return HIGH_RISK_COMMAND_RE.test(cmd);
@@ -114,12 +117,13 @@ export class AgentPermissionGate {
   computeCanonicalScope(
     toolName: string,
     args: Record<string, unknown>,
-    ctx?: { sessionId?: string; workspaceRoot?: string }
+    ctx?: { sessionId?: string; workspaceRoot?: string; commandShell?: string }
   ): string {
     const root = canonicalizeFilePath(ctx?.workspaceRoot ?? process.cwd());
     const normalized = { ...args };
     if (toolName === "run_command") {
       normalized.cwd = canonicalizeFilePath(String(args.cwd ?? "."), root);
+      if (ctx?.commandShell) normalized.shellBinding = ctx.commandShell;
     } else if (toolName === "write_file" || toolName === "read_file") {
       normalized.path = canonicalizeFilePath(String(args.path ?? ""), root);
     }
@@ -152,7 +156,7 @@ export class AgentPermissionGate {
     const { name, id } = hookCtx.toolCall;
     const stale = { block: true, reason: `Tool call '${id}' was cancelled or changed.` };
     if (!tool || this.disposed || signal?.aborted || !id || !sessionId) return stale;
-    const highRisk = this.isHighRiskAction(name, hookCtx.args, tool.riskLevel);
+    const highRisk = !!gateCtx.writePreview || this.isHighRiskAction(name, hookCtx.args, tool.riskLevel);
     if (!highRisk && !this.needsApproval(name, Boolean(tool.requiresApproval), gateCtx.permissionMode)) return undefined;
 
     // Reserve before the first await, including the cached-grant path.
@@ -195,10 +199,15 @@ export class AgentPermissionGate {
     const commandLine = tool.name === "run_command" ? String(hookCtx.args.command ?? "") : undefined;
     const summary =
       tool.name === "run_command"
-        ? `Execute command: ${commandLine || "(empty)"}`
+        ? gateCtx.commandShell ? `执行命令 · ${gateCtx.commandShell.split('|')[0]}` : `Execute command: ${commandLine || "(empty)"}`
         : tool.name === "write_file"
-          ? `Write file: ${canonicalizeFilePath(String(hookCtx.args.path ?? ""), gateCtx.workspaceRoot)}`
-          : `Execute tool ${tool.name}`;
+          ? gateCtx.writePreview??`Write file: ${canonicalizeFilePath(String(hookCtx.args.path ?? ""), gateCtx.workspaceRoot)}`
+          : tool.name === 'manage_assignment' && hookCtx.args.action==='takeover'
+            ? `接管任务 ${String(hookCtx.args.assignment_id)} · 原任务将关闭\n${String(hookCtx.args.title??'')}\n${String(hookCtx.args.text??'沿用原标题')}`
+            : tool.name==='schedule_cron'
+              ? hookCtx.args.action==='delete'?`删除定时任务 ${String(hookCtx.args.job_id)}`:
+                `创建定时任务 ${String(hookCtx.args.name??'')} · ${String(hookCtx.args.cron_expression??hookCtx.args.run_at_ms)} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}\n${String(hookCtx.args.prompt??'')}`
+              : /^(browser|computer|connector)_use_/.test(tool.name)?`${tool.label} · ${String(hookCtx.args.operation)}\n${String(hookCtx.args.input)}`:`Execute tool ${tool.name}`;
 
     const assignmentId = gateCtx.assignmentSessionId;
     const priorAssignment = assignmentId ? this.bridge.getAssignment(assignmentId) : null;
@@ -274,7 +283,7 @@ export class AgentPermissionGate {
     if (decision === "deny") {
       return {
         block: true,
-        reason: `User denied permission for tool '${tool.name}' (${summary}).`,
+        reason: `User denied permission for tool '${tool.name}'.`,
       };
     }
     return undefined;

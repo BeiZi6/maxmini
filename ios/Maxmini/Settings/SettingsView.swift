@@ -154,6 +154,13 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings.row.goal")
 
                     NavigationLink {
+                        SunnyControlsView().environment(store)
+                    } label: {
+                        Label("会话控制", systemImage: "slider.horizontal.3").foregroundStyle(Theme.Text.primary)
+                    }
+                    .accessibilityIdentifier("settings.row.controls")
+
+                    NavigationLink {
                         SunnyMemoryView().environment(store)
                     } label: {
                         Label("长期记忆", systemImage: "brain").foregroundStyle(Theme.Text.primary)

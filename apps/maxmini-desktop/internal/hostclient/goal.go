@@ -12,8 +12,8 @@ type GoalAccounting struct {
 	ByKind                                                                         map[string]GoalCounts
 }
 type GoalTokens struct {
-	Input, Output, CacheRead, CacheWrite int
-	CacheWriteUnreported                 bool
+	Input, Output, CacheRead, CacheWrite, Unattributed int
+	CacheWriteUnreported                               bool
 }
 
 func (c *Client) GoalResource(ctx context.Context, sid, localPath string) (MessageAttachment, error) {

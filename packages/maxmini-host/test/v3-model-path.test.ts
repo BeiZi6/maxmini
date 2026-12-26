@@ -129,6 +129,23 @@ test("primary, subtask, utility Responses and Decision Gemini use separate model
   assert.ok(!JSON.stringify(catalog.getCatalogSnapshot()).includes(secret));
 });
 
+for(const role of ['decision','utility'] as const)test(`05: ${role} keeps reported cache and unclassified total`,async t=>{
+  const {catalog,utility,decision,charges,store}=fixture(t,async()=>Response.json({
+    choices:[{message:{content:role==='decision'?'{"effort":"high"}':'title'}}],usage:{...usage,total_tokens:78},
+  }));
+  catalog.upsertProvider({...chat,enabledModels:[...chat.enabledModels]});
+  catalog.updateRoleBindings({primary:'first/one',[role]:'first/two'});
+  if(role==='decision'){
+    await decision.decideTurnEffort({targetModel:'gpt-5',sessionId:'s',preference:'auto',prompt});
+    assert.equal(charges.length,1);assert.equal(charges[0]?.inputTokens,20);
+    assert.deepEqual(charges[0],{...charges[0],model:'two',cacheReadTokens:10,reasoningTokens:3,totalTokens:78});
+  }else{
+    await utility.generateTitle({sessionId:'s',messages:[{role:'user',content:prompt}]});
+    const w=store.getFullUsageDashboard({sessionId:'s'}).windows.days30;
+    assert.equal(w.cacheReadTokens,10);assert.equal(w.totalTokens,78);assert.equal(w.unattributedTokens,40);
+  }
+});
+
 test("nested groups expand enabled members only, clamp per model, preserve auto and reject cycles", (t) => {
   const { catalog } = fixture(t);
   catalog.upsertProvider({ ...chat, enabledModels: [...chat.enabledModels] });

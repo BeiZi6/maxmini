@@ -817,13 +817,13 @@ export class UtilityModelService {
     }
     const started = Date.now();
     const res = await this.callRemoteText(ep, systemPrompt, userPrompt, maxTokens);
-    if (res.text) {
+    if ("usage" in res && (res.text || res.usage)) {
       const latencyMs = Math.max(0, Date.now() - started);
       const nowMs = Date.now();
       const d = new Date(nowMs);
       const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
       const inTok = res.inputTokens ?? Math.max(1, Math.ceil(Buffer.byteLength(systemPrompt + userPrompt, "utf8") / 3.6));
-      const outTok = res.outputTokens ?? Math.max(1, Math.ceil(Buffer.byteLength(res.text, "utf8") / 3.6));
+      const outTok = res.outputTokens ?? Math.max(1, Math.ceil(Buffer.byteLength(res.text ?? "", "utf8") / 3.6));
       try {
         this.hostStore.recordUsageEvent({
           eventId: `util_${nowMs}_${Math.random().toString(36).slice(2, 8)}`,
@@ -839,6 +839,8 @@ export class UtilityModelService {
           outputTokens: outTok,
           cacheReadTokens: res.usage?.cacheReadTokens ?? 0,
           cacheWriteTokens: res.usage?.cacheWriteTokens ?? 0,
+          unattributedTokens: Math.max(0, (res.usage?.totalTokens ?? 0) - inTok - outTok
+            - (res.usage?.cacheReadTokens ?? 0) - (res.usage?.cacheWriteTokens ?? 0)),
           reasoningTokens: res.usage?.reasoningTokens ?? 0,
           estimatedCostUsd: 0,
           contextFillTokens: 0,

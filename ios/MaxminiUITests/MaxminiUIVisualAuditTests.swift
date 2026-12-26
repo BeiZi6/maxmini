@@ -181,7 +181,18 @@ final class MaxminiUIVisualAuditTests: XCTestCase {
         row.tap()
         XCTAssertTrue(app.buttons["暂停目标"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["独立核验中"].exists)
+        XCTAssertTrue(app.staticTexts["未归类 40 Token · 已计入总量"].exists)
         capture("18-thread-goal")
+    }
+
+    func test09_SessionControls() {
+        let app = launchAuditApp(extraArgs: ["--ui-audit-open-settings"])
+        let row = app.buttons["settings.row.controls"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        if !row.isHittable { app.swipeUp() }
+        row.tap()
+        XCTAssertTrue(app.switches["controls.plan"].waitForExistence(timeout: 8))
+        capture("19-session-controls")
     }
 
     func test06_WorkspaceAndRemoteDesktop() {

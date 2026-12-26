@@ -1128,7 +1128,7 @@ final class AppStore {
                     itemName: title,
                     phase: .awaitingApproval,
                     statusTitle: "等待你的审批",
-                    latestSummary: "\(req.toolName)：\(req.summary)",
+                    latestSummary: "请打开 Sunny 查看操作详情",
                     forceImmediate: true
                 )
             }

@@ -46,6 +46,7 @@ function isProcessAlive(pid: number): boolean {
 }
 
 export interface LocalRuntimeHostV2Options {
+  sessionDevices?: LiveHarnessRuntimeOptions['sessionDevices'];
   mcpOAuthTokenProvider?: (serverId: string, forceRefresh: boolean) => Promise<string | null>;
   dataDir?: string;
   workspaceRoot?: string;
@@ -244,6 +245,7 @@ export async function createLocalRuntimeHostV2(options: LocalRuntimeHostV2Option
       workspaceRoot,
       attachmentsDir: path.join(dataDir, "attachments"),
       env,
+      sessionDevices:options.sessionDevices,
       streamFn: options.streamFn,
       defaultMode: "live",
       onMessageDelta: (sessionId, turnId, delta) => serverRef?.publishMessageDelta(sessionId, turnId, delta),
@@ -290,6 +292,11 @@ export async function createLocalRuntimeHostV2(options: LocalRuntimeHostV2Option
       canDeliver: job => (["root", "ios", "desktop", "sunny", "local"].includes(job.originChannel) || options.originReceipts?.has(job.originChannel) === true) &&
         (job.sessionId === bridge.mainSessionId || hostStore.listChatSessions().some(s => s.sessionId === job.sessionId)),
       onTrigger: async ({ job, run, origin }) => {
+        if(job.jobId.startsWith('gcron_')) {
+          harness.goals.deliverReminder(job.sessionId,job.jobId,job.prompt);
+          serverRef?.publishEvent('bunny.cron.triggered',{jobId:job.jobId,runId:run.runId,sessionId:job.sessionId,origin});
+          return;
+        }
         const turnId = `cron_${run.runId.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
         serverRef?.publishEvent("bunny.cron.triggered", {
           jobId: job.jobId,

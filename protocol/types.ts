@@ -1162,6 +1162,7 @@ export interface UsageEventRecord {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  unattributedTokens?: number;
   estimatedCostUsd: number;
   contextFillTokens: number;
   contextWindowLimit: number;
@@ -1175,6 +1176,7 @@ export interface UsageWindowAggregate {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  unattributedTokens?: number;
   totalTokens: number;
   estimatedCostUsd: number;
   turns: number;

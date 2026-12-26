@@ -201,6 +201,9 @@ func (a *App) viewGoal(c *ui.Context, p Palette) {
 							line += fmt.Sprintf(" · 写入 %d", u.CacheWrite)
 						}
 						ui.Text(c, line).FontSize(12).TextColor(p.MutedFg)
+						if u.Unattributed > 0 {
+							ui.Text(c, fmt.Sprintf("未归类 %d Token · 已计入总量", u.Unattributed)).FontSize(12).TextColor(p.SecondaryFg)
+						}
 					}
 					if len(g.Children) > 0 {
 						ui.Text(c, fmt.Sprintf("已关联 %d 项后台工作", len(g.Children))).FontSize(12).TextColor(p.SecondaryFg)
@@ -213,7 +216,7 @@ func (a *App) viewGoal(c *ui.Context, p Palette) {
 					if g.Reason == "verification_consent" {
 						ui.Text(c, "当前渠道核验会使用你的模型额度").TextColor(p.SecondaryFg)
 					}
-					if hint := map[string]string{"token": "Token 已用完", "time": "执行时长已用完", "requests": "请求次数已用完", "model_not_configured": "请先配置模型", "runtime_error": "执行中断，请检查模型后继续", "interrupted": "上次运行中断", "review_stalled": "连续核验未通过", "no_progress": "连续多轮没有进展"}[g.Reason]; hint != "" {
+					if hint := map[string]string{"token": "Token 已用完", "plan_read_only": "请先在会话控制允许执行", "provider_limit": "渠道限流，恢复后可继续", "timer_removed": "定时已删除，确认后可继续", "scheduled": "正在等待目标定时提醒", "time": "执行时长已用完", "requests": "请求次数已用完", "model_not_configured": "请先配置模型", "runtime_error": "执行中断，请检查模型后继续", "interrupted": "上次运行中断", "review_stalled": "连续核验未通过", "no_progress": "连续多轮没有进展"}[g.Reason]; hint != "" {
 						ui.Text(c, hint).TextColor(p.SecondaryFg)
 					}
 					if g.Summary != "" {
