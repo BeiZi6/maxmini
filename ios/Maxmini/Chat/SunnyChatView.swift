@@ -1184,6 +1184,19 @@ struct SunnyChatView: View {
         )
     }
 
+    private func translationFallback() -> (@Sendable ([String], String) async -> [String]?)? {
+        #if DEBUG && targetEnvironment(simulator)
+        guard store.routeKind != .disconnected, store.utilityConfig.features.liveTranslate else { return nil }
+        let hostClient = store.client
+        return { @Sendable (blocks: [String], targetLang: String) async -> [String]? in
+            guard let result = try? await hostClient.liveTranslate(blocks: blocks, targetLanguage: targetLang) else { return nil }
+            return result.translations.compactMap { $0 }
+        }
+        #else
+        return nil
+        #endif
+    }
+
     private func translateMessageBody(_ id: String) {
         guard let index = store.messages.firstIndex(where: { $0.id == id && !$0.isStreaming }) else { return }
         let msg = store.messages[index]
@@ -1191,21 +1204,13 @@ struct SunnyChatView: View {
             store.messages[index].translatedMarkdown = nil
             return
         }
-        let hostClient = store.client
-        #if DEBUG && targetEnvironment(simulator)
-        let isConnected = store.routeKind != .disconnected && store.utilityConfig.features.liveTranslate
-        #else
-        let isConnected = false
-        #endif
         guard translator.activeJob == nil else { return }
         let sessionID = store.mainSessionId
         translator.requestMessageTranslation(
             messageId: msg.id,
             markdown: msg.markdown,
             isAuditMode: store.isUIAuditFixtureMode,
-            hostFallback: isConnected ? { blocks, targetLang in
-                try? await hostClient.liveTranslate(blocks: blocks, targetLanguage: targetLang).translations.compactMap { $0 }
-            } : nil
+            hostFallback: translationFallback()
         ) { translated in
             if !Task.isCancelled, sessionID == store.mainSessionId,
                let idx = store.messages.firstIndex(where: { $0.id == msg.id && $0.turnId == msg.turnId && $0.markdown == msg.markdown }) {
@@ -1260,21 +1265,13 @@ struct SunnyChatView: View {
         }
         let sessionID = store.mainSessionId
         store.messages[index].isTranslatingThinking = true
-        let hostClient = store.client
-        #if DEBUG && targetEnvironment(simulator)
-        let isConnected = store.routeKind != .disconnected && store.utilityConfig.features.liveTranslate
-        #else
-        let isConnected = false
-        #endif
 
         translator.requestThinkingTranslation(
             messageId: msg.id,
             thinkingText: source,
             targetLanguage: streamTarget,
             isAuditMode: store.isUIAuditFixtureMode,
-            hostFallback: isConnected ? { blocks, targetLang in
-                try? await hostClient.liveTranslate(blocks: blocks, targetLanguage: targetLang).translations.compactMap { $0 }
-            } : nil
+            hostFallback: translationFallback()
         ) { translated in
             guard !Task.isCancelled, sessionID == store.mainSessionId, streamTranslationID == id,
                   let idx = store.messages.firstIndex(where: { $0.id == id && $0.turnId == msg.turnId }) else { return }
