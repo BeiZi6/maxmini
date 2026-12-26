@@ -23,28 +23,65 @@
       "license": "MIT (Copyright (c) 2025 Mario Zechner)",
       "classification": "adapted-port",
       "productionCallsite": "packages/maxmini-host/src/agent/llm-stream-adapter.ts",
-      "changes": "Local Pi type import, typing of end sentinel, comments, event branching and formatting."
+      "changes": "Local Pi type import, typing of end sentinel, comments, event branching and formatting.",
+      "sourceSha256": "55ddd6e6e4299f377fc3f8876ea9d8073f0051d569f1629f8817ec78e28d64e6",
+      "tests": [
+        "packages/maxmini-host/test/v3-turn-integrity.test.ts",
+        "packages/maxmini-host/test/live-agent-harness-e2e.test.ts"
+      ],
+      "dependencies": [
+        "pi-agent-types.ts"
+      ]
     },
     {
       "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/pi-agent-types.ts",
       "upstreamPath": "third_party/pi-mono/packages/agent/src/types.ts",
       "license": "MIT (Copyright (c) 2025 Mario Zechner)",
       "classification": "adapted-port",
-      "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts"
+      "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts",
+      "sourceSha256": "a07efcb15e7396df66730cf9f21b12cb69e9409705b1153715005cb64da48375",
+      "tests": [
+        "packages/maxmini-host/test/v3-turn-integrity.test.ts",
+        "packages/maxmini-host/test/live-agent-harness-e2e.test.ts"
+      ],
+      "dependencies": [
+        "event-stream.ts"
+      ],
+      "changes": "Local stream, message and tool types; optional identity-based discard callback for request-scoped preemption."
     },
     {
       "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/pi-agent-loop.ts",
       "upstreamPath": "third_party/pi-mono/packages/agent/src/agent-loop.ts",
       "license": "MIT (Copyright (c) 2025 Mario Zechner)",
       "classification": "adapted-port",
-      "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts"
+      "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts",
+      "sourceSha256": "62bf1dd2609243f31498d632f0af974cdf31ad6119345996aa9b904c70cb447b",
+      "tests": [
+        "packages/maxmini-host/test/v3-turn-integrity.test.ts",
+        "packages/maxmini-host/test/live-agent-harness-e2e.test.ts"
+      ],
+      "dependencies": [
+        "pi-agent-types.ts",
+        "event-stream.ts"
+      ],
+      "changes": "Sunny stream conversion, sequential tools, turn limits and safe-point polling. Discard a preempted assistant before executing tool fragments or committing it."
     },
     {
       "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/send-to-user-contract.ts",
       "upstreamPath": "packages/agent-tools/src/send-to-user/index.ts + packages/harness/src/agent-host/runner/output/send-to-user-display-projection.ts",
       "license": "MIT (Copyright (c) 2026 MiniMax Code)",
       "classification": "adapted-port",
-      "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts"
+      "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts",
+      "sourceSha256": {
+        "packages/agent-tools/src/send-to-user/index.ts": "d52e5328218517dd7d34fb102529e1eab96453885cd07dbb4bcd169b141ba7d9",
+        "packages/harness/src/agent-host/runner/output/send-to-user-display-projection.ts": "c24f20547a65c9e2414cb34140180c2127f157915eb0d26d7b345f653e82a9b2"
+      },
+      "tests": [
+        "packages/maxmini-host/test/v3-turn-integrity.test.ts",
+        "packages/maxmini-host/test/live-agent-harness-e2e.test.ts"
+      ],
+      "dependencies": [],
+      "changes": "Keep public send/end_turn and visible-segment boundaries. Adapt output ownership and projection to Sunny deliveries."
     },
     {
       "localPath": "packages/maxmini-host/src/runtime/local-runtime-host-v2.ts",
@@ -102,7 +139,12 @@
       "classification": "direct-port",
       "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts:dispatchUserTurn, close",
       "dependencies": [],
-      "changes": "None"
+      "changes": "None",
+      "sourceSha256": "733e1340b43601562c6e82c18dceee112076f41fc02242062119e27be4d62c5d",
+      "tests": [
+        "packages/maxmini-host/test/v3-turn-integrity.test.ts",
+        "packages/maxmini-host/test/live-agent-harness-e2e.test.ts"
+      ]
     },
     {
       "localPath": "packages/maxmini-host/src/governance/space-context.ts",
@@ -119,7 +161,8 @@
       "tests": [
         "packages/maxmini-host/test/v3-governance.test.ts",
         "packages/maxmini-host/test/v3-governance-http.test.ts"
-      ]
+      ],
+      "sourceSha256": "fdf87efc82c939bef4705fdd0baeef149b6ebf5d9c46498967c6a589ba2d90a9"
     },
     {
       "localPath": "packages/maxmini-host/src/governance/ledger-render.ts",
@@ -134,7 +177,11 @@
       "tests": [
         "packages/maxmini-host/test/v3-history-recovery.test.ts",
         "packages/maxmini-host/test/v3-governance.test.ts"
-      ]
+      ],
+      "sourceSha256": {
+        "packages/local-runtime-v2/src/service/working-state/render.ts": "189e7ac41111e0d737ccb618812c5be1f933147404f19caa40edd527b11f5e16",
+        "packages/agent-modules/context-manager/src/count-tokens-body.ts": "f4548b4405b299f8591b65890d30525abe200949f43de3619a238f43ffae7217"
+      }
     },
     {
       "localPath": "packages/maxmini-host/src/bunny/assignment-rules.ts",
@@ -148,7 +195,12 @@
       "changes": "Map retry, failure and late-result rules onto Sunny assignment facts and completion types.",
       "tests": [
         "packages/maxmini-host/test/v3-orchestration.test.ts"
-      ]
+      ],
+      "sourceSha256": {
+        "packages/local-runtime-v2/src/service/assignment/state/origin-routing.ts": "5e3f45659906a270d070ce7a3444d1052988b8377ca7888855bb7242e82b358a",
+        "packages/local-runtime-v2/src/service/assignment/verdict/review-give-up.ts": "86fe1cdd66b1a40ecc279e88050a1b0dbe533d9c0ae48dc5c554acfc54eca46b",
+        "packages/local-runtime-v2/src/service/assignment/closed-task-background.service.ts": "e40f7e12d7d1c51d7f591b6b458a0b7cf6a28e88b40f34c3b151bc9696c847ce"
+      }
     },
     {
       "localPath": "packages/maxmini-host/src/vendor-upstream/magpie/effort.ts",
@@ -171,7 +223,7 @@
       "upstreamPath": "packages/harness/src/agent-host/{preparation/turn-wake-reasons.ts,execution/user-steering-preemption.ts} + packages/local-runtime-v2/src/application/session/bunny-steer-timing.ts",
       "license": "MIT (Copyright (c) 2026 MiniMax Code)",
       "classification": "adapted-port",
-      "productionCallsite": "agent/live-harness-runtime.ts and vendor-upstream/minimax-code/pi-agent-loop.ts",
+      "productionCallsite": "packages/maxmini-host/src/agent/live-harness-runtime.ts",
       "changes": "Copy ordering, silence rules and preemptionOutcome; adapt provenance, cancellation scopes and durable hand-back to Sunny.",
       "tests": [
         "packages/maxmini-host/test/v3-turn-integrity.test.ts",
@@ -182,14 +234,19 @@
         "turn-wake-reasons.ts",
         "pi-agent-types.ts",
         "protocol/types.ts"
-      ]
+      ],
+      "sourceSha256": {
+        "packages/harness/src/agent-host/preparation/turn-wake-reasons.ts": "bce5438fe4d9be52347e71480df0c376fd5aeb286c91e10e159a1ec90eb5ce56",
+        "packages/harness/src/agent-host/execution/user-steering-preemption.ts": "3a11ca29312837b808474b97e25d71e114c0360fdfe49fd9880b0db44c600b3c",
+        "packages/local-runtime-v2/src/application/session/bunny-steer-timing.ts": "5f12e78bfebd912e08204478b260d81986596e3c5b66122a56cdf2638ef96f98"
+      }
     },
     {
       "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/llm-preemption.ts",
       "upstreamPath": "packages/agent-core/src/pi-turn-runner/llm-preemption.ts",
       "license": "MIT (Copyright (c) 2026 MiniMax Code)",
       "classification": "adapted-port",
-      "productionCallsite": "vendor-upstream/minimax-code/turn-wake.ts → agent/live-harness-runtime.ts",
+      "productionCallsite": "packages/maxmini-host/src/vendor-upstream/minimax-code/turn-wake.ts",
       "changes": "Sunny stream and provider types; signal abort must succeed before resolving the discard sentinel. The fault path retains the live iterator and polls the pending queue at the next safe point.",
       "tests": [
         "packages/maxmini-host/test/v3-turn-integrity.test.ts",
@@ -198,14 +255,15 @@
       "dependencies": [
         "pi-agent-types.ts",
         "event-stream.ts"
-      ]
+      ],
+      "sourceSha256": "58451f416dc469c0a396bb95d3c584054d85e4c6147c3b1f7682ebfa833a724a"
     },
     {
       "localPath": "packages/maxmini-host/src/vendor-upstream/minimax-code/turn-wake-reasons.ts",
       "upstreamPath": "packages/harness/src/agent-host/preparation/turn-wake-reasons.ts",
       "license": "MIT (Copyright (c) 2026 MiniMax Code)",
       "classification": "adapted-port",
-      "productionCallsite": "vendor-upstream/minimax-code/turn-wake.ts → agent/live-harness-runtime.ts",
+      "productionCallsite": "packages/maxmini-host/src/vendor-upstream/minimax-code/turn-wake.ts",
       "changes": "Use Sunny local typed inputs, transport and stream types.",
       "tests": [
         "packages/maxmini-host/test/v3-turn-integrity.test.ts",
@@ -213,7 +271,8 @@
       ],
       "dependencies": [
         "protocol/types.ts"
-      ]
+      ],
+      "sourceSha256": "bce5438fe4d9be52347e71480df0c376fd5aeb286c91e10e159a1ec90eb5ce56"
     }
   ]
 }

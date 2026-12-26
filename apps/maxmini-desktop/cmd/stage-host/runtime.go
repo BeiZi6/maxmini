@@ -119,7 +119,7 @@ func verifyStagedWS(dir string) error {
 func readNodeLicense(node, root string) ([]byte, error) {
 	license, err := os.ReadFile(filepath.Join(filepath.Dir(node), "LICENSE"))
 	if os.IsNotExist(err) {
-		license, err = os.ReadFile(filepath.Join(root, ".tmp", "node-"+nodeVersion+"-LICENSE"))
+		license, err = os.ReadFile(filepath.Join(root, "apps", "maxmini-desktop", "cmd", "stage-host", "licenses", "node-"+nodeVersion+"-LICENSE"))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read Node.js %s LICENSE: %w", nodeVersion, err)
